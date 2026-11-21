@@ -102,6 +102,26 @@ def signature(feed, directory, anchor):
                     '--verify', str(feed), str(directory)], env=env, check=True)
 
 
+def feed_binding(contents, record, version, arch, legacy_x86=False):
+    assets = contents['releases'][0].get('assets', [])
+    require(len(assets) == 1, 'Feed must contain exactly one architecture payload')
+    asset = assets[0]
+    platform = {'x86_64': 'linux-x64', 'aarch64': 'linux-arm64'}[arch]
+    require(asset.get('backend') == 'appimage' and asset.get('platform') == platform,
+            'Feed backend/platform differs from selected architecture: ' + arch)
+    architecture = contents.get('architecture')
+    require(architecture == arch or (architecture is None and legacy_x86),
+            'Feed architecture differs: ' + arch)
+    require(asset.get('architecture', arch) == arch, 'Feed asset architecture differs: ' + arch)
+    image = f'PerformanceDashboard-{version}-{arch}.AppImage'
+    for payload, expected in ((asset, image), (asset.get('zsync', {}), image + '.zsync')):
+        require(payload.get('name') == expected, 'Feed payload name differs: ' + arch)
+        require(payload.get('sha256') == record['files'][expected]
+                and payload.get('sizeBytes') == record['sizes'][expected],
+                'Feed payload hash/size differs: ' + expected)
+    return architecture is None
+
+
 def local_assets(directory, record, version, anchor, arches='x86_64'):
     _, feeds = selection(version, arches)
     directory = Path(directory)
@@ -118,12 +138,17 @@ def local_assets(directory, record, version, anchor, arches='x86_64'):
         require(match and match[2] not in parsed, 'Malformed or duplicate SHA256SUMS entry')
         parsed[match[2]] = match[1]
     require(parsed == expected, 'SHA256SUMS differs from reviewed inventory')
-    for feed in feeds.values():
+    notices = []
+    for arch, feed in feeds.items():
         contents = json.loads((directory / feed).read_text())
         require(contents['package']['version'] == version and contents['channel'] == 'stable'
                 and len(contents['releases']) == 1 and contents['releases'][0]['version'] == version
                 and contents['releases'][0]['tag'] == 'v' + version, 'Feed release version/channel differs')
+        if feed_binding(contents, record, version, arch,
+                        legacy_x86=len(feeds) == 1 and arch == 'x86_64'):
+            notices.append('Legacy single-x86 feed: architecture bound by linux-x64 and exact payload names.')
         signature(directory / feed, directory, anchor)
+    return notices
 
 
 def assets(args, record, feeds):
@@ -141,10 +166,12 @@ def assets(args, record, feeds):
     for name in sorted(record['files']):
         command.extend(['--pattern', name])
     subprocess.run(command, check=True)  # No clobber; one download, no retry.
-    local_assets(dest, record, args.version, args.anchor, args.arch)
+    notices = local_assets(dest, record, args.version, args.anchor, args.arch)
     result = dict(status='PASS', version=args.version, **architecture_fields(args.arch), repo=args.repo,
                   releaseURL=release['html_url'], files=record['files'], sizes=record['sizes'],
-                  notesSHA256=args.notes_sha256)
+                  notesSHA256=args.notes_sha256, notices=notices)
+    if notices:
+        (args.evidence / 'notices.txt').write_text('\n'.join(notices) + '\n')
     (args.evidence / 'assets-PASS.json').write_text(json.dumps(result, indent=2) + '\n')
     return result
 
@@ -157,7 +184,7 @@ def live_feed(args, record, feeds):
             and saved['notesSHA256'] == args.notes_sha256, 'Matching hosted asset PASS required first')
     require(sha(args.notes) == args.notes_sha256, 'Reviewed notes hash differs')
     # Recheck retained bytes/signatures so a stale PASS cannot mask local changes.
-    local_assets(args.evidence / 'assets', record, args.version, args.anchor, args.arch)
+    notices = local_assets(args.evidence / 'assets', record, args.version, args.anchor, args.arch)
     require(not (args.evidence / 'feed-PASS.json').exists(), 'Feed already verified; use explicit new evidence')
     urls = feed_urls(args)
     results = {}
@@ -171,7 +198,7 @@ def live_feed(args, record, feeds):
             stream.write(data)
         signature(live, args.evidence / 'assets', args.anchor)
         results[arch] = dict(url=urls[arch], SHA256=record['files'][feed])
-    result = dict(status='PASS', version=args.version, **architecture_fields(args.arch))
+    result = dict(status='PASS', version=args.version, **architecture_fields(args.arch), notices=notices)
     if len(feeds) == 1:
         result.update(next(iter(results.values())))
     else:

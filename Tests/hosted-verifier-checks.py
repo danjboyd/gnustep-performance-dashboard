@@ -43,8 +43,13 @@ class HostedChecks(unittest.TestCase):
         staged.mkdir()
         for name in names - {'SHA256SUMS'}:
             (staged / name).write_bytes(('synthetic ' + name).encode())
+        image = f'PerformanceDashboard-{version}-{arch}.AppImage'
+        def payload(name):
+            return dict(name=name, sha256=verify.sha(staged / name), sizeBytes=(staged / name).stat().st_size)
+        asset = dict(payload(image), backend='appimage',
+            platform='linux-x64' if arch == 'x86_64' else 'linux-arm64', zsync=payload(image + '.zsync'))
         (staged / feed).write_text(json.dumps(dict(package=dict(version=version), channel='stable', architecture=arch,
-            releases=[dict(version=version, tag='v' + version)])))
+            releases=[dict(version=version, tag='v' + version, assets=[asset])])))
         sums = ''.join(verify.sha(staged / n) + '  ' + n + '\n' for n in sorted(names - {'SHA256SUMS'}))
         (staged / 'SHA256SUMS').write_text(sums)
         record = dict(files={n: verify.sha(staged / n) for n in names}, sizes={n: (staged / n).stat().st_size for n in names})
@@ -207,6 +212,66 @@ class HostedChecks(unittest.TestCase):
         actual, actual_record, actual_feeds = assets.call_args.args
         self.assertEqual(actual.arch, ['x86_64', 'aarch64'])
         self.assertEqual((actual_record, actual_feeds), (record, feeds))
+
+    def test_feed_architecture_and_payload_mutations_refuse_before_signature(self):
+        args, record, feeds, stage, _, _ = self.combined_fixture()
+        for arch in args.arch:
+            original = json.loads((stage / feeds[arch]).read_text())
+            other = 'aarch64' if arch == 'x86_64' else 'x86_64'
+            for mutation in ('architecture', 'missing-architecture', 'platform', 'image', 'zsync', 'extra-asset', 'hash'):
+                with self.subTest(arch=arch, mutation=mutation):
+                    data = copy.deepcopy(original)
+                    asset = data['releases'][0]['assets'][0]
+                    if mutation == 'architecture': data['architecture'] = other
+                    if mutation == 'missing-architecture': del data['architecture']
+                    if mutation == 'platform': asset['platform'] = 'linux-arm64' if arch == 'x86_64' else 'linux-x64'
+                    if mutation == 'image': asset['name'] = asset['name'].replace(arch, other)
+                    if mutation == 'zsync': asset['zsync']['name'] = asset['zsync']['name'].replace(arch, other)
+                    if mutation == 'extra-asset': data['releases'][0]['assets'].append(copy.deepcopy(asset))
+                    if mutation == 'hash': asset['zsync']['sha256'] = '0' * 64
+                    with self.assertRaises(ValueError): verify.feed_binding(data, record, args.version, arch)
+        # Historical single-x86 feeds use platform/names but have no root architecture.
+        data = json.loads((stage / feeds['x86_64']).read_text())
+        del data['architecture']
+        verify.feed_binding(data, record, args.version, 'x86_64', legacy_x86=True)
+        data['architecture'] = 'aarch64'
+        with self.assertRaises(ValueError): verify.feed_binding(data, record, args.version, 'x86_64', legacy_x86=True)
+
+    def rehash(self, stage, record, release=None):
+        sums = stage / 'SHA256SUMS'
+        sums.write_text(''.join(verify.sha(p) + '  ' + p.name + '\n'
+                               for p in sorted(stage.iterdir()) if p.name != 'SHA256SUMS'))
+        for p in stage.iterdir():
+            record['files'][p.name] = verify.sha(p)
+            record['sizes'][p.name] = p.stat().st_size
+        if release:
+            for asset in release['assets']: asset['size'] = record['sizes'][asset['name']]
+
+    def test_real_released_shape_has_narrow_legacy_binding(self):
+        data = json.loads((ROOT / 'Tests/fixtures/hosted-v018-feed.json').read_text())
+        self.assertNotIn('architecture', data)
+        asset = data['releases'][0]['assets'][0]
+        payloads = [asset, asset['zsync']]
+        record = dict(files={p['name']: p['sha256'] for p in payloads},
+                      sizes={p['name']: p['sizeBytes'] for p in payloads})
+        self.assertTrue(verify.feed_binding(data, record, '0.1.8', 'x86_64', legacy_x86=True))
+        with self.assertRaisesRegex(ValueError, 'architecture differs'):
+            verify.feed_binding(data, record, '0.1.8', 'x86_64')
+        args, record, feed, stage, release, _ = self.fixture('0.1.8')
+        data = json.loads((stage / feed).read_text()); del data['architecture']
+        (stage / feed).write_text(json.dumps(data)); self.rehash(stage, record, release)
+        result = self.publish_checks(args, record, feed, stage, release)
+        self.assertEqual(len(result['notices']), 1)
+        self.assertEqual((args.evidence / 'notices.txt').read_text().splitlines(), result['notices'])
+
+    def test_missing_architecture_inside_combined_inventory_refuses(self):
+        args, record, feeds, stage, _, _ = self.combined_fixture()
+        data = json.loads((stage / feeds['x86_64']).read_text()); del data['architecture']
+        (stage / feeds['x86_64']).write_text(json.dumps(data)); self.rehash(stage, record)
+        with patch.object(verify, 'signature') as signature:
+            with self.assertRaisesRegex(ValueError, 'architecture differs'):
+                verify.local_assets(stage, record, args.version, args.anchor, args.arch)
+            signature.assert_not_called()
 
     def test_stale_inventory_and_unsafe_versions_fail_closed(self):
         args, record, feed, staged, release, path = self.fixture('0.1.8')

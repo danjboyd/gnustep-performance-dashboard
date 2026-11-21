@@ -236,6 +236,12 @@ python3 .github/scripts/verify-hosted.py feed --version "$pd_version" \
   --anchor "$pd_public_anchor" --evidence "$pd_evidence"
 ```
 
+Each staged feed must bind its architecture, platform, exact AppImage/zsync
+names and reviewed payload hashes/sizes. Historical single-x86 feeds may omit
+`architecture` only when `linux-x64` and both exact names bind it; evidence
+records a legacy notice. Combined inventories and aarch64 require explicit
+architecture.
+
 Each selected architecture needs its own explicit, distinct live-feed URL
 when checking both. Single-architecture x86_64 commands retain the historical
 stable URL default; aarch64 requires an explicit URL. Bare `--feed-url URL`
