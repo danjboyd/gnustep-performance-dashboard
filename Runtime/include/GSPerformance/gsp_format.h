@@ -52,7 +52,8 @@ enum
 {
   GSP_STREAM_FROM_AGENT = 1 << 0,   /* in-process agent */
   GSP_STREAM_FROM_PERF = 1 << 1,    /* privileged perf_event helper */
-  GSP_STREAM_KERNEL_FRAMES = 1 << 2 /* samples may contain kernel frames */
+  GSP_STREAM_KERNEL_FRAMES = 1 << 2, /* samples may contain kernel frames */
+  GSP_STREAM_BLOCKED_STACKS = 1 << 3 /* blocked wall samples, including partial leaves */
 };
 
 typedef struct gsp_record
@@ -91,6 +92,7 @@ enum gsp_record_type
   GSP_REC_IO = 21,          /* aux = GSP_IO_*; gsp_io_payload (time = start) */
   GSP_REC_DIAGNOSTIC = 22,  /* aux = GSP_DIAGNOSTIC_*; NUL-terminated text */
   GSP_REC_THREAD_STATE = 23, /* aux = proc state character, or GSP_STATE_* */
+  GSP_REC_BLOCKED_SAMPLE = 24, /* gsp_blocked_payload; stack ID, elapsed ns */
   GSP_REC_TYPE_COUNT
 };
 
@@ -98,7 +100,8 @@ enum
 {
   GSP_DIAGNOSTIC_LEAK_SCAN_UNAVAILABLE = 1,
   GSP_DIAGNOSTIC_UNWIND_LIMITED = 2,
-  GSP_DIAGNOSTIC_THREAD_STATES_UNAVAILABLE = 3
+  GSP_DIAGNOSTIC_THREAD_STATES_UNAVAILABLE = 3,
+  GSP_DIAGNOSTIC_BLOCKED_STACKS_UNAVAILABLE = 4
 };
 
 /* State observations are batches of actual polls, never elapsed-time weights.
@@ -120,8 +123,33 @@ enum
 {
   GSP_SAMPLE_CPU = 1,   /* thread CPU-time timer: thread was running */
   GSP_SAMPLE_WALL = 2,  /* wall-clock timer: thread state unknown */
-  GSP_SAMPLE_PERF = 3   /* perf_event cpu-clock sample */
+  GSP_SAMPLE_PERF = 3,  /* perf_event cpu-clock sample */
+  GSP_SAMPLE_BLOCKED = 4 /* writer observed S/D; separate from main wall/Hangs */
 };
+
+static inline int
+gsp_sample_is_cpu(unsigned kind)
+{
+  return kind == GSP_SAMPLE_CPU || kind == GSP_SAMPLE_PERF;
+}
+
+/* This record does not change old sample semantics or header size. Unknown
+   v1 record types remain skippable by old readers. */
+enum { GSP_BLOCKED_FULL = 1, GSP_BLOCKED_PARTIAL = 2 };
+enum
+{
+  GSP_WAIT_UNKNOWN, GSP_WAIT_POLL, GSP_WAIT_SELECT, GSP_WAIT_EPOLL,
+  GSP_WAIT_SLEEP, GSP_WAIT_COND, GSP_WAIT_MUTEX, GSP_WAIT_SEM,
+  GSP_WAIT_READ, GSP_WAIT_RECV, GSP_WAIT_ACCEPT, GSP_WAIT_CONNECT, GSP_WAIT_CHILD
+};
+typedef struct gsp_blocked_payload
+{
+  uint64_t duration_ns; /* actual per-thread interval, capped at 40ms */
+  uint32_t stack;       /* agent stack ID; partial stacks contain at most one PC */
+  uint32_t flags;       /* FULL xor PARTIAL */
+  uint32_t wait_kind;   /* GSP_WAIT_* */
+  int32_t syscall_nr;   /* partial leaf only, -1 if unavailable; no arguments */
+} gsp_blocked_payload;
 
 enum { GSP_FRAMES_TRUNCATED = 1, GSP_FRAMES_KERNEL_SPLIT = 2 };
 

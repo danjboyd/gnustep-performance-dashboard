@@ -515,6 +515,25 @@ else
   fail "thread-state polling and reader"
 fi
 
+if [ "$(uname -s):$(uname -m)" = Linux:x86_64 ]; then
+  if python3 Tests/blocked-unwind-checks.py >"$OUT/blocked-unwind.log" 2>&1; then
+    pass "blocked unwind metadata faults and loader epochs"
+  else
+    cat "$OUT/blocked-unwind.log"
+    fail "blocked unwind metadata faults and loader epochs"
+  fi
+
+  if python3 Tests/blocked-waits-checks.py >"$OUT/blocked-waits.log" 2>&1; then
+    pass "blocked full stacks, partial leaves and denied-read fallback"
+  else
+    cat "$OUT/blocked-waits.log"
+    fail "blocked full stacks, partial leaves and denied-read fallback"
+  fi
+
+else
+  echo "== full blocked-stack native checks skipped (requires Linux x86_64)"
+fi
+
 if python3 Tests/report-kind-checks.py >"$OUT/report-kinds.log" 2>&1; then
   pass "report sample kinds and thread selectors"
 else

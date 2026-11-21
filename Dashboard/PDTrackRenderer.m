@@ -82,7 +82,7 @@
       for (NSUInteger i = 0; i < _process.sampleCount; i++)
         {
           const GSPSample *sm = &_process.samples[i];
-          if (sm->kind == GSP_SAMPLE_WALL)
+          if (!gsp_sample_is_cpu(sm->kind))
             continue;
           NSNumber *k = [NSNumber numberWithUnsignedInt: sm->tid];
           [cpu setObject: [NSNumber numberWithUnsignedLongLong:
@@ -225,7 +225,7 @@
 {
   uint64_t w = 0;
   for (NSUInteger i = 0; i < _process.sampleCount; i++)
-    if (_process.samples[i].kind != GSP_SAMPLE_WALL)
+    if (gsp_sample_is_cpu(_process.samples[i].kind))
       w += _process.samples[i].weight;
   return (double)w * (_process.sampleIntervalMicroseconds ?: 1000) / 1e6;
 }
@@ -356,7 +356,7 @@ draw_label(NSString *s, NSPoint p, NSColor *color)
      over that span instead of piling it into one bucket.  */
   for (NSUInteger i = lo; i < count && samples[i].time <= e + (GSPTime)(interval * 1e9 * 64); i++)
     {
-      if (samples[i].kind == GSP_SAMPLE_WALL || (onlyTid && samples[i].tid != onlyTid))
+      if (!gsp_sample_is_cpu(samples[i].kind) || (onlyTid && samples[i].tid != onlyTid))
         continue;
       double t1 = (double)((int64_t)(samples[i].time - s)) / 1e9;
       double t0 = t1 - samples[i].weight * interval;

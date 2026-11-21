@@ -13,9 +13,13 @@
 #include <string.h>
 
 extern void (*gsp_remote_read_hook)(uintptr_t);
+extern void gsp_remote_test_flush(void);
+extern unsigned gsp_remote_test_finds(void);
 static uintptr_t protect_page, lo, hi;
 static size_t page_size;
-static int protected, pipefd[2];
+static int protected, pipefd[2], unmap_expression;
+static uintptr_t expression_page;
+static int (*expression_frame)(int (*)(void));
 static atomic_int ready;
 static ucontext_t ctx;
 static volatile int sink;
@@ -26,7 +30,9 @@ fault_hook(uintptr_t p)
   if (p >= protect_page && p - protect_page < page_size)
     {
       gsp_remote_read_hook = NULL;
-      if (mprotect((void *)protect_page, page_size, PROT_NONE)) abort();
+      if (unmap_expression)
+        { if (munmap((void *)protect_page, page_size)) abort(); }
+      else if (mprotect((void *)protect_page, page_size, PROT_NONE)) abort();
       protected = 1;
     }
 }
@@ -39,6 +45,21 @@ main_header(struct dl_phdr_info *image, size_t size, void *unused)
   for (unsigned j = 0; j < image->dlpi_phnum; j++)
     if (image->dlpi_phdr[j].p_type == PT_GNU_EH_FRAME)
       protect_page = (image->dlpi_addr + image->dlpi_phdr[j].p_vaddr) & ~(page_size - 1);
+  return 1;
+}
+
+static int
+expression_header(struct dl_phdr_info *image, size_t size, void *unused)
+{
+  (void)size; (void)unused;
+  if (!image->dlpi_name || !strstr(image->dlpi_name, "expression.so")) return 0;
+  for (unsigned j = 0; j < image->dlpi_phnum; j++)
+    if (image->dlpi_phdr[j].p_type == PT_GNU_EH_FRAME)
+      {
+        uintptr_t header = image->dlpi_addr + image->dlpi_phdr[j].p_vaddr;
+        int32_t relative; memcpy(&relative, (void *)(header + 4), sizeof(relative));
+        expression_page = (header + 4 + relative) & ~(page_size - 1);
+      }
   return 1;
 }
 
@@ -67,14 +88,18 @@ worker(void *unused)
       || pthread_attr_getstack(&attr, &p, &size)) abort();
   pthread_attr_destroy(&attr);
   lo = (uintptr_t)p; hi = lo + size;
-  frame0();
+  expression_frame(frame0);
   return NULL;
 }
 
 int
 main(int argc, char **argv)
 {
-  if (argc != 2) return 2;
+  if (argc != 3) return 2;
+  void *expression_library = dlopen(argv[2], RTLD_NOW | RTLD_LOCAL);
+  if (!expression_library) abort();
+  expression_frame = dlsym(expression_library, "pd_expression_frame");
+  if (!expression_frame) abort();
   int error = gsp_remote_init();
   if (error) { printf("init errno=%d\n", error); return 2; }
   uint64_t epoch = gsp_remote_images();
@@ -104,6 +129,8 @@ main(int argc, char **argv)
   page_size = (size_t)sysconf(_SC_PAGESIZE);
   dl_iterate_phdr(main_header, NULL);
   if (!protect_page) abort();
+  /* Exercise actual metadata reads even when prior CFI rules were cached. */
+  gsp_remote_test_flush();
   gsp_remote_read_hook = fault_hook;
   unsigned fault_count = gsp_remote_walk(regs, lo, hi, epoch, frames, 64);
   gsp_remote_read_hook = NULL;
@@ -112,6 +139,27 @@ main(int argc, char **argv)
   printf("metadata_fault_contained=%d discarded=%d\n", protected, fault_count == 0);
   unsigned recovery = gsp_remote_walk(regs, lo, hi, epoch, frames, 64);
   failures += recovery != count;
+  /* This walk uses cached rules, including a DW_CFA expression location.
+     Unmap its page exactly when that cached expression is evaluated. */
+  dl_iterate_phdr(expression_header, NULL);
+  if (!expression_page) abort();
+  void *saved_page = malloc(page_size);
+  memcpy(saved_page, (void *)expression_page, page_size);
+  protect_page = expression_page; protected = 0; unmap_expression = 1;
+  unsigned find_before = gsp_remote_test_finds();
+  gsp_remote_read_hook = fault_hook;
+  unsigned stale_expression = gsp_remote_walk(regs, lo, hi, epoch, frames, 64);
+  gsp_remote_read_hook = NULL;
+  unsigned find_after = gsp_remote_test_finds();
+  void *restored = mmap((void *)expression_page, page_size, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+  if (restored != (void *)expression_page) abort();
+  memcpy(restored, saved_page, page_size); free(saved_page);
+  if (mprotect(restored, page_size, PROT_READ)) abort();
+  failures += !protected || stale_expression != 0 || find_after != find_before;
+  printf("cached_expression_unmapped=%d discarded=%d metadata_lookups=%u\n",
+         protected, stale_expression == 0, find_after - find_before);
+  failures += gsp_remote_walk(regs, lo, hi, epoch, frames, 64) != count;
   void *loaded = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
   if (!loaded) abort();
   unsigned stale = gsp_remote_walk(regs, lo, hi, epoch, frames, 64);
@@ -127,6 +175,7 @@ main(int argc, char **argv)
   regs[7] = saved;
   write(pipefd[1], "x", 1);
   pthread_join(thread, NULL);
+  dlclose(expression_library);
   printf("ten_frames=%d metadata_recovery=%d loader_epoch_invalidation=%d failures=%d\n",
          seen == 1023, recovery == count, stale == 0, failures);
   return failures ? 1 : 0;

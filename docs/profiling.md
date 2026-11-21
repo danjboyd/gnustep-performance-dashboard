@@ -143,3 +143,11 @@ raw fallback labels too. The summary recognizes the exact legacy raw-address
 and image-name/hex-offset label forms against the recorded image/address,
 including a zero return address, without treating an arbitrary function-name
 `+0x` suffix as unresolved. It does not fetch symbols or rewrite trace files.
+
+## Blocked Linux wall attribution (development)
+
+Opt-in x86_64 cooperative caller stacks and explicit partial syscall leaves
+are documented in [the blocked stack design](v019-blocked-stacks.md). Use
+`--wall-threads blocked` for launch recording and `--kind wall-blocked` for
+reports. `wall-running` uses CPU weights at one millisecond per tick. This
+local development feature has not passed the ARM64 or server rerun gates.

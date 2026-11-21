@@ -17,7 +17,10 @@ typedef struct GSPSample
   uint32_t stack;    /* index into the process stack table */
   uint16_t kind;     /* GSP_SAMPLE_* */
   uint16_t weight;   /* >= 1 */
-  uint32_t reserved;
+  uint32_t flags;    /* r.flags for legacy samples; GSP_BLOCKED_* for blocked */
+  uint64_t durationNS; /* exact elapsed weight for blocked samples only */
+  uint32_t waitKind;
+  int32_t syscallNumber; /* partial attribution only; never argument values */
 } GSPSample;
 
 /* A batch of actual proc-state observations. No interpolation across gaps. */
@@ -152,6 +155,7 @@ typedef struct GSPIOEvent
 @property (nonatomic, readonly) GSPTime endTime;
 @property (nonatomic, readonly) BOOL finishedCleanly;
 @property (nonatomic, readonly) BOOL fromPerf;
+@property (nonatomic, readonly) BOOL blockedWallSamplesEnabled;
 @property (nonatomic, readonly) uint32_t sampleIntervalMicroseconds;
 @property (nonatomic, readonly) uint32_t wallIntervalMicroseconds;
 @property (nonatomic, readonly) uint32_t threadStateIntervalMicroseconds;

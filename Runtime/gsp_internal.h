@@ -49,6 +49,7 @@ typedef struct gsp_config
 {
   char output[1024];          /* trace bundle directory */
   bool cpu_sampling;
+  bool wall_threads_blocked;   /* opt-in cooperative blocked stacks */
   bool thread_states;          /* opt-in Linux proc-state track */
   bool wall_sampling_main;    /* main-thread wall clock samples (Hangs) */
   bool allocations;
@@ -109,6 +110,12 @@ typedef struct gsp_thread
 {
   atomic_int state;
   gsp_state_polls state_polls; /* writer owned while ACTIVE/EXITED */
+  /* Owner publishes atomics, writer alone owns the cache. Generation is
+     monotonic across slot reuse, never reset to a previous incarnation. */
+  _Atomic uint64_t wait_generation, wait_regs[17];
+  atomic_uint wait_kind;
+  uint64_t blocked_last, blocked_cache_gen, blocked_cache_epoch;
+  uint32_t blocked_stack, blocked_cache_kind;
   pid_t tid;
   unsigned flags;              /* GSP_THREAD_* */
   gsp_ring ring_signal;
@@ -255,5 +262,7 @@ GSP_HIDDEN uint64_t gsp_live_count(void);
 GSP_HIDDEN extern int (*gsp_real_pthread_create)(pthread_t *,
                                                  const pthread_attr_t *,
                                                  void *(*)(void *), void *);
+
+#include "gsp_blocked.h"
 
 #endif

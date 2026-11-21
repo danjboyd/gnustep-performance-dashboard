@@ -1281,7 +1281,7 @@ is_agent(GSPSymbol *s)
     }
   uint64_t cpuFrames = 0, cpuUnknown = 0, cpuWeight = 0;
   for (NSUInteger i = 0; i < _process.sampleCount; i++)
-    if (samples[i].kind != GSP_SAMPLE_WALL)
+    if (gsp_sample_is_cpu(samples[i].kind))
       {
         NSArray *counts = [stackCounts objectForKey: @(samples[i].stack)];
         uint64_t weight = samples[i].weight ?: 1;

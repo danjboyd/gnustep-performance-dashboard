@@ -1,0 +1,100 @@
+# Linux blocked wall stacks (local development)
+
+`gstrace record --wall-threads blocked --launch ./program` opts into a 10 ms
+writer-side observation of registered Linux threads. The default capture does
+not enable these wrappers or records. This development implementation can
+recover cooperative blocked stacks on x86_64 with the optional libunwind
+SONAME 8 remote API. AArch64 currently records partial leaves; full AArch64
+unwinding and PAC validation require the later architecture work.
+
+Use `report TRACE top --kind wall-blocked` or `calltree` with the same kind.
+Full caller stacks and partial single-PC leaves are reported separately.
+Partial leaves carry no caller-chain claim; a missing PC remains unavailable.
+Thread and range selectors apply to both, while call-tree filters apply to
+full stacks. `info` reports full and partial elapsed totals. The existing CPU
+views and CPU-only exporters exclude blocked wall records. Extended sample
+CSV identifies `wall-blocked-full` and `wall-blocked-partial`, with exact
+`duration_ns`, flags, wait kind and syscall number. No syscall argument values
+are stored. Existing trace CSV retains its original columns when the blocked
+stream capability is absent.
+
+`--kind wall-running` uses CPU sample weights, re-weighted at one millisecond
+per tick. This is sampled running attribution, not a scheduler's wall-time
+accounting. Main-thread wall sampling and Hangs keep their original semantics;
+blocked records are separate and do not become Hangs observations. Older
+traces without the blocked capability continue to refuse the two new report
+kinds. Attach/perf recording does not implement this option.
+
+## Wait publication and cache
+
+Only registered non-agent threads publish contexts. Wrappers cover `poll`,
+`ppoll`, `select`, `pselect`, `epoll_wait`, `epoll_pwait`, `nanosleep`,
+`clock_nanosleep`, `usleep`, condition waits, contended mutex locks,
+semaphore waits, `waitpid`, and read/receive/connect/accept entry points.
+The existing File Activity and Network hooks share the capture path.
+Mutex locks first try the real trylock and publish only for `EBUSY`.
+The wrappers preserve the real return value and errno. They introduce no
+sampling signals, ptrace, helper or privilege prompts. Normal deferred
+cancellation invalidates publication through a cleanup handler.
+
+The context capture occurs in a wrapper frame that stays live until the real
+call returns. Atomic register words are copied before publishing an odd
+monotonic generation; exit makes it even. A reader checks the generation
+before and after walking. Slot reuse does not reset this counter. All
+preserved x86_64 GPRs are provided; R10/R11 are unavailable because this
+libunwind capture does not initialize them. Floating-point registers are not
+used for caller reconstruction.
+
+The writer uses a cached stack ID only for the same live odd generation and
+image epoch. Every mismatch invalidates the cache. It never carries a full
+stack from one wait generation into another. Repeated observations in the
+same wait retain the stack ID and receive a new elapsed weight. Each weight
+is the actual per-thread observation interval, capped at four nominal
+intervals (40 ms). State polls are observations; they do not prove precisely
+when a wait started or ended.
+
+## Fault containment and limits
+
+The optional remote address space has its own initialized accessors. It does
+not copy local-AS callbacks or delegate metadata lookup to local unwinding.
+All target stack, instruction, index and CFI word reads use bounded
+`process_vm_readv`. An initial probe failure disables full stacks and emits
+`GSP_DIAGNOSTIC_BLOCKED_STACKS_UNAVAILABLE` (4), including errno. Diagnostic 3
+already means unavailable thread-state polling and is unchanged. Partial
+leaf mode remains available when proc reads work.
+
+The writer owns numeric image ranges and GNU unwind-table descriptors,
+enumerated under the loader lock without retaining borrowed loader pointers.
+Loader additions or removals invalidate the epoch and any in-flight walk.
+Unmapped metadata returns a read error; failed, incomplete, budget-exhausted
+or unsupported walks become partial leaves. The bridge uses the optional
+exported `dwarf_search_unwind_table` entry point and the x86_64 SONAME 8
+remote-table ABI. It accepts the common GNU `.eh_frame_hdr` v1 encodings and
+limits a walk to 4096 word reads. Remote CFI caching is per writer thread,
+with a mandatory flush on every loader epoch change. Libunwind can retain
+numeric DWARF expression addresses in those rules; evaluation still uses
+our bounded accessors, rather than directly dereferencing target metadata. The runtime keeps its libc-only link
+boundary; libunwind is resolved dynamically. Unsupported APIs, encodings,
+JIT CFI and `.debug_frame` do not authorize a full-stack claim.
+
+Raw syscalls, static libc, libc-internal futex waits such as stdio or malloc
+locks, and io_uring cannot publish cooperative contexts. Their fallback is
+`/proc/self/task/TID/syscall`: the syscall number and at most one PC, explicitly
+marked PARTIAL. If proc state itself is unavailable, its existing diagnostic
+disables the observation track. Asynchronous cancellation, nonlocal exits
+from a wait, arbitrary application remapping of loaded text/metadata and
+malformed third-party CFI are not certified by the current local fixtures.
+This is a local development feature, not a published release guarantee.
+
+## Local validation
+
+The standalone metadata checks run ten-deep caller stacks with and without
+frame pointers, remove access to the unwind-table page, restore it, and
+verify loader add/remove epoch invalidation and initial stack bounds.
+Native capture checks use preload and direct loading, validate all ten
+callers, exact FULL/PARTIAL records, cached IDs, result/errno, raw syscall
+fallback and a no-new-privileges seccomp denial of `process_vm_readv`.
+Reader/report checks cover late stack definitions, exact weights, malformed
+partial rejection, CPU exclusion, legacy traces and partial-leaf labels.
+ASan, full ARM64 CI and the server dogfood rerun are later gates. No server
+rerun or remote publication follows from these local checks.

@@ -74,6 +74,13 @@ typedef struct raw_signpost
   uint32_t messageIndex;   /* into _messages, or UINT32_MAX */
 } raw_signpost;
 
+typedef struct raw_blocked
+{
+  GSPTime time;
+  uint32_t tid;
+  gsp_blocked_payload payload;
+} raw_blocked;
+
 typedef struct pending_ref
 {
   uint64_t index;    /* event index */
@@ -121,6 +128,9 @@ typedef struct pending_ref
   GSPThreadStateEvent *_threadStates;
   NSUInteger _threadStateCount, _threadStateCap;
   uint32_t _stateInterval;
+  raw_blocked *_blocked;
+  NSUInteger _blockedCount, _blockedCap;
+  BOOL _blockedEnabled;
   GSPSample *_samples;
   NSUInteger _sampleCount, _sampleCap;
   GSPAllocationEvent *_allocs;
@@ -179,6 +189,7 @@ typedef struct pending_ref
 {
   free(_agentStacks);
   free(_samples);
+  free(_blocked);
   free(_threadStates);
   free(_allocs);
   free(_tags);
@@ -196,6 +207,7 @@ typedef struct pending_ref
 - (GSPTime) endTime { return _end; }
 - (BOOL) finishedCleanly { return _clean; }
 - (BOOL) fromPerf { return _fromPerf; }
+- (BOOL) blockedWallSamplesEnabled { return _blockedEnabled; }
 - (uint32_t) sampleIntervalMicroseconds { return _interval; }
 - (GSPTime) threadStatesDisabledTime { return _threadStatesDisabledTime; }
 - (NSString *) threadStatesDisableReason { return _threadStatesDisableReason; }
@@ -332,6 +344,22 @@ payload_string(const uint8_t *p, size_t max)
                    forKey: [NSNumber numberWithUnsignedInt: r->aux]];
       break;
 
+    case GSP_REC_BLOCKED_SAMPLE:
+      if (_blockedEnabled && plen >= sizeof(gsp_blocked_payload))
+        {
+          gsp_blocked_payload payload;
+          memcpy(&payload, p, sizeof(payload));
+          if (!payload.duration_ns || payload.duration_ns > 40000000
+              || (payload.flags != GSP_BLOCKED_FULL && payload.flags != GSP_BLOCKED_PARTIAL)
+              || payload.wait_kind > GSP_WAIT_CHILD || payload.syscall_nr < -1
+              || (payload.flags == GSP_BLOCKED_FULL && !payload.stack))
+            break;
+          GROW(_blocked, _blockedCount, _blockedCap, raw_blocked);
+          _blocked[_blockedCount++] = (raw_blocked){ r->time, r->tid, payload };
+          [self threadFor: r->tid time: r->time];
+        }
+      break;
+
     case GSP_REC_THREAD_STATE:
       if (plen >= sizeof(gsp_thread_state_payload))
         {
@@ -435,7 +463,8 @@ payload_string(const uint8_t *p, size_t max)
               s->stack = local;
               s->kind = (uint16_t)r->aux;
               s->weight = fp->weight ? fp->weight : 1;
-              s->reserved = 0;
+              s->flags = r->flags;
+              s->durationNS = 0; s->waitKind = GSP_WAIT_UNKNOWN; s->syscallNumber = -1;
               [self threadFor: r->tid time: r->time];
               _samplesSorted = NO;
             }
@@ -727,6 +756,26 @@ compare_refs(const void *a, const void *b)
 {
   NSUInteger keep = 0;
 
+  /* Blocked records reference cached agent stack IDs. Defer unresolved
+     definitions without keeping indices into the sample array (which sorts). */
+  NSUInteger blockedKeep = 0;
+  for (NSUInteger i = 0; i < _blockedCount; i++)
+    {
+      raw_blocked *raw = &_blocked[i];
+      uint32_t local = [self localStack: raw->payload.stack];
+      if (raw->payload.stack && !local)
+        { _blocked[blockedKeep++] = *raw; continue; }
+      NSUInteger frames = 0;
+      [_stacks framesForStack: local count: &frames];
+      if (raw->payload.flags == GSP_BLOCKED_PARTIAL && frames > 1) continue;
+      GROW(_samples, _sampleCount, _sampleCap, GSPSample);
+      _samples[_sampleCount++] = (GSPSample){ .time = raw->time, .tid = raw->tid,
+        .stack = local, .kind = GSP_SAMPLE_BLOCKED, .weight = 1,
+        .flags = raw->payload.flags, .durationNS = raw->payload.duration_ns,
+        .waitKind = raw->payload.wait_kind, .syscallNumber = raw->payload.syscall_nr };
+      _samplesSorted = NO;
+    }
+  _blockedCount = blockedKeep;
   /* stack references */
   for (NSUInteger i = 0; i < _pendingCount; i++)
     {
@@ -1056,6 +1105,7 @@ compare_raw_signposts(const void *a, const void *b)
       _stateInterval = h->header_size >= sizeof(gsp_file_header)
         ? h->thread_state_interval_us : 0;
       _fromPerf = (h->flags & GSP_STREAM_FROM_PERF) != 0;
+      _blockedEnabled = (h->flags & GSP_STREAM_BLOCKED_STACKS) != 0;
       _exe = payload_string((const uint8_t *)h->exe, sizeof(h->exe));
       _offset = h->header_size;
       _haveHeader = YES;

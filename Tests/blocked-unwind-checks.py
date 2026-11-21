@@ -24,6 +24,9 @@ def main():
         dummy.write_text('int pd_epoch_fixture(void) { return 1; }\n')
         library = work / 'epoch.so'
         cc = shlex.split(os.environ.get('CC', 'cc'))
+        expressions = work / 'expression.so'
+        subprocess.run(cc + ['-shared', '-nostdlib', '-fPIC', '-Wl,--eh-frame-hdr',
+            str(ROOT / 'Tests/fixtures/blocked-expression.S'), '-o', str(expressions)], check=True)
         subprocess.run(cc + ['-shared', '-fPIC', str(dummy), '-o', str(library)], check=True)
         for frame_pointer in ('-fomit-frame-pointer', '-fno-omit-frame-pointer'):
             exe = work / 'probe'
@@ -31,11 +34,11 @@ def main():
                 '-DGSP_REMOTE_TEST', frame_pointer, '-fno-optimize-sibling-calls', '-rdynamic',
                 '-I' + str(ROOT / 'Runtime'), str(ROOT / 'Tests/fixtures/blocked-unwind.c'),
                 str(ROOT / 'Runtime/gsp_remote_unwind.c'), '-ldl', '-pthread', '-o', str(exe)], check=True)
-            result = subprocess.run([str(exe), str(library)], text=True, capture_output=True, timeout=15)
+            result = subprocess.run([str(exe), str(library), str(expressions)], text=True, capture_output=True, timeout=15)
             print(frame_pointer + ':\n' + result.stdout, end='')
             if result.returncode:
                 raise RuntimeError(f'Unwind fixture failed ({result.returncode}): {result.stderr}')
-        print('PASS both frame-pointer modes: ten frames, metadata EFAULT/recovery, loader epochs and invalid stack bounds')
+        print('PASS both frame-pointer modes: ten frames, metadata and cached DWARF-expression EFAULT/recovery, loader epochs and invalid stack bounds')
 
 
 if __name__ == '__main__':

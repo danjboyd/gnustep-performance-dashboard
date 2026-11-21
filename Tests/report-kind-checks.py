@@ -55,4 +55,43 @@ with tempfile.TemporaryDirectory(prefix='pd-report-kind-') as tmp:
     assert 'disabled at 0.001s' in info and 'errno 24 (Too many open files)' in info, info
     assert '100 polls' in info and 'S 80.0%' in info and 'runnable) 20.0%' in info, info
     assert 'no /proc' not in info, info
-print('Report kind/thread checks passed (mixed legacy trace, weights, names, flags absent)')
+    # New records coexist with legacy CPU/main-wall samples. Exact elapsed
+    # weights and PARTIAL labels must not leak into CPU or Hangs views.
+    records = []
+    header = struct.pack('<8sIIIIQQIIII256sII', b'GSPTRACE', 1, 320, 42, 0,
+        1000000000, 0, 8, 9, 2000, 10000, b'/synthetic', 10000, 0)
+    emit(2, 42, 1, b'main\0')
+    emit(2, 43, 0, b'worker\0')
+    for pc, name in ((0x1000, b'cpu_only'), (0x2000, b'wall_only'),
+                     (0x3000, b'blocked_full'), (0x4000, b'partial_pc')):
+        emit(15, 0, payload=struct.pack('<Q', pc) + name + b'\0')
+    emit(5, 42, 1, struct.pack('<IHHQ', 1, 0, 3, 0x1000))
+    emit(5, 42, 2, struct.pack('<IHHQ', 1, 0, 7, 0x2000))
+    emit(24, 43, payload=struct.pack('<QIIIi', 12345678, 1, 1, 1, -1))
+    emit(24, 43, payload=struct.pack('<QIIIi', 9876543, 2, 2, 0, 7))
+    emit(6, 0, 1, struct.pack('<IHHQ', 1, 0, 0, 0x3000))
+    emit(6, 0, 2, struct.pack('<IHHQ', 1, 0, 0, 0x4000))
+    emit(18, 42)
+    (trace / 'events-42.bin').write_bytes(header + b''.join(records))
+    cpu = run('report', trace, 'top')
+    assert 'cpu_only' in cpu and 'blocked_full' not in cpu and 'partial_pc' not in cpu, cpu
+    blocked = run('report', trace, 'calltree', '--kind', 'wall-blocked', '--thread', 'worker')
+    assert 'blocked_full' in blocked and '[partial leaf] partial_pc (syscall 7)' in blocked, blocked
+    assert '12.35 ms' in blocked and '9.88 ms' in blocked, blocked
+    assert 'cpu_only' not in blocked and 'wall_only' not in blocked, blocked
+    running = run('report', trace, 'top', '--kind', 'wall-running')
+    assert '3.0' in running and '1 tick = 1 ms' in running and 'cpu_only' in running, running
+    assert 'wall_only' not in running and 'partial_pc' not in running, running
+    info = run('info', trace)
+    assert 'CPU samples: 3' in info and 'partial leaves' in info, info
+    run('record', '--wall-threads', 'all', '--launch', '/bin/true', code=2)
+    run('record', '--wall-threads', 'blocked', '--attach', '1', code=2)
+    native = Path(tmp) / 'real-wait'
+    subprocess.run(['cc', '-O2', '-g', '-D_GNU_SOURCE', '-fno-pie', '-no-pie',
+        '-pthread', str(ROOT / 'Tests/fixtures/blocked-waits.c'), '-o', str(native)], check=True)
+    recorded = Path(tmp) / 'recorded.gstrace'
+    run('record', '--wall-threads', 'blocked', '--output', recorded, '--launch', native, '1')
+    report = run('report', recorded, 'calltree', '--kind', 'wall-blocked', '--depth', '24')
+    assert 'Full blocked caller stacks' in report and 'frame9' in report, report
+    assert 'blocked wall:' in run('info', recorded)
+print('Report kind/thread checks passed (legacy, exact weights, partial labels and real blocked CLI capture)')

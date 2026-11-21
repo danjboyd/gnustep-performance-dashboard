@@ -48,6 +48,16 @@ unwound with libunwind (`unw_init_local2` with `UNW_INIT_SIGNAL_FRAME`,
 per-thread caching); while the thread is itself inside libunwind or the loader
 is changing the link map, frame pointers are walked instead.
 
+**Opt-in blocked wall attribution.** Linux launch recordings can enable
+`--wall-threads blocked`. Registered threads publish cooperative wait contexts;
+the writer checks proc state and generation, then emits a separate elapsed
+wall record. Generation/image-keyed stack IDs avoid repeated unwinds during
+one wait. Remote CFI and stack reads use bounded `process_vm_readv`; unsupported
+waits or unavailable full unwinding remain explicitly partial single-PC leaves.
+CPU views and main-wall Hangs keep their original sample semantics. The current
+local development implementation supports full x86_64 stacks; full AArch64
+validation is a later gate. See [blocked stack design](v019-blocked-stacks.md).
+
 **Allocations.** `malloc` and friends call glibc's `__libc_*` entry points
 directly. Stacks are interned (a hash table in agent-owned `mmap` memory) so an
 `ALLOC` record carries a stack id. `class_createInstance`, `objc_alloc`,

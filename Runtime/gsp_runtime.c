@@ -232,7 +232,9 @@ read_config(void)
 
   memset(&gsp_cfg, 0, sizeof(gsp_cfg));
   snprintf(gsp_cfg.output, sizeof(gsp_cfg.output), "%s", out ? out : "");
-  gsp_cfg.thread_states = env_flag("GSP_THREAD_STATES", false);
+  gsp_cfg.wall_threads_blocked = getenv("GSP_WALL_THREADS")
+    && strcmp(getenv("GSP_WALL_THREADS"), "blocked") == 0;
+  gsp_cfg.thread_states = env_flag("GSP_THREAD_STATES", false) || gsp_cfg.wall_threads_blocked;
   gsp_cfg.cpu_sampling = env_flag("GSP_CPU_SAMPLING", true);
   gsp_cfg.wall_sampling_main = env_flag("GSP_WALL_SAMPLING", true);
   gsp_cfg.allocations = env_flag("GSP_ALLOCATIONS", false);
@@ -575,6 +577,7 @@ poll_thread_states(uint64_t now)
       now = gsp_now(); /* Timestamp this read, not the beginning of a large pass. */
       if (state == GSP_STATE_EXITED)
         { exit_state(t, now); continue; }
+      if (gsp_cfg.wall_threads_blocked) gsp_blocked_poll(t, state, now);
       gsp_state_polls *s = &t->state_polls;
       bool changed = s->state != state;
       if (changed) flush_state(t);
@@ -635,6 +638,7 @@ void
 gsp_thread_finish(gsp_thread *t)
 {
   thread_exiting = 1;
+  gsp_wait_leave(t);
   if (t->has_cpu_timer)
     {
       t->has_cpu_timer = false;
@@ -702,6 +706,8 @@ gsp_thread_current(void)
       return NULL;
     }
   memset(&t->state_polls, 0, sizeof(t->state_polls));
+  t->blocked_last = t->blocked_cache_gen = t->blocked_cache_epoch = 0;
+  t->blocked_stack = t->blocked_cache_kind = 0;
   t->tid = gsp_gettid();
   t->flags = (t->tid == traced_pid) ? GSP_THREAD_MAIN : 0;
   t->has_cpu_timer = t->has_wall_timer = false;
@@ -1312,7 +1318,8 @@ gsp_init(void)
   hdr.start_realtime_ns = (uint64_t)rt.tv_sec * 1000000000ull
     + (uint64_t)rt.tv_nsec;
   hdr.pointer_size = sizeof(void *);
-  hdr.flags = GSP_STREAM_FROM_AGENT;
+  hdr.flags = GSP_STREAM_FROM_AGENT
+    | (gsp_cfg.wall_threads_blocked ? GSP_STREAM_BLOCKED_STACKS : 0);
   hdr.sample_interval_us = gsp_cfg.cpu_sampling ? gsp_cfg.sample_interval_us : 0;
   hdr.thread_state_interval_us = gsp_cfg.thread_states ? 10000 : 0;
   hdr.wall_interval_us = gsp_cfg.wall_sampling_main ? gsp_cfg.wall_interval_us : 0;
@@ -1342,6 +1349,7 @@ gsp_init(void)
 
   pthread_key_create(&thread_key, thread_key_destructor);
   gsp_unwind_init();
+  gsp_blocked_init();
   gsp_alloc_init();
   gsp_leaks_init();
 

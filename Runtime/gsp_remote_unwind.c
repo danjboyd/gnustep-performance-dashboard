@@ -63,6 +63,7 @@ int (*gsp_remote_capture)(ucontext_t *);
 static int (*start_cursor)(void *, void *, void *);
 static int (*step_cursor)(void *);
 static int (*get_register)(void *, int, uint64_t *);
+static void (*flush_cache)(void *, uint64_t, uint64_t);
 static int (*search_table)(void *, uint64_t, remote_di *, void *, int, void *);
 
 static bool
@@ -119,7 +120,7 @@ catalog(struct dl_phdr_info *image, size_t size, void *arg)
       const ElfW(Phdr) *ph = &image->dlpi_phdr[j];
       uintptr_t p = image->dlpi_addr + ph->p_vaddr;
       if (ph->p_type == PT_DYNAMIC && readable(p, ph->p_memsz))
-        for (size_t k = 0; k < ph->p_memsz / sizeof(ElfW(Dyn)); k++)
+        for (size_t k = 0; k < ph->p_memsz / sizeof(ElfW(Dyn)) && k < 4096; k++)
           {
             ElfW(Dyn) d;
             if (!copy_bytes(&d, p + k * sizeof(d), sizeof(d)) || d.d_tag == DT_NULL) break;
@@ -165,6 +166,7 @@ gsp_remote_images(void)
 {
   if (!address_space) return 0;
   if (image_epoch && current_images()) return catalog_valid ? image_epoch : 0;
+  flush_cache(address_space, 0, 0);
   range_count = table_count = 0; overflow = false;
   dl_iterate_phdr(catalog, NULL);
   image_epoch++;
@@ -173,9 +175,17 @@ gsp_remote_images(void)
   return image_epoch;
 }
 
+#ifdef GSP_REMOTE_TEST
+static unsigned test_finds;
+unsigned gsp_remote_test_finds(void) { return test_finds; }
+#endif
+
 static int
 find_info(void *as, uint64_t ip, void *info, int need, void *arg)
 {
+#ifdef GSP_REMOTE_TEST
+  test_finds++;
+#endif
   for (unsigned i = 0; i < table_count; i++)
     if (ip >= tables[i].start && ip < tables[i].end)
       {
@@ -192,6 +202,7 @@ static int dynamic_info(void *as, uint64_t *out, void *arg)
 { (void)as; (void)out; (void)arg; return NOINFO; }
 #ifdef GSP_REMOTE_TEST
 void (*gsp_remote_read_hook)(uintptr_t);
+void gsp_remote_test_flush(void) { flush_cache(address_space, 0, 0); }
 #endif
 
 static int
@@ -230,16 +241,20 @@ gsp_remote_init(void)
   gsp_remote_capture = dlsym(local, "_Ux86_64_getcontext");
   void *(*create)(remote_accessors *, int) = dlsym(remote, "_Ux86_64_create_addr_space");
   int (*policy)(void *, int) = dlsym(remote, "_Ux86_64_set_caching_policy");
+  flush_cache = dlsym(remote, "_Ux86_64_flush_cache");
   start_cursor = dlsym(remote, "_Ux86_64_init_remote");
   step_cursor = dlsym(remote, "_Ux86_64_step");
   get_register = dlsym(remote, "_Ux86_64_get_reg");
   search_table = dlsym(remote, "_Ux86_64_dwarf_search_unwind_table");
-  if (!gsp_remote_capture || !create || !policy || !start_cursor || !step_cursor || !get_register || !search_table)
+  if (!gsp_remote_capture || !create || !policy || !start_cursor || !step_cursor || !get_register || !search_table || !flush_cache)
     return ENOSYS;
   remote_accessors a = { .find = find_info, .put = put_info,
     .dynamic = dynamic_info, .memory = memory, .reg = reg_value, .fpreg = fp_value };
   address_space = create(&a, 0);
-  if (!address_space || policy(address_space, 0) < 0)
+  /* Retains numeric target addresses for DW_CFA_expression rules; all
+     dereferences go through bounded process_vm_readv accessors; flushed on
+     loader epoch change. The address space is private to the writer. */
+  if (!address_space || policy(address_space, 2) < 0)
     { address_space = NULL; return ENOSYS; }
   return 0;
 }

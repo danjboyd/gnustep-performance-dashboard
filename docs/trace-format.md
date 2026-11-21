@@ -81,6 +81,7 @@ recording; readers stop at it.
 | ZOMBIE | object address, selector string id, stack id |
 | DROPPED | samples dropped because a ring was full |
 | MARK / END | recording start, user marks, clean end |
+| BLOCKED_SAMPLE (24) | elapsed ns (u64), cached agent stack id (u32), FULL/PARTIAL (u32), wait kind (u32), syscall number or -1 (i32) |
 | THREAD_STATE (23) | `aux` = proc state character; first poll time (u64), actual poll count (u32), reserved zero (u32) |
 
 Frame 0 of a sample is the interrupted PC; later frames are return addresses
@@ -111,6 +112,18 @@ The writer verifies its own proc entry before ENOENT can mean an exited TID;
 ESRCH after opening a proc fd also means exit. Threads still alive at capture
 stop are not marked exited. Polling gaps are not interpolated.
 See [thread-states.md](thread-states.md) for CLI selection and limitations.
+
+The `GSP_STREAM_BLOCKED_STACKS` header flag advertises opt-in blocked
+observations. Record 24 is separate from legacy CPU, perf and main-wall
+samples. Its weight is elapsed nanoseconds between per-thread observations,
+capped at 40 ms. Stack IDs resolve through ordinary STACK definitions,
+including definitions arriving later. FULL and PARTIAL are mutually exclusive;
+a PARTIAL stack has at most one PC and never represents a caller chain.
+No syscall argument values are retained. Readers reject invalid flags,
+weights and multi-frame partial stacks. Diagnostic `aux=4` reports unavailable
+full blocked stacks (including errno); readable proc entries can still supply
+partial leaves. The main-wall Hangs interpretation is unchanged. See
+[blocked stack design](v019-blocked-stacks.md) for cache/lifetime constraints.
 
 ## Optional Linux IMAGE identity suffix
 

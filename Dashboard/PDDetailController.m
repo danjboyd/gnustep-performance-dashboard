@@ -616,7 +616,7 @@ col(NSString *ident, NSString *title, CGFloat width)
   for (NSUInteger i = 0; i < p.sampleCount; i++)
     {
       const GSPSample *s = &p.samples[i];
-      if (s->kind == GSP_SAMPLE_WALL || (_end && (s->time < _start || s->time > _end)))
+      if (!gsp_sample_is_cpu(s->kind) || (_end && (s->time < _start || s->time > _end)))
         continue;
       NSNumber *k = [NSNumber numberWithUnsignedInt: s->tid];
       [cpu setObject: [NSNumber numberWithUnsignedLongLong:

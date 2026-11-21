@@ -49,6 +49,7 @@ usage(void)
       @"  record [options] --launch <executable> [arguments...]\n"
       @"  record [options] --attach <pid>\n"
       @"    --thread-states          record Linux thread states (10 ms polls)\n"
+      @"    --wall-threads blocked   opt-in blocked caller stacks/partial leaves (Linux launch)\n"
       @"    --template <name>        template (default \"Time Profiler\"; see `list templates`)\n"
       @"    --instrument <id>        add an instrument (repeatable; replaces the template's)\n"
       @"    --output <path>          trace bundle to create (.gstrace)\n"
@@ -187,6 +188,16 @@ cmd_record(NSArray *args)
       NSString *v = i < n ? [args objectAtIndex: i] : nil;
 #define NEED_VALUE() if (v == nil) { err([NSString stringWithFormat: @"%@ needs a value", a]); return 2; } i++
       if ([a isEqual: @"--template"]) { NEED_VALUE(); templateName = v; explicitTemplate = YES; }
+      else if ([a isEqual: @"--wall-threads"])
+        {
+          NEED_VALUE();
+#if defined(__linux__)
+          if (![v isEqual: @"blocked"]) { err(@"--wall-threads accepts blocked"); return 2; }
+          [env setObject: @"blocked" forKey: @"GSP_WALL_THREADS"];
+#else
+          err(@"--wall-threads requires Linux"); return 2;
+#endif
+        }
       else if ([a isEqual: @"--thread-states"])
         {
 #if defined(__linux__)
@@ -254,6 +265,8 @@ cmd_record(NSArray *args)
 #undef NEED_VALUE
     }
 
+  if (opts.attachPID && [env objectForKey: @"GSP_WALL_THREADS"])
+    { err(@"--wall-threads blocked requires launch recording"); return 2; }
   if (opts.attachPID)
     {
 #if defined(_WIN32)
@@ -558,7 +571,7 @@ cmd_info(NSArray *args)
       for (NSUInteger i = 0; i < p.sampleCount; i++)
         if (p.samples[i].kind == GSP_SAMPLE_WALL)
           wall += p.samples[i].weight;
-        else
+        else if (gsp_sample_is_cpu(p.samples[i].kind))
           cpu += p.samples[i].weight;
       out([NSString stringWithFormat: @"\nProcess %d%@: %@\n", p.pid,
            p == t.targetProcess ? @" (target)" : @"", p.executablePath]);
@@ -604,6 +617,18 @@ cmd_info(NSArray *args)
         }
       out([NSString stringWithFormat: @"  image build IDs: %lu of %lu recorded; %lu invalid/ambiguous\n",
         (unsigned long)recordedIDs, (unsigned long)p.images.count, (unsigned long)invalidIDs]);
+      if (p.blockedWallSamplesEnabled)
+        {
+          uint64_t full = 0, partial = 0;
+          for (NSUInteger j = 0; j < p.sampleCount; j++)
+            if (p.samples[j].kind == GSP_SAMPLE_BLOCKED)
+              {
+                if (p.samples[j].flags == GSP_BLOCKED_PARTIAL) partial += p.samples[j].durationNS;
+                else full += p.samples[j].durationNS;
+              }
+          out([NSString stringWithFormat: @"  blocked wall: %@ full stacks; %@ partial leaves (caller stacks unavailable)\n",
+            GSPFormatDuration(full / 1e9), GSPFormatDuration(partial / 1e9)]);
+        }
       out([NSString stringWithFormat: @"  CPU samples: %llu (%@ CPU)  wall samples: %llu  dropped: %llu\n",
            (unsigned long long)cpu,
            GSPFormatDuration(cpu * (p.sampleIntervalMicroseconds ?: 1000) / 1e6),
@@ -627,7 +652,7 @@ cmd_info(NSArray *args)
                   tcpu += p.samples[i].weight;
               }
           out([NSString stringWithFormat:
-            @"    %u %@: cpu %llu; wall %llu; wall-blocked/wall-running: not recorded\n",
+            @"    %u %@: cpu %llu; wall %llu; blocked detail: see wall-blocked report when enabled\n",
             thread.tid, thread.displayName, (unsigned long long)tcpu, (unsigned long long)twall]);
         }
       report_symbols(p);
@@ -645,33 +670,61 @@ report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
   NSMutableData *in = [NSMutableData data];
 
   BOOL wall = [o->sampleKind isEqual: @"wall"];
+  BOOL blocked = [o->sampleKind isEqual: @"wall-blocked"];
+  BOOL running = [o->sampleKind isEqual: @"wall-running"];
+  NSMutableDictionary *partial = [NSMutableDictionary dictionary];
   double interval = wall ? (p.wallIntervalMicroseconds ?: 10000)
                          : (p.sampleIntervalMicroseconds ?: 1000);
   NSString *(^formatWeight)(uint64_t) = ^NSString *(uint64_t weight) {
-    return GSPFormatDuration(weight * interval / 1e6);
+    return GSPFormatDuration(blocked ? weight / 1e9 : running ? weight / 1000.0 : weight * interval / 1e6);
   };
   tree.options = opts;
   for (NSUInteger i = 0; i < p.sampleCount; i++)
     {
       const GSPSample *sm = &p.samples[i];
-      if ((wall ? sm->kind != GSP_SAMPLE_WALL : sm->kind != GSP_SAMPLE_CPU && sm->kind != GSP_SAMPLE_PERF)
+      if ((wall ? sm->kind != GSP_SAMPLE_WALL : blocked ? sm->kind != GSP_SAMPLE_BLOCKED : !gsp_sample_is_cpu(sm->kind))
           || (e && (sm->time < s || sm->time > e)))
         continue;
       if (o->threads && ![o->threads containsObject: [NSNumber numberWithUnsignedInt: sm->tid]])
         continue;
-      GSPWeightedStack w = { sm->stack, sm->tid, sm->weight };
+      if (blocked && sm->flags == GSP_BLOCKED_PARTIAL)
+        {
+          NSString *key = [NSString stringWithFormat: @"%u/%d", sm->stack, sm->syscallNumber];
+          NSArray *previous = [partial objectForKey: key];
+          [partial setObject: @[@(sm->stack), @(sm->syscallNumber),
+            @([[previous lastObject] unsignedLongLongValue] + sm->durationNS)] forKey: key];
+          continue;
+        }
+      GSPWeightedStack w = { sm->stack, sm->tid, blocked ? sm->durationNS : sm->weight };
       [in appendBytes: &w length: sizeof(w)];
+    }
+  if ([partial count])
+    {
+      out(@"Partial blocked leaves (single PC; caller stacks unavailable):\n");
+      NSArray *rows = [[partial allValues] sortedArrayUsingComparator: ^NSComparisonResult(NSArray *a, NSArray *b) {
+        return [[b lastObject] compare: [a lastObject]];
+      }];
+      NSUInteger shown = 0;
+      for (NSArray *row in rows)
+        {
+          if (shown++ >= (o->limit ?: 10)) break;
+          NSArray *symbols = [p.symbolicator symbolsForStack: [[row objectAtIndex: 0] unsignedIntValue]];
+          NSString *name = [symbols count] ? [(GSPSymbol *)[symbols objectAtIndex: 0] name] : @"[PC unavailable]";
+          out([NSString stringWithFormat: @"  %@  [partial leaf] %@ (syscall %@)\n",
+            GSPFormatDuration([[row lastObject] unsignedLongLongValue] / 1e9), name, [row objectAtIndex: 1]]);
+        }
+      out(@"Call-tree filters below apply to full stacks.\n\n");
     }
   [tree buildFromStacks: [in bytes] count: [in length] / sizeof(GSPWeightedStack)];
   if (tree.totalWeight == 0)
     {
-      out(wall ? @"No wall samples recorded.\n"
+      out(blocked ? @"No full blocked stacks recorded.\n" : wall ? @"No wall samples recorded.\n"
                : @"No CPU samples (record with the Time Profiler template).\n");
       return 0;
     }
   out([NSString stringWithFormat: @"%@: %@ of %@, process %d\n\n",
-       wall ? @"Wall samples" : @"Time Profiler", formatWeight(tree.totalWeight),
-       wall ? @"sampled thread wall time" : @"CPU time", p.pid]);
+       blocked ? @"Full blocked caller stacks" : running ? @"Wall running (CPU ticks)" : wall ? @"Wall samples" : @"Time Profiler", formatWeight(tree.totalWeight),
+       blocked ? @"observed blocked time" : running ? @"running time (1 tick = 1 ms)" : wall ? @"sampled thread wall time" : @"CPU time", p.pid]);
   if (top)
     {
       NSArray *kids = [tree.root.children sortedArrayUsingComparator:
@@ -972,7 +1025,7 @@ report_threads(GSPTrace *t, GSPProcess *p)
 {
   NSMutableDictionary *cpu = [NSMutableDictionary dictionary];
   for (NSUInteger i = 0; i < p.sampleCount; i++)
-    if (p.samples[i].kind != GSP_SAMPLE_WALL)
+    if (gsp_sample_is_cpu(p.samples[i].kind))
       {
         NSNumber *k = [NSNumber numberWithUnsignedInt: p.samples[i].tid];
         [cpu setObject: [NSNumber numberWithUnsignedLongLong:
@@ -1066,9 +1119,10 @@ cmd_report(NSArray *args)
   if (![o.sampleKind isEqual: @"cpu"]
       && ![kind isEqual: @"top"] && ![kind isEqual: @"calltree"])
     { err(@"--kind applies to top and calltree reports"); return 2; }
-  if ([o.sampleKind isEqual: @"wall-blocked"] || [o.sampleKind isEqual: @"wall-running"])
+  if (([o.sampleKind isEqual: @"wall-blocked"] || [o.sampleKind isEqual: @"wall-running"])
+      && !p.blockedWallSamplesEnabled)
     {
-      err(@"this trace has no blocked/running flags; record with --wall-threads all, available in a later version");
+      err(@"this trace has no blocked/running flags; record with --wall-threads blocked");
       return 1;
     }
   if ([o.threadSelectors containsObject: @"all"] && o.threadSelectors.count > 1)

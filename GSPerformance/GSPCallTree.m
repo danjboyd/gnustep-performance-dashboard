@@ -104,7 +104,7 @@
   for (NSUInteger i = 0; i < n; i++)
     {
       const GSPSample *s = &samples[i];
-      if (s->kind == GSP_SAMPLE_WALL)
+      if (!gsp_sample_is_cpu(s->kind))
         continue;
       if (end != 0 && (s->time < start || s->time > end))
         continue;

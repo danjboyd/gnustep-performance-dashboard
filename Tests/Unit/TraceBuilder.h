@@ -28,6 +28,7 @@
 - (void) leakSnapshot: (uint32_t)ordinal at: (uint64_t)t leaks: (NSArray *)leaks; /* @[@[addr,size,stack,class]] */
 - (void) ioAt: (uint64_t)time duration: (uint64_t)duration tid: (uint32_t)tid;
 - (void) stateAt: (uint64_t)t first: (uint64_t)first tid: (uint32_t)tid state: (uint32_t)state polls: (uint32_t)polls;
+- (void) blockedAt: (uint64_t)t tid: (uint32_t)tid payload: (gsp_blocked_payload)payload;
 - (void) legacyHeader;
 - (void) end: (uint64_t)t;
 - (void) diagnosticAt: (uint64_t)t message: (const char *)message;

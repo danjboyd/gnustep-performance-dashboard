@@ -82,13 +82,26 @@ csv_escape(NSString *s)
     {
       if (p.samples[i].kind == GSP_SAMPLE_WALL)
         wall++;
-      else
+      else if (gsp_sample_is_cpu(p.samples[i].kind))
         cpu += p.samples[i].weight;
     }
   [d setObject: [NSNumber numberWithUnsignedLongLong: cpu] forKey: @"cpuSamples"];
   [d setObject: [NSNumber numberWithDouble:
     (double)cpu * (p.sampleIntervalMicroseconds ?: 1000) / 1e6] forKey: @"cpuSeconds"];
   [d setObject: [NSNumber numberWithUnsignedLongLong: wall] forKey: @"wallSamples"];
+
+  if (p.blockedWallSamplesEnabled)
+    {
+      uint64_t full = 0, partial = 0;
+      for (NSUInteger i = 0; i < p.sampleCount; i++)
+        if (p.samples[i].kind == GSP_SAMPLE_BLOCKED)
+          {
+            if (p.samples[i].flags == GSP_BLOCKED_PARTIAL) partial += p.samples[i].durationNS;
+            else full += p.samples[i].durationNS;
+          }
+      [d setObject: @{@"fullDurationNS": @(full), @"partialLeafDurationNS": @(partial)}
+            forKey: @"blockedWall"];
+    }
 
   if (p.sampleCount)
     {
@@ -276,7 +289,7 @@ json_data(id obj, NSError **error)
   for (NSUInteger i = 0; i < p.sampleCount; i++)
     {
       const GSPSample *s = &p.samples[i];
-      if (s->kind == GSP_SAMPLE_WALL)
+      if (!gsp_sample_is_cpu(s->kind))
         continue;
       NSNumber *key = [NSNumber numberWithUnsignedInt: s->stack];
       NSString *leaf = [stackLeaf objectForKey: key];
@@ -347,7 +360,7 @@ json_data(id obj, NSError **error)
       for (NSUInteger i = 0; i < p.sampleCount; i++)
         {
           const GSPSample *s = &p.samples[i];
-          if (s->tid != t.tid || s->kind == GSP_SAMPLE_WALL)
+          if (s->tid != t.tid || !gsp_sample_is_cpu(s->kind))
             continue;
           NSMutableArray *idx = [NSMutableArray array];
           for (NSString *name in symbol_names(p, s->stack, YES))
@@ -390,7 +403,7 @@ json_data(id obj, NSError **error)
   for (NSUInteger i = 0; i < p.sampleCount; i++)
     {
       const GSPSample *s = &p.samples[i];
-      if (s->kind == GSP_SAMPLE_WALL)
+      if (!gsp_sample_is_cpu(s->kind))
         continue;
       NSString *line = [[symbol_names(p, s->stack, YES) componentsJoinedByString: @";"]
         stringByReplacingOccurrencesOfString: @" " withString: @"_"];
@@ -413,13 +426,22 @@ json_data(id obj, NSError **error)
 
   if ([table isEqual: @"samples"])
     {
-      [out appendString: @"time,tid,kind,weight,stack\n"];
+      BOOL extended = p.blockedWallSamplesEnabled;
+      [out appendString: extended ? @"time,tid,kind,weight,stack,duration_ns,flags,wait_kind,syscall_nr\n"
+                                  : @"time,tid,kind,weight,stack\n"];
       for (NSUInteger i = 0; i < p.sampleCount; i++)
         {
           const GSPSample *s = &p.samples[i];
-          [out appendFormat: @"%.6f,%u,%@,%u,%@\n", [trace relativeTime: s->time],
-            s->tid, s->kind == GSP_SAMPLE_WALL ? @"wall" : @"cpu", s->weight,
+          NSString *kind = s->kind == GSP_SAMPLE_BLOCKED
+            ? (s->flags == GSP_BLOCKED_PARTIAL ? @"wall-blocked-partial" : @"wall-blocked-full")
+            : s->kind == GSP_SAMPLE_WALL ? @"wall" : @"cpu";
+          [out appendFormat: @"%.6f,%u,%@,%u,%@", [trace relativeTime: s->time],
+            s->tid, kind, s->weight,
             csv_escape([symbol_names(p, s->stack, NO) componentsJoinedByString: @" <- "])];
+          if (extended)
+            [out appendFormat: @",%llu,%u,%u,%d", (unsigned long long)s->durationNS,
+              s->flags, s->waitKind, s->syscallNumber];
+          [out appendString: @"\n"];
         }
     }
   else if ([table isEqual: @"allocations"])

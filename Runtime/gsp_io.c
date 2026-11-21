@@ -460,40 +460,44 @@ close(int fd)
 /* ------------------------------------------------------------------ */
 /* data                                                                */
 
-#define DATA_HOOK(name, is_write, params, call)                        \
-  GSP_EXPORT ssize_t                                                   \
-  name params                                                          \
-  {                                                                    \
-    REAL(name, ssize_t, params);                                       \
-    if (!active())                                                     \
-      return real_##name call;                                         \
-    uint64_t start = gsp_now();                                        \
-    ssize_t r = real_##name call;                                      \
-    int saved = errno;                                                 \
-    data_op(fd, is_write, r, start, gsp_now());                        \
-    errno = saved;                                                     \
-    return r;                                                          \
+#define DATA_HOOK(name, is_write, kind, params, call)                  \
+  static __attribute__((noinline)) ssize_t blocked_##name params    \
+  {                                                                  \
+    if (is_write) return real_##name call;                            \
+    return GSP_WAIT_CALL(kind, real_##name call);                      \
+  }                                                                  \
+  GSP_EXPORT ssize_t                                                 \
+  name params                                                        \
+  {                                                                  \
+    REAL(name, ssize_t, params);                                      \
+    bool record = active();                                          \
+    uint64_t start = record ? gsp_now() : 0;                          \
+    ssize_t r = blocked_##name call;       \
+    int saved = errno;                                               \
+    if (record) data_op(fd, is_write, r, start, gsp_now());            \
+    errno = saved;                                                   \
+    return r;                                                        \
   }
 
-DATA_HOOK(read, false, (int fd, void *buf, size_t n), (fd, buf, n))
-DATA_HOOK(write, true, (int fd, const void *buf, size_t n), (fd, buf, n))
-DATA_HOOK(pread, false, (int fd, void *buf, size_t n, off_t off), (fd, buf, n, off))
-DATA_HOOK(pwrite, true, (int fd, const void *buf, size_t n, off_t off), (fd, buf, n, off))
-DATA_HOOK(pread64, false, (int fd, void *buf, size_t n, off_t off), (fd, buf, n, off))
-DATA_HOOK(pwrite64, true, (int fd, const void *buf, size_t n, off_t off), (fd, buf, n, off))
-DATA_HOOK(readv, false, (int fd, const struct iovec *iov, int c), (fd, iov, c))
-DATA_HOOK(writev, true, (int fd, const struct iovec *iov, int c), (fd, iov, c))
-DATA_HOOK(__read_chk, false, (int fd, void *buf, size_t n, size_t bl), (fd, buf, n, bl))
-DATA_HOOK(__pread_chk, false, (int fd, void *buf, size_t n, off_t o, size_t bl), (fd, buf, n, o, bl))
-DATA_HOOK(__pread64_chk, false, (int fd, void *buf, size_t n, off_t o, size_t bl), (fd, buf, n, o, bl))
-DATA_HOOK(send, true, (int fd, const void *buf, size_t n, int fl), (fd, buf, n, fl))
-DATA_HOOK(recv, false, (int fd, void *buf, size_t n, int fl), (fd, buf, n, fl))
-DATA_HOOK(__recv_chk, false, (int fd, void *buf, size_t n, size_t bl, int fl), (fd, buf, n, bl, fl))
-DATA_HOOK(sendto, true, (int fd, const void *buf, size_t n, int fl, const struct sockaddr *a, socklen_t l), (fd, buf, n, fl, a, l))
-DATA_HOOK(recvfrom, false, (int fd, void *buf, size_t n, int fl, struct sockaddr *a, socklen_t *l), (fd, buf, n, fl, a, l))
-DATA_HOOK(__recvfrom_chk, false, (int fd, void *buf, size_t n, size_t bl, int fl, struct sockaddr *a, socklen_t *l), (fd, buf, n, bl, fl, a, l))
-DATA_HOOK(sendmsg, true, (int fd, const struct msghdr *m, int fl), (fd, m, fl))
-DATA_HOOK(recvmsg, false, (int fd, struct msghdr *m, int fl), (fd, m, fl))
+DATA_HOOK(read, false, GSP_WAIT_READ, (int fd, void *buf, size_t n), (fd, buf, n))
+DATA_HOOK(write, true, GSP_WAIT_READ, (int fd, const void *buf, size_t n), (fd, buf, n))
+DATA_HOOK(pread, false, GSP_WAIT_READ, (int fd, void *buf, size_t n, off_t off), (fd, buf, n, off))
+DATA_HOOK(pwrite, true, GSP_WAIT_READ, (int fd, const void *buf, size_t n, off_t off), (fd, buf, n, off))
+DATA_HOOK(pread64, false, GSP_WAIT_READ, (int fd, void *buf, size_t n, off_t off), (fd, buf, n, off))
+DATA_HOOK(pwrite64, true, GSP_WAIT_READ, (int fd, const void *buf, size_t n, off_t off), (fd, buf, n, off))
+DATA_HOOK(readv, false, GSP_WAIT_READ, (int fd, const struct iovec *iov, int c), (fd, iov, c))
+DATA_HOOK(writev, true, GSP_WAIT_READ, (int fd, const struct iovec *iov, int c), (fd, iov, c))
+DATA_HOOK(__read_chk, false, GSP_WAIT_READ, (int fd, void *buf, size_t n, size_t bl), (fd, buf, n, bl))
+DATA_HOOK(__pread_chk, false, GSP_WAIT_READ, (int fd, void *buf, size_t n, off_t o, size_t bl), (fd, buf, n, o, bl))
+DATA_HOOK(__pread64_chk, false, GSP_WAIT_READ, (int fd, void *buf, size_t n, off_t o, size_t bl), (fd, buf, n, o, bl))
+DATA_HOOK(send, true, GSP_WAIT_READ, (int fd, const void *buf, size_t n, int fl), (fd, buf, n, fl))
+DATA_HOOK(recv, false, GSP_WAIT_RECV, (int fd, void *buf, size_t n, int fl), (fd, buf, n, fl))
+DATA_HOOK(__recv_chk, false, GSP_WAIT_RECV, (int fd, void *buf, size_t n, size_t bl, int fl), (fd, buf, n, bl, fl))
+DATA_HOOK(sendto, true, GSP_WAIT_READ, (int fd, const void *buf, size_t n, int fl, const struct sockaddr *a, socklen_t l), (fd, buf, n, fl, a, l))
+DATA_HOOK(recvfrom, false, GSP_WAIT_RECV, (int fd, void *buf, size_t n, int fl, struct sockaddr *a, socklen_t *l), (fd, buf, n, fl, a, l))
+DATA_HOOK(__recvfrom_chk, false, GSP_WAIT_RECV, (int fd, void *buf, size_t n, size_t bl, int fl, struct sockaddr *a, socklen_t *l), (fd, buf, n, bl, fl, a, l))
+DATA_HOOK(sendmsg, true, GSP_WAIT_READ, (int fd, const struct msghdr *m, int fl), (fd, m, fl))
+DATA_HOOK(recvmsg, false, GSP_WAIT_RECV, (int fd, struct msghdr *m, int fl), (fd, m, fl))
 
 #define SYNC_HOOK(name)                                                \
   GSP_EXPORT int                                                       \
@@ -527,21 +531,29 @@ socket(int domain, int type, int protocol)
   return fd;
 }
 
+static __attribute__((noinline)) int
+blocked_connect(int fd, const struct sockaddr *addr, socklen_t len)
+{
+  return GSP_WAIT_CALL(GSP_WAIT_CONNECT, real_connect(fd, addr, len));
+}
+
 GSP_EXPORT int
 connect(int fd, const struct sockaddr *addr, socklen_t len)
 {
   REAL(connect, int, (int, const struct sockaddr *, socklen_t));
-  if (!active() || !atomic_load(&net_on))
-    return real_connect(fd, addr, len);
-  uint64_t start = gsp_now();
-  int r = real_connect(fd, addr, len);
+  bool record = active() && atomic_load(&net_on);
+  uint64_t start = record ? gsp_now() : 0;
+  int result = blocked_connect(fd, addr, len);
   int saved = errno;
-  char peer[160];
-  set_kind(fd, FD_SOCKET);
-  format_peer(addr, len, peer, sizeof(peer));
-  emit(GSP_IO_CONNECT, fd, r < 0 ? -(int64_t)saved : 0, start, gsp_now(), peer, 0);
+  if (record)
+    {
+      char peer[160];
+      set_kind(fd, FD_SOCKET);
+      format_peer(addr, len, peer, sizeof(peer));
+      emit(GSP_IO_CONNECT, fd, result < 0 ? -(int64_t)saved : 0, start, gsp_now(), peer, 0);
+    }
   errno = saved;
-  return r;
+  return result;
 }
 
 static int
@@ -566,34 +578,40 @@ after_accept(int fd, struct sockaddr *addr, socklen_t *len, uint64_t start)
   return fd;
 }
 
+static __attribute__((noinline)) int
+blocked_accept(int fd, struct sockaddr *addr, socklen_t *len)
+{
+  return GSP_WAIT_CALL(GSP_WAIT_ACCEPT, real_accept(fd, addr, len));
+}
+
 GSP_EXPORT int
 accept(int fd, struct sockaddr *addr, socklen_t *len)
 {
   REAL(accept, int, (int, struct sockaddr *, socklen_t *));
-  if (!active())
-    {
-      int r = real_accept(fd, addr, len);
-      if (r >= 0)
-        set_kind(r, FD_SOCKET);
-      return r;
-    }
-  uint64_t start = gsp_now();
-  return after_accept(real_accept(fd, addr, len), addr, len, start);
+  bool record = active();
+  uint64_t start = record ? gsp_now() : 0;
+  int result = blocked_accept(fd, addr, len);
+  if (record) return after_accept(result, addr, len, start);
+  if (result >= 0) set_kind(result, FD_SOCKET);
+  return result;
+}
+
+static __attribute__((noinline)) int
+blocked_accept4(int fd, struct sockaddr *addr, socklen_t *len, int flags)
+{
+  return GSP_WAIT_CALL(GSP_WAIT_ACCEPT, real_accept4(fd, addr, len, flags));
 }
 
 GSP_EXPORT int
 accept4(int fd, struct sockaddr *addr, socklen_t *len, int flags)
 {
   REAL(accept4, int, (int, struct sockaddr *, socklen_t *, int));
-  if (!active())
-    {
-      int r = real_accept4(fd, addr, len, flags);
-      if (r >= 0)
-        set_kind(r, FD_SOCKET);
-      return r;
-    }
-  uint64_t start = gsp_now();
-  return after_accept(real_accept4(fd, addr, len, flags), addr, len, start);
+  bool record = active();
+  uint64_t start = record ? gsp_now() : 0;
+  int result = blocked_accept4(fd, addr, len, flags);
+  if (record) return after_accept(result, addr, len, start);
+  if (result >= 0) set_kind(result, FD_SOCKET);
+  return result;
 }
 
 /* ------------------------------------------------------------------ */

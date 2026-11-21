@@ -18,7 +18,7 @@ ALL_CFLAGS = $(CFLAGS) -std=gnu11 -fPIC -fvisibility=hidden \
   -D_GNU_SOURCE -Iinclude
 
 AGENT_SRCS = gsp_runtime.c gsp_unwind.c gsp_sampler.c gsp_alloc.c \
-  gsp_objc.c gsp_leaks.c gsp_signpost_agent.c gsp_io.c
+  gsp_objc.c gsp_leaks.c gsp_signpost_agent.c gsp_io.c gsp_blocked.c gsp_remote_unwind.c
 AGENT_OBJS = $(AGENT_SRCS:%.c=$(OBJDIR)/%.o)
 API_OBJS = $(OBJDIR)/gsp_signpost_api.o
 
@@ -61,7 +61,7 @@ $(OBJDIR)/gsp-launch: gsp_launch.c gsp_launch_protocol.h | $(OBJDIR)
 	$(CC) $(ALL_CFLAGS) -o $@ gsp_launch.c
 
 $(OBJDIR)/%.o: %.c gsp_internal.h gsp_arch.h gsp_thread_states.h include/GSPerformance/gsp_format.h \
-               include/GSPerformance/gsp_signpost.h gsp_writer_io.h \
+               include/GSPerformance/gsp_signpost.h gsp_writer_io.h gsp_blocked.h gsp_remote_unwind.h \
                include/GSPerformance/gsp_capture.h | $(OBJDIR)
 	$(CC) $(ALL_CFLAGS) -c $< -o $@
 

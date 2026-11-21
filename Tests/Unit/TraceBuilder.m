@@ -38,6 +38,13 @@
              a: &payload alen: sizeof(payload) b: NULL blen: 0];
 }
 
+- (void) blockedAt: (uint64_t)t tid: (uint32_t)tid payload: (gsp_blocked_payload)payload
+{
+  ((gsp_file_header *)[_data mutableBytes])->flags |= GSP_STREAM_BLOCKED_STACKS;
+  [self record: GSP_REC_BLOCKED_SAMPLE aux: 0 time: t tid: tid
+             a: &payload alen: sizeof(payload) b: NULL blen: 0];
+}
+
 - (void) legacyHeader
 {
   gsp_file_header *header = [_data mutableBytes];
