@@ -23,9 +23,10 @@ def sha(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-# TODO: Multi-architecture publication needs a combined asset/checksum inventory
-# and explicit per-architecture feed endpoints. This verifier currently requires
-# exactly seven assets for one architecture and fails closed for a mixed release.
+ARCHES = ('x86_64', 'aarch64')
+DEFAULT_FEED = 'https://danjboyd.github.io/gnustep-performance-dashboard/updates/linux/stable.json'
+
+
 def filenames(version, arch='x86_64'):
     require(re.fullmatch(r'\d+\.\d+\.\d+', version), 'Stable numeric version required')
     require(arch in ('x86_64', 'aarch64'), 'Unsupported Linux architecture')
@@ -36,14 +37,57 @@ def filenames(version, arch='x86_64'):
             feed, 'SHA256SUMS', 'assembly.json'}, feed
 
 
-def inventory(path, version, arch='x86_64'):
+def architectures(values):
+    values = [values] if isinstance(values, str) else list(values)
+    require(values and len(set(values)) == len(values)
+            and all(arch in ARCHES for arch in values), 'Unsupported or duplicate Linux architecture')
+    return [arch for arch in ARCHES if arch in values]
+
+
+def selection(version, arches):
+    names, feeds = set(), {}
+    for arch in architectures(arches):
+        selected, feed = filenames(version, arch)
+        names.update(selected)
+        feeds[arch] = feed
+    return names, feeds
+
+
+def inventory(path, version, arches='x86_64'):
     record = json.loads(Path(path).read_text())
-    names, feed = filenames(version, arch)
+    names, feeds = selection(version, arches)
     require(set(record['files']) == set(record['sizes']) == names,
-            'Reviewed inventory must contain exactly the seven version-derived names')
+            'Reviewed inventory must contain exactly the version-derived names for every selected architecture')
     require(all(re.fullmatch('[0-9a-f]{64}', h) for h in record['files'].values()), 'Invalid reviewed hash')
     require(all(type(n) is int and n > 0 for n in record['sizes'].values()), 'Invalid reviewed size')
-    return record, feed
+    return record, feeds
+
+
+def architecture_fields(arches):
+    arches = architectures(arches)
+    return {'arch': arches[0]} if len(arches) == 1 else {'arches': arches}
+
+
+def feed_urls(args):
+    arches = architectures(args.arch)
+    values = args.feed_url or []
+    if isinstance(values, str):
+        values = [values]
+    if not values and arches == ['x86_64']:
+        return {'x86_64': DEFAULT_FEED}
+    if len(values) == 1 and len(arches) == 1 and re.match(r'https?://', values[0]):
+        urls = {arches[0]: values[0]}
+    else:
+        urls = {}
+        for value in values:
+            arch, separator, url = value.partition('=')
+            require(separator and arch in arches and arch not in urls,
+                    'Specify one --feed-url ARCH=URL per selected architecture')
+            urls[arch] = url
+    require(set(urls) == set(arches) and len(set(urls.values())) == len(arches),
+            'Distinct explicit feed URLs required for every selected architecture')
+    require(all(re.match(r'https?://[^/]+', url) for url in urls.values()), 'HTTP(S) feed URL required')
+    return urls
 
 
 def api(endpoint):
@@ -58,8 +102,8 @@ def signature(feed, directory, anchor):
                     '--verify', str(feed), str(directory)], env=env, check=True)
 
 
-def local_assets(directory, record, version, anchor, arch='x86_64'):
-    _, feed = filenames(version, arch)
+def local_assets(directory, record, version, anchor, arches='x86_64'):
+    _, feeds = selection(version, arches)
     directory = Path(directory)
     require({p.name for p in directory.iterdir()} == set(record['files']), 'Unexpected/missing downloaded files')
     for name, digest in record['files'].items():
@@ -74,20 +118,21 @@ def local_assets(directory, record, version, anchor, arch='x86_64'):
         require(match and match[2] not in parsed, 'Malformed or duplicate SHA256SUMS entry')
         parsed[match[2]] = match[1]
     require(parsed == expected, 'SHA256SUMS differs from reviewed inventory')
-    contents = json.loads((directory / feed).read_text())
-    require(contents['package']['version'] == version and contents['channel'] == 'stable'
-            and len(contents['releases']) == 1 and contents['releases'][0]['version'] == version
-            and contents['releases'][0]['tag'] == 'v' + version, 'Feed release version/channel differs')
-    signature(directory / feed, directory, anchor)
+    for feed in feeds.values():
+        contents = json.loads((directory / feed).read_text())
+        require(contents['package']['version'] == version and contents['channel'] == 'stable'
+                and len(contents['releases']) == 1 and contents['releases'][0]['version'] == version
+                and contents['releases'][0]['tag'] == 'v' + version, 'Feed release version/channel differs')
+        signature(directory / feed, directory, anchor)
 
 
-def assets(args, record, feed):
+def assets(args, record, feeds):
     tag = 'v' + args.version
     release = api(f'repos/{args.repo}/releases/tags/{tag}')
     latest = api(f'repos/{args.repo}/releases/latest')
     require(release['tag_name'] == tag and release['name'] == 'Performance Dashboard ' + tag, 'Release identity differs')
     require(not release['draft'] and not release['prerelease'] and latest['id'] == release['id'], 'Release is not stable Latest')
-    require(len(release['assets']) == 7 and {a['name']: a['size'] for a in release['assets']} == record['sizes'], 'Hosted asset inventory differs')
+    require(len(release['assets']) == len(record['files']) and {a['name']: a['size'] for a in release['assets']} == record['sizes'], 'Hosted asset inventory differs')
     require(sha(args.notes) == args.notes_sha256, 'Reviewed notes hash differs')
     require(release['body'].encode() == args.notes.read_bytes(), 'Hosted body bytes differ')
     args.evidence.mkdir(parents=True, exist_ok=False)
@@ -97,32 +142,40 @@ def assets(args, record, feed):
         command.extend(['--pattern', name])
     subprocess.run(command, check=True)  # No clobber; one download, no retry.
     local_assets(dest, record, args.version, args.anchor, args.arch)
-    result = dict(status='PASS', version=args.version, arch=args.arch, repo=args.repo,
+    result = dict(status='PASS', version=args.version, **architecture_fields(args.arch), repo=args.repo,
                   releaseURL=release['html_url'], files=record['files'], sizes=record['sizes'],
                   notesSHA256=args.notes_sha256)
     (args.evidence / 'assets-PASS.json').write_text(json.dumps(result, indent=2) + '\n')
     return result
 
 
-def live_feed(args, record, feed):
+def live_feed(args, record, feeds):
     saved = json.loads((args.evidence / 'assets-PASS.json').read_text())
     require(saved['status'] == 'PASS' and saved['version'] == args.version and saved['repo'] == args.repo
-            and saved.get('arch', 'x86_64') == args.arch
+            and architectures(saved.get('arches', saved.get('arch', 'x86_64'))) == architectures(args.arch)
             and saved['files'] == record['files'] and saved['sizes'] == record['sizes']
             and saved['notesSHA256'] == args.notes_sha256, 'Matching hosted asset PASS required first')
     require(sha(args.notes) == args.notes_sha256, 'Reviewed notes hash differs')
     # Recheck retained bytes/signatures so a stale PASS cannot mask local changes.
     local_assets(args.evidence / 'assets', record, args.version, args.anchor, args.arch)
     require(not (args.evidence / 'feed-PASS.json').exists(), 'Feed already verified; use explicit new evidence')
-    request = urllib.request.Request(args.feed_url, headers={'Cache-Control': 'no-cache'})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        data = response.read(1024 * 1024 + 1)
-    require(len(data) <= 1024 * 1024 and hashlib.sha256(data).hexdigest() == record['files'][feed], 'Live feed bytes differ')
-    live = args.evidence / 'live-stable.json'
-    with live.open('xb') as stream:
-        stream.write(data)
-    signature(live, args.evidence / 'assets', args.anchor)
-    result = dict(status='PASS', version=args.version, arch=args.arch, url=args.feed_url, SHA256=record['files'][feed])
+    urls = feed_urls(args)
+    results = {}
+    for arch, feed in feeds.items():
+        request = urllib.request.Request(urls[arch], headers={'Cache-Control': 'no-cache'})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            data = response.read(1024 * 1024 + 1)
+        require(len(data) <= 1024 * 1024 and hashlib.sha256(data).hexdigest() == record['files'][feed], 'Live feed bytes differ: ' + arch)
+        live = args.evidence / ('live-stable.json' if len(feeds) == 1 else 'live-stable-' + arch + '.json')
+        with live.open('xb') as stream:
+            stream.write(data)
+        signature(live, args.evidence / 'assets', args.anchor)
+        results[arch] = dict(url=urls[arch], SHA256=record['files'][feed])
+    result = dict(status='PASS', version=args.version, **architecture_fields(args.arch))
+    if len(feeds) == 1:
+        result.update(next(iter(results.values())))
+    else:
+        result['feeds'] = results
     (args.evidence / 'feed-PASS.json').write_text(json.dumps(result, indent=2) + '\n')
     return result
 
@@ -131,19 +184,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('phase', choices=['assets', 'feed'])
     parser.add_argument('--version', required=True)
-    parser.add_argument('--arch', choices=['x86_64', 'aarch64'], default='x86_64')
+    parser.add_argument('--arch', choices=ARCHES, action='append', help='Repeat for a combined inventory; default x86_64')
     parser.add_argument('--record', required=True, type=Path, help='Reviewed files/sizes JSON')
     parser.add_argument('--notes', required=True, type=Path)
     parser.add_argument('--notes-sha256', required=True)
     parser.add_argument('--anchor', required=True, type=Path, help='Reviewed publicEDKey JSON')
     parser.add_argument('--evidence', required=True, type=Path, help='Fresh directory for assets; same directory for feed')
     parser.add_argument('--repo', default='danjboyd/gnustep-performance-dashboard')
-    parser.add_argument('--feed-url', default='https://danjboyd.github.io/gnustep-performance-dashboard/updates/linux/stable.json')
+    parser.add_argument('--feed-url', action='append', help='ARCH=URL per arch; a bare URL is accepted for one arch')
     args = parser.parse_args()
     try:
-        record, feed = inventory(args.record, args.version, args.arch)
+        args.arch = architectures(args.arch or ['x86_64'])
+        record, feeds = inventory(args.record, args.version, args.arch)
         require(re.fullmatch('[0-9a-f]{64}', args.notes_sha256), 'Invalid notes SHA256')
-        result = assets(args, record, feed) if args.phase == 'assets' else live_feed(args, record, feed)
+        result = assets(args, record, feeds) if args.phase == 'assets' else live_feed(args, record, feeds)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         parser.exit(1, str(error) + '\n')
     print(json.dumps(result, sort_keys=True))
