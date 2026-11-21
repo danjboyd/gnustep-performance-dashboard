@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Standalone x86 remote-AS metadata/stack fault and loader lifetime checks.
+
+Run through scripts/with-private-home.py. This is a native libc-only test;
+no recording signals, privilege helper, target SDK or libunwind headers.
+"""
+import os
+from pathlib import Path
+import platform
+import shlex
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    if platform.system() != 'Linux' or platform.machine() != 'x86_64':
+        print('SKIP remote blocked unwinder: x86_64 Linux prototype only')
+        return
+    with tempfile.TemporaryDirectory(prefix='pd-remote-unwind-') as temporary:
+        work = Path(temporary)
+        dummy = work / 'epoch.c'
+        dummy.write_text('int pd_epoch_fixture(void) { return 1; }\n')
+        library = work / 'epoch.so'
+        cc = shlex.split(os.environ.get('CC', 'cc'))
+        subprocess.run(cc + ['-shared', '-fPIC', str(dummy), '-o', str(library)], check=True)
+        for frame_pointer in ('-fomit-frame-pointer', '-fno-omit-frame-pointer'):
+            exe = work / 'probe'
+            subprocess.run(cc + ['-O2', '-g', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE',
+                '-DGSP_REMOTE_TEST', frame_pointer, '-fno-optimize-sibling-calls', '-rdynamic',
+                '-I' + str(ROOT / 'Runtime'), str(ROOT / 'Tests/fixtures/blocked-unwind.c'),
+                str(ROOT / 'Runtime/gsp_remote_unwind.c'), '-ldl', '-pthread', '-o', str(exe)], check=True)
+            result = subprocess.run([str(exe), str(library)], text=True, capture_output=True, timeout=15)
+            print(frame_pointer + ':\n' + result.stdout, end='')
+            if result.returncode:
+                raise RuntimeError(f'Unwind fixture failed ({result.returncode}): {result.stderr}')
+        print('PASS both frame-pointer modes: ten frames, metadata EFAULT/recovery, loader epochs and invalid stack bounds')
+
+
+if __name__ == '__main__':
+    main()
