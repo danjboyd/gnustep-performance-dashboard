@@ -55,7 +55,12 @@ when a wait started or ended.
 
 ## Fault containment and limits
 
-The optional remote address space has its own initialized accessors. It does
+The optional remote address space has 32 zero-padded callback slots and
+its own initialized accessors. At startup a no-dereference binary layout
+probe rejects pre-1.6 remote-table layouts despite the shared SONAME, then a
+known live local frame and caller must unwind through the remote path.
+Missing APIs, a silent/wrong-address probe or a failed self-test refuse full
+stacks with a short reason code in diagnostic 4. It does
 not copy local-AS callbacks or delegate metadata lookup to local unwinding.
 All target stack, instruction, index and CFI word reads use bounded
 `process_vm_readv`. An initial probe failure disables full stacks and emits

@@ -89,7 +89,7 @@ def main():
                             if case in (5, 7):
                                 assert state == 2 and len(frames) <= 1 and syscall_nr >= 0
                             else:
-                                assert state == 1, (fp, loading, case, state, frames)
+                                assert state == 1, (fp, loading, case, state, frames, [p for k, _, _, p in rows if k == 22])
                                 names = {name for start, size, name in starts if any(start <= ip < start + size for ip in frames)}
                                 assert len(names) == 10, (names, frames)
                         assert len({wait[1] for wait in waits}) == 1, 'One stable wait must reuse its stack ID'
@@ -103,6 +103,21 @@ def main():
                         assert 'canceled=1 mutex_released=1' in run.stdout, run.stdout
                     assert any(kind == 18 for kind, _, _, _ in rows), 'Clean end required'
                     print(f'PASS {fp}/{loading}/case{case}: {len(waits)} worker waits, result/errno unchanged')
+        legacy = os.environ.get('PD_TEST_LEGACY_UNWIND_DIR')
+        if legacy:
+            out = work / 'legacy-partial'; out.mkdir()
+            env = dict(os.environ, LD_PRELOAD=str(agent), LD_LIBRARY_PATH=legacy + ':' + os.environ.get('LD_LIBRARY_PATH', ''),
+                GSP_OUTPUT=str(out), GSP_RECORDER_PID=str(os.getpid()), GSP_WALL_THREADS='blocked',
+                GSP_CPU_SAMPLING='0', GSP_WALL_SAMPLING='0')
+            run = subprocess.run([str(work / 'wait-omit-preload'), '1'], env=env,
+                text=True, capture_output=True, timeout=10)
+            assert run.returncode == 0, run
+            _, rows = records(next(out.glob('events-*.bin')))
+            diagnostics = [payload for kind, _, aux, payload in rows if kind == 22 and aux == 4]
+            assert any(b'[abi-layout]' in p and b'errno 38 ' in p for p in diagnostics), diagnostics
+            waits = [struct.unpack_from('<QIIIi', p) for kind, _, _, p in rows if kind == 24]
+            assert waits and all(p[2] == 2 for p in waits), waits
+            print('PASS real legacy ABI: diagnostic4 reason=abi-layout; partial capture continues')
         print('PASS 32 native captures including seccomp denial and deferred cancellation; libc-only agent; full/raw-partial/off modes and cached stack IDs')
 
 

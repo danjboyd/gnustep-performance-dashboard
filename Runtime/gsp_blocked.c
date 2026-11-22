@@ -16,35 +16,52 @@
 atomic_int gsp_blocked_enabled;
 GSP_TLS int gsp_wait_depth;
 
-#define WAIT(NAME, TYPE, PARAMS, ARGS, KIND)                           \
+static void *
+resolve_wait(const char *name)
+{
+  int saved = errno;
+  void *result = NULL;
+#if defined(__x86_64__)
+  if (!strcmp(name, "pthread_cond_wait") || !strcmp(name, "pthread_cond_timedwait"))
+    result = dlvsym(RTLD_NEXT, name, "GLIBC_2.3.2");
+#endif
+  if (!result) result = dlsym(RTLD_NEXT, name);
+  errno = saved;
+  return result;
+}
+
+#define WAIT(NAME, TYPE, PARAMS, ARGS, KIND, ERROR_CODE)                           \
   static _Atomic(TYPE (*) PARAMS) real_##NAME;                                  \
   GSP_EXPORT TYPE NAME PARAMS                                        \
   {                                                                  \
-    if (!real_##NAME) real_##NAME = dlsym(RTLD_NEXT, #NAME);           \
+    if (!real_##NAME) real_##NAME = resolve_wait(#NAME);           \
+    if (!real_##NAME)                                                \
+      { if (ERROR_CODE) return ENOSYS; errno = ENOSYS; return (TYPE)-1; } \
     if (!gsp_wait_active()) return real_##NAME ARGS;                   \
     return GSP_WAIT_CALL(KIND, real_##NAME ARGS);                      \
   }
-WAIT(poll, int, (struct pollfd *fds, nfds_t n, int ms), (fds, n, ms), GSP_WAIT_POLL)
-WAIT(ppoll, int, (struct pollfd *fds, nfds_t n, const struct timespec *t, const sigset_t *mask), (fds, n, t, mask), GSP_WAIT_POLL)
-WAIT(select, int, (int n, fd_set *r, fd_set *w, fd_set *x, struct timeval *t), (n, r, w, x, t), GSP_WAIT_SELECT)
-WAIT(pselect, int, (int n, fd_set *r, fd_set *w, fd_set *x, const struct timespec *t, const sigset_t *mask), (n, r, w, x, t, mask), GSP_WAIT_SELECT)
-WAIT(epoll_wait, int, (int fd, struct epoll_event *ev, int n, int ms), (fd, ev, n, ms), GSP_WAIT_EPOLL)
-WAIT(epoll_pwait, int, (int fd, struct epoll_event *ev, int n, int ms, const sigset_t *mask), (fd, ev, n, ms, mask), GSP_WAIT_EPOLL)
-WAIT(nanosleep, int, (const struct timespec *req, struct timespec *rem), (req, rem), GSP_WAIT_SLEEP)
-WAIT(clock_nanosleep, int, (clockid_t clock, int flags, const struct timespec *req, struct timespec *rem), (clock, flags, req, rem), GSP_WAIT_SLEEP)
-WAIT(usleep, int, (useconds_t usec), (usec), GSP_WAIT_SLEEP)
-WAIT(pthread_cond_wait, int, (pthread_cond_t *cond, pthread_mutex_t *mutex), (cond, mutex), GSP_WAIT_COND)
-WAIT(pthread_cond_timedwait, int, (pthread_cond_t *cond, pthread_mutex_t *mutex, const struct timespec *time), (cond, mutex, time), GSP_WAIT_COND)
-WAIT(sem_wait, int, (sem_t *sem), (sem), GSP_WAIT_SEM)
-WAIT(sem_timedwait, int, (sem_t *sem, const struct timespec *time), (sem, time), GSP_WAIT_SEM)
-WAIT(waitpid, pid_t, (pid_t pid, int *status, int options), (pid, status, options), GSP_WAIT_CHILD)
+WAIT(poll, int, (struct pollfd *fds, nfds_t n, int ms), (fds, n, ms), GSP_WAIT_POLL, false)
+WAIT(ppoll, int, (struct pollfd *fds, nfds_t n, const struct timespec *t, const sigset_t *mask), (fds, n, t, mask), GSP_WAIT_POLL, false)
+WAIT(select, int, (int n, fd_set *r, fd_set *w, fd_set *x, struct timeval *t), (n, r, w, x, t), GSP_WAIT_SELECT, false)
+WAIT(pselect, int, (int n, fd_set *r, fd_set *w, fd_set *x, const struct timespec *t, const sigset_t *mask), (n, r, w, x, t, mask), GSP_WAIT_SELECT, false)
+WAIT(epoll_wait, int, (int fd, struct epoll_event *ev, int n, int ms), (fd, ev, n, ms), GSP_WAIT_EPOLL, false)
+WAIT(epoll_pwait, int, (int fd, struct epoll_event *ev, int n, int ms, const sigset_t *mask), (fd, ev, n, ms, mask), GSP_WAIT_EPOLL, false)
+WAIT(nanosleep, int, (const struct timespec *req, struct timespec *rem), (req, rem), GSP_WAIT_SLEEP, false)
+WAIT(clock_nanosleep, int, (clockid_t clock, int flags, const struct timespec *req, struct timespec *rem), (clock, flags, req, rem), GSP_WAIT_SLEEP, true)
+WAIT(usleep, int, (useconds_t usec), (usec), GSP_WAIT_SLEEP, false)
+WAIT(pthread_cond_wait, int, (pthread_cond_t *cond, pthread_mutex_t *mutex), (cond, mutex), GSP_WAIT_COND, true)
+WAIT(pthread_cond_timedwait, int, (pthread_cond_t *cond, pthread_mutex_t *mutex, const struct timespec *time), (cond, mutex, time), GSP_WAIT_COND, true)
+WAIT(sem_wait, int, (sem_t *sem), (sem), GSP_WAIT_SEM, false)
+WAIT(sem_timedwait, int, (sem_t *sem, const struct timespec *time), (sem, time), GSP_WAIT_SEM, false)
+WAIT(waitpid, pid_t, (pid_t pid, int *status, int options), (pid, status, options), GSP_WAIT_CHILD, false)
 
 static _Atomic(int (*)(pthread_mutex_t *)) real_mutex_lock;
 static _Atomic(int (*)(pthread_mutex_t *)) real_mutex_trylock;
 GSP_EXPORT int
 pthread_mutex_lock(pthread_mutex_t *mutex)
 {
-  if (!real_mutex_lock) real_mutex_lock = dlsym(RTLD_NEXT, "pthread_mutex_lock");
+  if (!real_mutex_lock) real_mutex_lock = resolve_wait("pthread_mutex_lock");
+  if (!real_mutex_lock) return ENOSYS;
   if (!gsp_wait_active()) return real_mutex_lock(mutex);
   int saved = errno;
   int result = real_mutex_trylock(mutex);
@@ -56,14 +73,14 @@ pthread_mutex_lock(pthread_mutex_t *mutex)
 void
 gsp_blocked_init(void)
 {
-#define RESOLVE(NAME) real_##NAME = dlsym(RTLD_NEXT, #NAME)
+#define RESOLVE(NAME) real_##NAME = resolve_wait(#NAME)
   RESOLVE(poll); RESOLVE(ppoll); RESOLVE(select); RESOLVE(pselect);
   RESOLVE(epoll_wait); RESOLVE(epoll_pwait); RESOLVE(nanosleep);
   RESOLVE(clock_nanosleep); RESOLVE(usleep); RESOLVE(pthread_cond_wait);
   RESOLVE(pthread_cond_timedwait); RESOLVE(sem_wait); RESOLVE(sem_timedwait); RESOLVE(waitpid);
 #undef RESOLVE
-  real_mutex_lock = dlsym(RTLD_NEXT, "pthread_mutex_lock");
-  real_mutex_trylock = dlsym(RTLD_NEXT, "pthread_mutex_trylock");
+  real_mutex_lock = resolve_wait("pthread_mutex_lock");
+  real_mutex_trylock = resolve_wait("pthread_mutex_trylock");
   if (!gsp_cfg.wall_threads_blocked) return;
   int error = gsp_cfg.unwind_fp ? ENOTSUP : gsp_remote_init();
   if (!real_mutex_trylock || !real_mutex_lock) error = ENOSYS;
@@ -72,7 +89,8 @@ gsp_blocked_init(void)
     {
       char message[192];
       snprintf(message, sizeof(message),
-               "Blocked full stacks unavailable: errno %d (%s); retaining partial syscall leaves.",
+               "Blocked full stacks unavailable [%s]: errno %d (%s); retaining partial syscall leaves.",
+               gsp_cfg.unwind_fp ? "forced-fp" : !real_mutex_trylock || !real_mutex_lock ? "wait-api" : gsp_remote_init_reason(),
                error, strerror(error));
       gsp_writer_emit(GSP_REC_DIAGNOSTIC, GSP_DIAGNOSTIC_BLOCKED_STACKS_UNAVAILABLE,
                       gsp_now(), 0, message, strlen(message) + 1, NULL, 0);

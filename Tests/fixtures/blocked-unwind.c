@@ -15,6 +15,7 @@
 extern void (*gsp_remote_read_hook)(uintptr_t);
 extern void gsp_remote_test_flush(void);
 extern unsigned gsp_remote_test_finds(void);
+extern unsigned gsp_remote_test_failure;
 static uintptr_t protect_page, lo, hi;
 static size_t page_size;
 static int protected, pipefd[2], unmap_expression;
@@ -100,8 +101,10 @@ main(int argc, char **argv)
   if (!expression_library) abort();
   expression_frame = dlsym(expression_library, "pd_expression_frame");
   if (!expression_frame) abort();
+  const char *fault = getenv("PD_TEST_REMOTE_INIT_FAULT");
+  if (fault) gsp_remote_test_failure = (unsigned)atoi(fault);
   int error = gsp_remote_init();
-  if (error) { printf("init errno=%d\n", error); return 2; }
+  if (error) { printf("init errno=%d reason=%s\n", error, gsp_remote_init_reason()); return 2; }
   uint64_t epoch = gsp_remote_images();
   if (pipe(pipefd)) abort();
   pthread_t thread;

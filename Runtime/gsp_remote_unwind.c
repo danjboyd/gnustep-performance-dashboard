@@ -13,6 +13,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <link.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <string.h>
 #include <sys/uio.h>
@@ -43,6 +44,7 @@ typedef struct remote_accessors
   int (*reg)(void *, int, uint64_t *, int, void *);
   int (*fpreg)(void *, int, void *, int, void *);
   void *resume, *name, *elf_name, *ip_range, *pauth;
+  void *zero_padding[21]; /* 32 slots: optional appended ABI fields are NULL. */
 } remote_accessors;
 typedef struct { uintptr_t lo, hi; } remote_range;
 typedef struct
@@ -52,6 +54,8 @@ typedef struct
   uint64_t epoch;
   bool fault;
   unsigned reads;
+  uintptr_t probe_address;
+  bool layout_probe;
 } walk_context;
 static remote_range ranges[RANGES];
 static remote_di tables[TABLES];
@@ -59,6 +63,14 @@ static unsigned range_count, table_count;
 static bool overflow, catalog_valid;
 static uint64_t image_epoch, image_adds, image_subs;
 static void *address_space;
+static bool init_done, ready;
+static int init_error;
+static const char *init_reason = "not-initialized";
+#ifdef GSP_REMOTE_TEST
+unsigned gsp_remote_test_failure;
+#endif
+_Static_assert(sizeof(remote_accessors) == 32 * sizeof(void *), "32 padded callback slots required");
+static unsigned remote_walk(const uint64_t [17], uintptr_t, uintptr_t, uint64_t, uint64_t *, unsigned);
 int (*gsp_remote_capture)(ucontext_t *);
 static int (*start_cursor)(void *, void *, void *);
 static int (*step_cursor)(void *);
@@ -103,7 +115,10 @@ catalog(struct dl_phdr_info *image, size_t size, void *arg)
       if (ph->p_type == PT_LOAD && (ph->p_flags & PF_R) && ph->p_memsz)
         {
           if (range_count == RANGES) { overflow = true; return 1; }
-          ranges[range_count++] = (remote_range){ p, p + ph->p_memsz };
+          uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+          uintptr_t end = p + ph->p_memsz;
+          if (!page || end > UINTPTR_MAX - (page - 1)) { overflow = true; return 1; }
+          ranges[range_count++] = (remote_range){ p & ~(page - 1), (end + page - 1) & ~(page - 1) };
         }
       if (ph->p_type == PT_GNU_EH_FRAME)
         { header = p; header_size = ph->p_memsz; }
@@ -210,6 +225,14 @@ memory(void *as, uint64_t p, uint64_t *out, int write, void *arg)
 {
   (void)as;
   walk_context *c = arg;
+  if (c->layout_probe)
+    {
+      c->probe_address = p;
+#ifdef GSP_REMOTE_TEST
+      if (gsp_remote_test_failure == 3) c->probe_address += 8;
+#endif
+      return -1; /* ABI probe never dereferences even a valid address. */
+    }
 #ifdef GSP_REMOTE_TEST
   if (gsp_remote_read_hook) gsp_remote_read_hook(p);
 #endif
@@ -228,15 +251,70 @@ reg_value(void *as, int reg, uint64_t *out, int write, void *arg)
 static int fp_value(void *as, int reg, void *out, int write, void *arg)
 { (void)as; (void)reg; (void)out; (void)write; (void)arg; return -3; }
 
-int
-gsp_remote_init(void)
+/* libunwind 1.6 inserted load_offset before the table union without a
+   SONAME bump. Probe that binary layout version without reading any target
+   memory: the first callback address must be our one-entry table. */
+static bool
+layout_16_or_newer(void)
+{
+  _Alignas(8) int32_t entry[2] = { 0, 0 };
+  remote_di di = { .start = 0x1000, .end = 0x2000, .format = 2 };
+  di.u.table.base = 0x1000;
+  di.u.table.length = 1;
+  di.u.table.data = (uintptr_t)entry;
+  uint64_t info[32] = { 0 };
+  walk_context c = { .layout_probe = true };
+  int result;
+#ifdef GSP_REMOTE_TEST
+  if (gsp_remote_test_failure == 2) result = -1;
+  else
+#endif
+    result = search_table(address_space, 0x1100, &di, info, 0, &c);
+  if (!c.probe_address) { init_reason = "abi-probe-no-read"; return false; }
+  if (result >= 0 || c.probe_address != (uintptr_t)entry)
+    { init_reason = "abi-layout"; return false; }
+  return true;
+}
+
+static __attribute__((noinline)) bool
+startup_walk(void)
+{
+  pthread_attr_t attributes;
+  void *stack; size_t size;
+  if (pthread_getattr_np(pthread_self(), &attributes)) return false;
+  int error = pthread_attr_getstack(&attributes, &stack, &size);
+  pthread_attr_destroy(&attributes);
+  if (error || size > UINTPTR_MAX - (uintptr_t)stack) return false;
+  uint64_t epoch = gsp_remote_images();
+  ucontext_t context;
+  if (!epoch || gsp_remote_capture(&context)) return false;
+  static const int map[17] = { REG_RAX, REG_RDX, REG_RCX, REG_RBX, REG_RSI,
+    REG_RDI, REG_RBP, REG_RSP, REG_R8, REG_R9, REG_R10, REG_R11, REG_R12,
+    REG_R13, REG_R14, REG_R15, REG_RIP };
+  uint64_t regs[17], frames[32];
+  for (unsigned i = 0; i < 17; i++)
+    regs[i] = i == 10 || i == 11 ? 0 : context.uc_mcontext.gregs[map[i]];
+  /* Validate this known frame and its caller, not unrelated loader frames
+     above the constructor (which may legitimately have no supported CFI). */
+  uint64_t cursor[160];
+  walk_context walk = { .regs = regs, .lo = (uintptr_t)stack,
+    .hi = (uintptr_t)stack + size, .epoch = epoch };
+  if (start_cursor(cursor, address_space, &walk) < 0
+      || get_register(cursor, 16, &frames[0]) < 0 || frames[0] != regs[16]
+      || step_cursor(cursor) <= 0
+      || get_register(cursor, 16, &frames[1]) < 0 || !frames[1]) return false;
+  return !walk.fault && current_images();
+}
+
+static int
+initialize_remote(void)
 {
   uint64_t word = 1, copied = 0;
   if (!copy_bytes(&copied, (uintptr_t)&word, sizeof(word)) || copied != word)
-    return errno ? errno : EIO;
+    { init_reason = "memory-probe"; return errno ? errno : EIO; }
   void *local = dlopen("libunwind.so.8", RTLD_NOW | RTLD_LOCAL);
   void *remote = dlopen("libunwind-x86_64.so.8", RTLD_NOW | RTLD_LOCAL);
-  if (!local || !remote) return ENOSYS;
+  if (!local || !remote) { init_reason = "library-missing"; return ENOSYS; }
   /* Keep handles for process lifetime. Never copy an uninitialized local AS. */
   gsp_remote_capture = dlsym(local, "_Ux86_64_getcontext");
   void *(*create)(remote_accessors *, int) = dlsym(remote, "_Ux86_64_create_addr_space");
@@ -246,8 +324,12 @@ gsp_remote_init(void)
   step_cursor = dlsym(remote, "_Ux86_64_step");
   get_register = dlsym(remote, "_Ux86_64_get_reg");
   search_table = dlsym(remote, "_Ux86_64_dwarf_search_unwind_table");
+#ifdef GSP_REMOTE_TEST
+  if (gsp_remote_test_failure == 1) search_table = NULL;
+#endif
+  if (!search_table) { init_reason = "search-api-missing"; return ENOSYS; }
   if (!gsp_remote_capture || !create || !policy || !start_cursor || !step_cursor || !get_register || !search_table || !flush_cache)
-    return ENOSYS;
+    { init_reason = "api-missing"; return ENOSYS; }
   remote_accessors a = { .find = find_info, .put = put_info,
     .dynamic = dynamic_info, .memory = memory, .reg = reg_value, .fpreg = fp_value };
   address_space = create(&a, 0);
@@ -255,19 +337,26 @@ gsp_remote_init(void)
      dereferences go through bounded process_vm_readv accessors; flushed on
      loader epoch change. The address space is private to the writer. */
   if (!address_space || policy(address_space, 2) < 0)
-    { address_space = NULL; return ENOSYS; }
+    { address_space = NULL; init_reason = "address-space"; return ENOSYS; }
+  if (!layout_16_or_newer()) { address_space = NULL; return ENOSYS; }
+  init_reason = "startup-walk";
+#ifdef GSP_REMOTE_TEST
+  if (gsp_remote_test_failure == 4) { address_space = NULL; return ENOSYS; }
+#endif
+  if (!startup_walk()) { address_space = NULL; return ENOSYS; }
+  ready = true; init_reason = "ready";
   return 0;
 }
 
 
-unsigned
-gsp_remote_walk(const uint64_t regs[17], uintptr_t lo, uintptr_t hi,
+static unsigned
+remote_walk(const uint64_t regs[17], uintptr_t lo, uintptr_t hi,
                 uint64_t epoch, uint64_t *frames, unsigned capacity)
 {
   if (!epoch || epoch != image_epoch || !lo || hi <= lo || !capacity
       || !inside(regs[7], sizeof(uint64_t), lo, hi)) return 0;
   uint64_t cursor[160];
-  walk_context c = { regs, lo, hi, epoch, false, 0 };
+  walk_context c = { .regs = regs, .lo = lo, .hi = hi, .epoch = epoch };
   if (start_cursor(cursor, address_space, &c) < 0) return 0;
   unsigned n = 0; int step = 0;
   while (n < capacity)
@@ -281,8 +370,23 @@ gsp_remote_walk(const uint64_t regs[17], uintptr_t lo, uintptr_t hi,
   /* Any accessor fault/unknown CFI/loader change is partial, never full. */
   return !c.fault && step == 0 && current_images() ? n : 0;
 }
+int
+gsp_remote_init(void)
+{
+  if (!init_done) { init_done = true; init_error = initialize_remote(); }
+  return init_error;
+}
+const char *gsp_remote_init_reason(void) { return init_reason; }
+unsigned
+gsp_remote_walk(const uint64_t regs[17], uintptr_t lo, uintptr_t hi,
+                uint64_t epoch, uint64_t *frames, unsigned capacity)
+{
+  return ready ? remote_walk(regs, lo, hi, epoch, frames, capacity) : 0;
+}
+
 #else
 int gsp_remote_init(void) { return ENOSYS; }
+const char *gsp_remote_init_reason(void) { return "architecture"; }
 int (*gsp_remote_capture)(ucontext_t *);
 uint64_t gsp_remote_images(void) { return 0; }
 unsigned gsp_remote_walk(const uint64_t *r, uintptr_t lo, uintptr_t hi,

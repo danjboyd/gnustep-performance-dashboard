@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <ucontext.h>
 int gsp_remote_init(void);
+const char *gsp_remote_init_reason(void);
 /* Call directly from the wrapper: a returned capture helper frame is stale. */
 extern int (*gsp_remote_capture)(ucontext_t *context);
 uint64_t gsp_remote_images(void);

@@ -4,6 +4,7 @@
 Run through scripts/with-private-home.py. This is a native libc-only test;
 no recording signals, privilege helper, target SDK or libunwind headers.
 """
+import errno
 import os
 from pathlib import Path
 import platform
@@ -38,6 +39,19 @@ def main():
             print(frame_pointer + ':\n' + result.stdout, end='')
             if result.returncode:
                 raise RuntimeError(f'Unwind fixture failed ({result.returncode}): {result.stderr}')
+        for fault, reason in ((1, 'search-api-missing'), (2, 'abi-probe-no-read'),
+                              (3, 'abi-layout'), (4, 'startup-walk')):
+            result = subprocess.run([str(exe), str(library), str(expressions)], text=True,
+                capture_output=True, timeout=15, env=dict(os.environ, PD_TEST_REMOTE_INIT_FAULT=str(fault)))
+            assert result.returncode == 2 and f'errno={errno.ENOSYS} reason={reason}' in result.stdout, result
+            print('PASS init refuses: ' + reason)
+        legacy = os.environ.get('PD_TEST_LEGACY_UNWIND_DIR')
+        if legacy:
+            result = subprocess.run([str(exe), str(library), str(expressions)], text=True,
+                capture_output=True, timeout=15, env=dict(os.environ,
+                    LD_LIBRARY_PATH=legacy + ':' + os.environ.get('LD_LIBRARY_PATH', '')))
+            assert result.returncode == 2 and 'reason=abi-layout' in result.stdout, result
+            print('PASS real legacy libunwind ABI rejected before live walk')
         print('PASS both frame-pointer modes: ten frames, metadata and cached DWARF-expression EFAULT/recovery, loader epochs and invalid stack bounds')
 
 
