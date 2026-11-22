@@ -40,13 +40,23 @@ cancellation invalidates publication through a cleanup handler.
 The context capture occurs in a wrapper frame that stays live until the real
 call returns. Atomic register words are copied before publishing an odd
 monotonic generation; exit makes it even. A reader checks the generation
-before and after walking. Slot reuse does not reset this counter. All
+before and after walking. Owner leave and writer invalidation both CAS the
+same observed odd generation to the next even value; neither increments an
+already invalidated generation. A compiler signal fence follows the depth
+guard before copying context. Slot reuse does not reset this counter. All
 preserved x86_64 GPRs are provided; R10/R11 are unavailable because this
 libunwind capture does not initialize them. Floating-point registers are not
 used for caller reconstruction.
 
 The writer uses a cached stack ID only for the same live odd generation and
-image epoch. Every mismatch invalidates the cache. It never carries a full
+image epoch. Every FULL observation, including cache hits, checks the live
+syscall SP against the saved wrapper SP and registered stack bounds. An SP
+above the wrapper invalidates the generation. A cache-miss walk rechecks SP
+after walking too, so a nonlocal exit during that walk cannot retain the old
+context. The single cache-hit proc read also supplies any partial fallback.
+Loader epochs are checked around each writer pass; samples are buffered until
+the final check, with changed generations discarded and changed images
+reduced to partial leaves. Every mismatch invalidates the cache. It never carries a full
 stack from one wait generation into another. Repeated observations in the
 same wait retain the stack ID and receive a new elapsed weight. Each weight
 is the actual per-thread observation interval, capped at four nominal
@@ -86,8 +96,13 @@ Raw syscalls, static libc, libc-internal futex waits such as stdio or malloc
 locks, and io_uring cannot publish cooperative contexts. Their fallback is
 `/proc/self/task/TID/syscall`: the syscall number and at most one PC, explicitly
 marked PARTIAL. If proc state itself is unavailable, its existing diagnostic
-disables the observation track. Asynchronous cancellation, nonlocal exits
-from a wait, arbitrary application remapping of loaded text/metadata and
+disables the observation track. Fortified poll/ppoll entry points,
+`epoll_pwait2` and `pthread_cond_clockwait` are not wrapped and remain partial-only.
+The nonlocal-exit fixtures cover uncached and cached `siglongjmp` followed by
+a shallow raw wait, then re-entry into a wrapped wait. After a nonlocal jump,
+deeper raw-syscall recursion is not certified: the SP check is a sanity guard,
+not proof. Asynchronous cancellation, arbitrary application remapping of
+loaded text/metadata and
 malformed third-party CFI are not certified by the current local fixtures.
 This is a local development feature, not a published release guarantee.
 
@@ -101,5 +116,10 @@ callers, exact FULL/PARTIAL records, cached IDs, result/errno, raw syscall
 fallback and a no-new-privileges seccomp denial of `process_vm_readv`.
 Reader/report checks cover late stack definitions, exact weights, malformed
 partial rejection, CPU exclusion, legacy traces and partial-leaf labels.
+Forced race checks change from an A stack to a different B stack during a
+walk, unmap a thread stack after exit during a read, enter a second wrapped
+wait from cancellation cleanup before the thread exits, and race 100,000
+owner enter/leave cycles against writer-style CAS invalidation. Every FULL
+record is checked against the live wait's timestamp interval and stack marker.
 ASan, full ARM64 CI and the server dogfood rerun are later gates. No server
 rerun or remote publication follows from these local checks.

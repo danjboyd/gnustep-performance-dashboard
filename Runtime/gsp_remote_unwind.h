@@ -13,4 +13,8 @@ extern int (*gsp_remote_capture)(ucontext_t *context);
 uint64_t gsp_remote_images(void);
 unsigned gsp_remote_walk(const uint64_t regs[17], uintptr_t lo, uintptr_t hi,
                          uint64_t epoch, uint64_t *frames, unsigned capacity);
+/* Writer batch only: caller must validate the image epoch after all walks
+   and before emitting any FULL record. */
+unsigned gsp_remote_walk_in_pass(const uint64_t regs[17], uintptr_t lo, uintptr_t hi,
+                                 uint64_t epoch, uint64_t *frames, unsigned capacity);
 #endif

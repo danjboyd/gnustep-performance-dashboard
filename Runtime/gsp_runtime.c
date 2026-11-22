@@ -555,6 +555,7 @@ probe_thread_states(void)
 static void
 poll_thread_states(uint64_t now)
 {
+  if (gsp_cfg.wall_threads_blocked) gsp_blocked_begin_pass();
   int n = atomic_load(&gsp_thread_count);
   for (int i = 0; i < n; i++)
     {
@@ -588,6 +589,7 @@ poll_thread_states(uint64_t now)
       if (changed || now - s->emitted >= 1000000000ull)
         flush_state(t);
     }
+  if (gsp_cfg.wall_threads_blocked) gsp_blocked_end_pass();
 }
 
 static void

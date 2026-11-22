@@ -12,7 +12,7 @@
 #include <sys/mman.h>
 #include <string.h>
 
-extern void (*gsp_remote_read_hook)(uintptr_t);
+extern _Atomic(void (*)(uintptr_t)) gsp_remote_read_hook;
 extern void gsp_remote_test_flush(void);
 extern unsigned gsp_remote_test_finds(void);
 extern unsigned gsp_remote_test_failure;

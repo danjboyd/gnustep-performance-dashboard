@@ -89,10 +89,15 @@ def main():
                             if case in (5, 7):
                                 assert state == 2 and len(frames) <= 1 and syscall_nr >= 0
                             else:
+                                if state == 2:
+                                    assert len(frames) <= 1
+                                    continue  # A wake between the proc reads is legitimately partial.
                                 assert state == 1, (fp, loading, case, state, frames, [p for k, _, _, p in rows if k == 22])
                                 names = {name for start, size, name in starts if any(start <= ip < start + size for ip in frames)}
                                 assert len(names) == 10, (names, frames)
-                        assert len({wait[1] for wait in waits}) == 1, 'One stable wait must reuse its stack ID'
+                        full_ids = {wait[1] for wait in waits if wait[2] == 1}
+                        if case not in (5, 7):
+                            assert sum(wait[2] == 1 for wait in waits) >= 3 and len(full_ids) == 1, waits
                         if case == 7:
                             diagnostics = [payload for kind, _, aux, payload in rows if kind == 22 and aux == 4]
                             assert any(b'errno 1 ' in payload for payload in diagnostics), diagnostics

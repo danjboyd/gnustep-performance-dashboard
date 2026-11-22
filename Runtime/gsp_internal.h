@@ -113,6 +113,7 @@ typedef struct gsp_thread
   /* Owner publishes atomics, writer alone owns the cache. Generation is
      monotonic across slot reuse, never reset to a previous incarnation. */
   _Atomic uint64_t wait_generation, wait_regs[17];
+  _Atomic uintptr_t wait_wrapper_sp;
   atomic_uint wait_kind;
   uint64_t blocked_last, blocked_cache_gen, blocked_cache_epoch;
   uint32_t blocked_stack, blocked_cache_kind;

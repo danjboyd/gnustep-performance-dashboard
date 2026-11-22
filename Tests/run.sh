@@ -530,6 +530,13 @@ if [ "$(uname -s):$(uname -m)" = Linux:x86_64 ]; then
     fail "blocked full stacks, partial leaves and denied-read fallback"
   fi
 
+  if python3 Tests/blocked-races-checks.py >"$OUT/blocked-races.log" 2>&1; then
+    pass "blocked wake/reblock, nonlocal exit and cancellation races"
+  else
+    cat "$OUT/blocked-races.log"
+    fail "blocked wake/reblock, nonlocal exit and cancellation races"
+  fi
+
 else
   echo "== full blocked-stack native checks skipped (requires Linux x86_64)"
 fi

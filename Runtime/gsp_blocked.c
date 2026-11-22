@@ -14,7 +14,7 @@
 #include <unistd.h>
 
 atomic_int gsp_blocked_enabled;
-GSP_TLS int gsp_wait_depth;
+GSP_TLS volatile sig_atomic_t gsp_wait_depth;
 
 static void *
 resolve_wait(const char *name)
@@ -106,6 +106,9 @@ gsp_wait_enter(const ucontext_t *ctx, unsigned kind)
     REG_R13, REG_R14, REG_R15, REG_RIP };
   gsp_thread *t = gsp_self_thread;
   gsp_wait_depth = 1;
+  atomic_signal_fence(memory_order_seq_cst);
+  atomic_thread_fence(memory_order_release);
+  atomic_store_explicit(&t->wait_wrapper_sp, ctx->uc_mcontext.gregs[REG_RSP], memory_order_relaxed);
   for (unsigned i = 0; i < 17; i++)
     atomic_store_explicit(&t->wait_regs[i], i == 10 || i == 11 ? 0
                           : ctx->uc_mcontext.gregs[map[i]], memory_order_relaxed);
@@ -123,31 +126,106 @@ gsp_wait_leave(void *token)
 {
   gsp_thread *t = token;
   if (!t) return;
-  if (atomic_load_explicit(&t->wait_generation, memory_order_relaxed) & 1)
-    atomic_fetch_add_explicit(&t->wait_generation, 1, memory_order_seq_cst);
+  uint64_t gen = atomic_load_explicit(&t->wait_generation, memory_order_acquire);
+  if (gen & 1)
+    atomic_compare_exchange_strong_explicit(&t->wait_generation, &gen, gen + 1,
+                                             memory_order_seq_cst, memory_order_acquire);
   gsp_wait_depth = 0;
 }
 
-static uint32_t
-partial_stack(gsp_thread *t, int32_t *syscall_nr)
+typedef struct syscall_observation
 {
+  uintptr_t sp, pc;
+  int32_t nr;
+  bool valid;
+} syscall_observation;
+
+static syscall_observation
+read_syscall(gsp_thread *t)
+{
+  syscall_observation result = { .nr = -1 };
   char path[80], data[512];
   snprintf(path, sizeof(path), "/proc/self/task/%d/syscall", t->tid);
   int fd = gsp_sys_open(path, O_RDONLY | O_CLOEXEC, 0);
-  if (fd < 0) return 0;
+  if (fd < 0) return result;
   ssize_t size = gsp_sys_read(fd, data, sizeof(data) - 1);
   gsp_sys_close(fd);
-  if (size <= 0) return 0;
+  if (size <= 0) return result;
   data[size] = 0;
   long nr; unsigned long args[6], sp, pc;
   if (sscanf(data, "%ld %lx %lx %lx %lx %lx %lx %lx %lx", &nr,
              &args[0], &args[1], &args[2], &args[3], &args[4], &args[5], &sp, &pc) != 9)
     {
-      if (sscanf(data, "%ld %lx %lx", &nr, &sp, &pc) != 3 || nr != -1) return 0;
+      if (sscanf(data, "%ld %lx %lx", &nr, &sp, &pc) != 3 || nr != -1) return result;
     }
-  *syscall_nr = nr >= 0 && nr <= INT32_MAX ? (int32_t)nr : -1;
-  uint64_t frame = pc;
-  return pc ? gsp_intern_stack(&frame, 1) : 0;
+  result.nr = nr >= 0 && nr <= INT32_MAX ? (int32_t)nr : -1;
+  result.sp = sp; result.pc = pc; result.valid = sp && pc;
+  return result;
+}
+
+typedef struct pending_blocked
+{
+  gsp_thread *thread;
+  uint64_t generation, time;
+  uintptr_t partial_pc;
+  int32_t partial_nr;
+  gsp_blocked_payload payload;
+} pending_blocked;
+static pending_blocked pending[GSP_MAX_THREADS];
+static unsigned pending_count;
+static uint64_t pass_epoch;
+
+void
+gsp_blocked_begin_pass(void)
+{
+  pending_count = 0;
+  pass_epoch = gsp_loader_busy() ? 0 : gsp_remote_images();
+}
+
+static void
+make_partial(pending_blocked *sample)
+{
+  uint64_t pc = sample->partial_pc;
+  sample->payload.flags = GSP_BLOCKED_PARTIAL;
+  sample->payload.wait_kind = GSP_WAIT_UNKNOWN;
+  sample->payload.syscall_nr = sample->partial_nr;
+  sample->payload.stack = pc ? gsp_intern_stack(&pc, 1) : 0;
+}
+
+void
+gsp_blocked_end_pass(void)
+{
+  bool images_match = pass_epoch && !gsp_loader_busy()
+    && pass_epoch == gsp_remote_images();
+  for (unsigned i = 0; i < pending_count; i++)
+    {
+      pending_blocked *sample = &pending[i];
+      gsp_thread *t = sample->thread;
+      if (atomic_load_explicit(&t->state, memory_order_acquire) != GSP_SLOT_ACTIVE) continue;
+      if (sample->payload.flags == GSP_BLOCKED_FULL)
+        {
+          if (sample->generation != atomic_load_explicit(&t->wait_generation, memory_order_acquire))
+            continue; /* Wake, exit or a replacement wait invalidated this sample. */
+          if (!images_match) { t->blocked_stack = 0; make_partial(sample); }
+        }
+      gsp_writer_emit(GSP_REC_BLOCKED_SAMPLE, 0, sample->time, t->tid,
+                      &sample->payload, sizeof(sample->payload), NULL, 0);
+    }
+  pending_count = 0;
+}
+
+static bool
+wait_sp_plausible(gsp_thread *t, uint64_t gen, syscall_observation observation)
+{
+  uintptr_t saved_sp = atomic_load_explicit(&t->wait_wrapper_sp, memory_order_relaxed);
+  if ((gen & 1) && observation.valid && saved_sp && observation.sp > saved_sp)
+    {
+      uint64_t expected = gen;
+      atomic_compare_exchange_strong_explicit(&t->wait_generation, &expected, gen + 1,
+                                              memory_order_seq_cst, memory_order_acquire);
+    }
+  return observation.valid && saved_sp && observation.sp <= saved_sp
+    && observation.sp >= t->stack_lo && observation.sp < t->stack_hi;
 }
 
 void
@@ -155,17 +233,18 @@ gsp_blocked_poll(gsp_thread *t, unsigned state, uint64_t now)
 {
   uint64_t elapsed = t->blocked_last ? now - t->blocked_last : 10000000;
   t->blocked_last = now;
-  if (state != 'S' && state != 'D') return;
+  if ((state != 'S' && state != 'D') || pending_count == GSP_MAX_THREADS) return;
   if (elapsed > 40000000) elapsed = 40000000;
   if (!elapsed) return;
   uint64_t gen = atomic_load_explicit(&t->wait_generation, memory_order_acquire);
-  uint64_t epoch = gsp_loader_busy() ? 0 : gsp_remote_images();
-  if (!(gen & 1) || gen != t->blocked_cache_gen || epoch != t->blocked_cache_epoch)
+  syscall_observation observation = read_syscall(t);
+  bool plausible = wait_sp_plausible(t, gen, observation);
+  if (!plausible || !(gen & 1) || gen != t->blocked_cache_gen || pass_epoch != t->blocked_cache_epoch)
     t->blocked_stack = 0;
   unsigned kind = t->blocked_stack ? t->blocked_cache_kind
     : atomic_load_explicit(&t->wait_kind, memory_order_relaxed);
   bool full = false;
-  if ((gen & 1) && epoch)
+  if (plausible && (gen & 1) && pass_epoch)
     {
       if (!t->blocked_stack)
         {
@@ -175,22 +254,36 @@ gsp_blocked_poll(gsp_thread *t, unsigned state, uint64_t now)
           atomic_thread_fence(memory_order_acquire);
           if (gen == atomic_load_explicit(&t->wait_generation, memory_order_acquire))
             {
-              unsigned count = gsp_remote_walk(regs, t->stack_lo, t->stack_hi,
-                                                epoch, frames, GSP_MAX_FRAMES);
-              if (count) t->blocked_stack = gsp_intern_stack(frames, count);
+              unsigned count = gsp_remote_walk_in_pass(regs, t->stack_lo, t->stack_hi,
+                                                        pass_epoch, frames, GSP_MAX_FRAMES);
+              /* A nonlocal exit does not run leave. Recheck the live syscall
+                 after a cache-miss walk before accepting its saved context. */
+              observation = read_syscall(t);
+              if (count && wait_sp_plausible(t, gen, observation)
+                  && gen == atomic_load_explicit(&t->wait_generation, memory_order_acquire))
+                t->blocked_stack = gsp_intern_stack(frames, count);
             }
         }
       atomic_thread_fence(memory_order_acquire);
       full = t->blocked_stack && gen == atomic_load_explicit(&t->wait_generation, memory_order_acquire)
-        && atomic_load_explicit(&t->state, memory_order_acquire) == GSP_SLOT_ACTIVE
-        && !gsp_loader_busy() && epoch == gsp_remote_images();
+        && atomic_load_explicit(&t->state, memory_order_acquire) == GSP_SLOT_ACTIVE;
       if (full)
-        { t->blocked_cache_gen = gen; t->blocked_cache_epoch = epoch; t->blocked_cache_kind = kind; }
+        { t->blocked_cache_gen = gen; t->blocked_cache_epoch = pass_epoch; t->blocked_cache_kind = kind; }
       else t->blocked_stack = 0;
     }
-  gsp_blocked_payload payload = { elapsed, t->blocked_stack,
-    full ? GSP_BLOCKED_FULL : GSP_BLOCKED_PARTIAL, full ? kind : GSP_WAIT_UNKNOWN, -1 };
-  if (!full) payload.stack = partial_stack(t, &payload.syscall_nr);
-  if (atomic_load_explicit(&t->state, memory_order_acquire) != GSP_SLOT_ACTIVE) return;
-  gsp_writer_emit(GSP_REC_BLOCKED_SAMPLE, 0, now, t->tid, &payload, sizeof(payload), NULL, 0);
+  pending_blocked *sample = &pending[pending_count++];
+  *sample = (pending_blocked){ .thread = t, .generation = gen, .time = now,
+    .partial_pc = observation.pc, .partial_nr = observation.nr,
+    .payload = { elapsed, t->blocked_stack, full ? GSP_BLOCKED_FULL : GSP_BLOCKED_PARTIAL,
+                 full ? kind : GSP_WAIT_UNKNOWN, -1 } };
+  if (!full) make_partial(sample);
 }
+
+#ifdef GSP_REMOTE_TEST
+/* Only the disposable test agent exports access to the calling owner's state. */
+GSP_EXPORT _Atomic uint64_t *
+gsp_blocked_test_generation(void)
+{
+  return gsp_self_thread ? &gsp_self_thread->wait_generation : NULL;
+}
+#endif

@@ -15,6 +15,7 @@
 #include <link.h>
 #include <pthread.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -70,7 +71,7 @@ static const char *init_reason = "not-initialized";
 unsigned gsp_remote_test_failure;
 #endif
 _Static_assert(sizeof(remote_accessors) == 32 * sizeof(void *), "32 padded callback slots required");
-static unsigned remote_walk(const uint64_t [17], uintptr_t, uintptr_t, uint64_t, uint64_t *, unsigned);
+static unsigned remote_walk(const uint64_t [17], uintptr_t, uintptr_t, uint64_t, uint64_t *, unsigned, bool);
 int (*gsp_remote_capture)(ucontext_t *);
 static int (*start_cursor)(void *, void *, void *);
 static int (*step_cursor)(void *);
@@ -216,7 +217,7 @@ static void put_info(void *as, void *info, void *arg)
 static int dynamic_info(void *as, uint64_t *out, void *arg)
 { (void)as; (void)out; (void)arg; return NOINFO; }
 #ifdef GSP_REMOTE_TEST
-void (*gsp_remote_read_hook)(uintptr_t);
+__attribute__((visibility("default"))) _Atomic(void (*)(uintptr_t)) gsp_remote_read_hook;
 void gsp_remote_test_flush(void) { flush_cache(address_space, 0, 0); }
 #endif
 
@@ -234,7 +235,8 @@ memory(void *as, uint64_t p, uint64_t *out, int write, void *arg)
       return -1; /* ABI probe never dereferences even a valid address. */
     }
 #ifdef GSP_REMOTE_TEST
-  if (gsp_remote_read_hook) gsp_remote_read_hook(p);
+  void (*hook)(uintptr_t) = atomic_load_explicit(&gsp_remote_read_hook, memory_order_acquire);
+  if (hook) hook(p);
 #endif
   if (++c->reads > 4096 || write || (!inside(p, sizeof(*out), c->lo, c->hi) && !readable(p, sizeof(*out)))
       || !copy_bytes(out, p, sizeof(*out)))
@@ -351,7 +353,7 @@ initialize_remote(void)
 
 static unsigned
 remote_walk(const uint64_t regs[17], uintptr_t lo, uintptr_t hi,
-                uint64_t epoch, uint64_t *frames, unsigned capacity)
+                uint64_t epoch, uint64_t *frames, unsigned capacity, bool validate_epoch)
 {
   if (!epoch || epoch != image_epoch || !lo || hi <= lo || !capacity
       || !inside(regs[7], sizeof(uint64_t), lo, hi)) return 0;
@@ -368,7 +370,7 @@ remote_walk(const uint64_t regs[17], uintptr_t lo, uintptr_t hi,
       if (step <= 0) break;
     }
   /* Any accessor fault/unknown CFI/loader change is partial, never full. */
-  return !c.fault && step == 0 && current_images() ? n : 0;
+  return !c.fault && step == 0 && (!validate_epoch || current_images()) ? n : 0;
 }
 int
 gsp_remote_init(void)
@@ -381,7 +383,14 @@ unsigned
 gsp_remote_walk(const uint64_t regs[17], uintptr_t lo, uintptr_t hi,
                 uint64_t epoch, uint64_t *frames, unsigned capacity)
 {
-  return ready ? remote_walk(regs, lo, hi, epoch, frames, capacity) : 0;
+  return ready ? remote_walk(regs, lo, hi, epoch, frames, capacity, true) : 0;
+}
+
+unsigned
+gsp_remote_walk_in_pass(const uint64_t regs[17], uintptr_t lo, uintptr_t hi,
+                         uint64_t epoch, uint64_t *frames, unsigned capacity)
+{
+  return ready ? remote_walk(regs, lo, hi, epoch, frames, capacity, false) : 0;
 }
 
 #else
@@ -392,4 +401,8 @@ uint64_t gsp_remote_images(void) { return 0; }
 unsigned gsp_remote_walk(const uint64_t *r, uintptr_t lo, uintptr_t hi,
                          uint64_t e, uint64_t *f, unsigned n)
 { (void)r; (void)lo; (void)hi; (void)e; (void)f; (void)n; return 0; }
+unsigned gsp_remote_walk_in_pass(const uint64_t r[17], uintptr_t lo, uintptr_t hi,
+                                 uint64_t e, uint64_t *f, unsigned n)
+{ (void)r; (void)lo; (void)hi; (void)e; (void)f; (void)n; return 0; }
+
 #endif
