@@ -619,6 +619,9 @@ cmd_info(NSArray *args)
         (unsigned long)recordedIDs, (unsigned long)p.images.count, (unsigned long)invalidIDs]);
       if (p.blockedWallSamplesEnabled)
         {
+          out(p.blockedUnwindBudgetRecorded
+            ? [NSString stringWithFormat: @"  blocked unwind budget: %u new walks/pass\n", p.blockedUnwindBudget]
+            : @"  blocked unwind budget: not recorded\n");
           uint64_t full = 0, partial = 0;
           for (NSUInteger j = 0; j < p.sampleCount; j++)
             if (p.samples[j].kind == GSP_SAMPLE_BLOCKED)

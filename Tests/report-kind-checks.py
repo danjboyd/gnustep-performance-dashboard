@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix='pd-report-kind-') as tmp:
     run('report', trace, 'top', '--thread', 'all', '--thread', '43', code=2)
     info = run('info', trace)
     assert 'cpu 3; wall 0;' in info and 'cpu 0; wall 7;' in info and 'thread states: not recorded' in info, info
-    prefix = struct.pack('<8sIIIIQQIIII256sII', b'GSPTRACE', 1, 320, 42, 0, 1000000000, 0, 8, 1, 1000, 10000, b'/synthetic', 10000, 0)
+    prefix = struct.pack('<8sIIIIQQIIII256sII', b'GSPTRACE', 1, 320, 42, 0, 1000000000, 0, 8, 1, 1000, 10000, b'/synthetic', 10000, 4)
     records = []
     emit(2, 43, payload=b'worker\0')
     emit(23, 43, ord('S'), struct.pack('<QII', 1000000000, 80, 0))
@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix='pd-report-kind-') as tmp:
     # weights and PARTIAL labels must not leak into CPU or Hangs views.
     records = []
     header = struct.pack('<8sIIIIQQIIII256sII', b'GSPTRACE', 1, 320, 42, 0,
-        1000000000, 0, 8, 9, 2000, 10000, b'/synthetic', 10000, 0)
+        1000000000, 0, 8, 25, 2000, 10000, b'/synthetic', 10000, 4)
     emit(2, 42, 1, b'main\0')
     emit(2, 43, 0, b'worker\0')
     for pc, name in ((0x1000, b'cpu_only'), (0x2000, b'wall_only'),
@@ -84,6 +84,16 @@ with tempfile.TemporaryDirectory(prefix='pd-report-kind-') as tmp:
     assert 'wall_only' not in running and 'partial_pc' not in running, running
     info = run('info', trace)
     assert 'CPU samples: 3' in info and 'partial leaves' in info, info
+    assert 'blocked unwind budget: 4 new walks/pass' in info, info
+    stream = trace / 'events-42.bin'
+    data = bytearray(stream.read_bytes())
+    struct.pack_into('<I', data, 316, 0)
+    stream.write_bytes(data)
+    assert 'blocked unwind budget: 0 new walks/pass' in run('info', trace)
+    struct.pack_into('<I', data, 44, 9)  # Historical blocked trace: no budget presence flag.
+    struct.pack_into('<I', data, 316, 4)  # Ignore suffix bytes without that flag.
+    stream.write_bytes(data)
+    assert 'blocked unwind budget: not recorded' in run('info', trace)
     run('record', '--wall-threads', 'all', '--launch', '/bin/true', code=2)
     run('record', '--wall-threads', 'blocked', '--attach', '1', code=2)
     native = Path(tmp) / 'real-wait'
@@ -94,4 +104,5 @@ with tempfile.TemporaryDirectory(prefix='pd-report-kind-') as tmp:
     report = run('report', recorded, 'calltree', '--kind', 'wall-blocked', '--depth', '24')
     assert 'Full blocked caller stacks' in report and 'frame9' in report, report
     assert 'blocked wall:' in run('info', recorded)
+    assert 'blocked unwind budget: 4 new walks/pass' in run('info', recorded)
 print('Report kind/thread checks passed (legacy, exact weights, partial labels and real blocked CLI capture)')

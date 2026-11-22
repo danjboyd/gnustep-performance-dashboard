@@ -127,3 +127,14 @@ owner enter/leave cycles against writer-style CAS invalidation. Every FULL
 record is checked against the live wait's timestamp interval and stack marker.
 ASan, full ARM64 CI and the server dogfood rerun are later gates. No server
 rerun or remote publication follows from these local checks.
+
+## Writer budget
+
+The nominal observation interval remains 10 ms. New remote walks are capped
+at four per writer pass by default; `GSP_BLOCKED_UNWIND_BUDGET=0..64` changes
+that cap (zero requests partial-only observations). Cached contexts do not
+consume the new-walk budget. The starting thread rotates each pass. A changed
+wait over budget becomes PARTIAL using the current syscall leaf, never a FULL
+stack from an earlier generation. Diagnostic 5 records the configured limit,
+walks attempted and observations skipped; `info` displays that evidence.
+Heavy churn can therefore reduce FULL coverage while retaining observations.

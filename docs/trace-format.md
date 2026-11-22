@@ -54,8 +54,9 @@ intervals, executable path), followed by records. Each record starts with a
 The original v1 header is a 312-byte prefix. `header_size` is where records
 begin; seek to it instead of assuming the reader's own header size. Accept
 headers at least 312 bytes long and skip unknown suffix bytes. The optional
-suffix at offset 312 adds `thread_state_interval_us` (u32) and a reserved zero
-word (u32), making the header 320 bytes. A missing suffix or zero interval
+suffix at offset 312 adds `thread_state_interval_us` (u32) and
+`blocked_unwind_budget` (u32), making the header 320 bytes. The latter is
+meaningful only with the budget presence flag; older producers left it zero. A missing suffix or zero interval
 means polling was not requested. A nonzero interval is its nominal cadence,
 not proof of available observations. Recorder completion validation uses the
 declared header size, final END and separate writer receipt/marker checks.
@@ -124,7 +125,9 @@ a PARTIAL stack has at most one PC and never represents a caller chain.
 No syscall argument values are retained. Readers reject invalid flags,
 weights and multi-frame partial stacks. Diagnostic `aux=4` reports unavailable
 full blocked stacks (including errno); readable proc entries can still supply
-partial leaves. The main-wall Hangs interpretation is unchanged. See
+partial leaves. Diagnostic `aux=5` records the configured per-pass new-walk
+limit and cumulative attempted/skipped counts; skipped observations are partial.
+The main-wall Hangs interpretation is unchanged. See
 [blocked stack design](v019-blocked-stacks.md) for cache/lifetime constraints.
 
 ## Optional Linux IMAGE identity suffix
@@ -157,3 +160,9 @@ If exhausted, all image records in that stream are conservatively marked
 ambiguous; readers retain module/offset fallbacks rather than infer identity.
 This bounds malformed or unusually large IMAGE inventories to linear work
 after the fixed comparison budget.
+
+The 320-byte v1 header uses its final u32 for `blocked_unwind_budget` when
+`GSP_STREAM_BLOCKED_BUDGET` (bit 4) is set. It is the configured maximum new
+walks per pass, including zero for partial-only. Without that presence flag,
+readers report the budget as not recorded, preserving older 312/320-byte
+headers. Diagnostic 5's skipped counter shows whether the cap was reached.

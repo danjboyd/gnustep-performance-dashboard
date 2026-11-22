@@ -234,6 +234,8 @@ read_config(void)
   snprintf(gsp_cfg.output, sizeof(gsp_cfg.output), "%s", out ? out : "");
   gsp_cfg.wall_threads_blocked = getenv("GSP_WALL_THREADS")
     && strcmp(getenv("GSP_WALL_THREADS"), "blocked") == 0;
+  gsp_cfg.blocked_unwind_budget = env_uint("GSP_BLOCKED_UNWIND_BUDGET", 4);
+  if (gsp_cfg.blocked_unwind_budget > 64) gsp_cfg.blocked_unwind_budget = 64;
   gsp_cfg.thread_states = env_flag("GSP_THREAD_STATES", false) || gsp_cfg.wall_threads_blocked;
   gsp_cfg.cpu_sampling = env_flag("GSP_CPU_SAMPLING", true);
   gsp_cfg.wall_sampling_main = env_flag("GSP_WALL_SAMPLING", true);
@@ -557,9 +559,14 @@ poll_thread_states(uint64_t now)
 {
   if (gsp_cfg.wall_threads_blocked) gsp_blocked_begin_pass();
   int n = atomic_load(&gsp_thread_count);
+  static unsigned next_start;
+  unsigned start = gsp_cfg.wall_threads_blocked && n ? next_start % n : 0;
+  if (n) next_start = (start + (gsp_cfg.blocked_unwind_budget ?: 1)) % n;
   for (int i = 0; i < n; i++)
     {
-      gsp_thread *t = gsp_threads[i];
+      /* Rotate the first candidate so changing early slots cannot starve
+         later threads of a bounded new-walk budget. */
+      gsp_thread *t = gsp_threads[(start + i) % n];
       if (!t || atomic_load(&t->state) != GSP_SLOT_ACTIVE
           || t->state_polls.state == GSP_STATE_EXITED)
         continue;
@@ -895,6 +902,7 @@ finish_recording(void)
     }
   if (!from_signal)
     gsp_unwind_emit_stats();
+  if (gsp_cfg.wall_threads_blocked) gsp_blocked_emit_stats();
   /* samples dropped by threads that are still alive */
   {
     int n = atomic_load(&gsp_thread_count);
@@ -1321,9 +1329,10 @@ gsp_init(void)
     + (uint64_t)rt.tv_nsec;
   hdr.pointer_size = sizeof(void *);
   hdr.flags = GSP_STREAM_FROM_AGENT
-    | (gsp_cfg.wall_threads_blocked ? GSP_STREAM_BLOCKED_STACKS : 0);
+    | (gsp_cfg.wall_threads_blocked ? GSP_STREAM_BLOCKED_STACKS | GSP_STREAM_BLOCKED_BUDGET : 0);
   hdr.sample_interval_us = gsp_cfg.cpu_sampling ? gsp_cfg.sample_interval_us : 0;
   hdr.thread_state_interval_us = gsp_cfg.thread_states ? 10000 : 0;
+  hdr.blocked_unwind_budget = gsp_cfg.wall_threads_blocked ? gsp_cfg.blocked_unwind_budget : 0;
   hdr.wall_interval_us = gsp_cfg.wall_sampling_main ? gsp_cfg.wall_interval_us : 0;
   ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
   if (n > 0)

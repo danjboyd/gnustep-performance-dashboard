@@ -92,6 +92,8 @@ csv_escape(NSString *s)
 
   if (p.blockedWallSamplesEnabled)
     {
+      if (p.blockedUnwindBudgetRecorded)
+        [d setObject: @(p.blockedUnwindBudget) forKey: @"blockedUnwindBudgetPerPass"];
       uint64_t full = 0, partial = 0;
       for (NSUInteger i = 0; i < p.sampleCount; i++)
         if (p.samples[i].kind == GSP_SAMPLE_BLOCKED)

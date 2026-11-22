@@ -51,12 +51,13 @@ def main():
             stress = work / ('generation-' + fp)
             subprocess.run(cc + ['-O2', '-g', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE',
                 '-pthread', str(ROOT / 'Tests/fixtures/blocked-generation.c'), '-ldl', '-o', str(stress)], check=True)
-            for mode in range(1, 8):
+            for mode in range(1, 9):
                 out = work / f'{fp}-{mode}'; out.mkdir()
                 env = dict(os.environ, LD_PRELOAD=str(agent), GSP_OUTPUT=str(out),
                     GSP_RECORDER_PID=str(os.getpid()), GSP_WALL_THREADS='blocked',
                     GSP_CPU_SAMPLING='0', GSP_WALL_SAMPLING='0', GSP_ALLOCATIONS='0',
                     GSP_FILE_IO='0', GSP_NETWORK='0')
+                if mode == 8: env['GSP_BLOCKED_UNWIND_BUDGET'] = '0'
                 run = subprocess.run([str(stress)] if mode == 6 else [str(exe), str(mode)], env=env, text=True,
                     capture_output=True, timeout=15)
                 assert run.returncode == 0, (mode, run.returncode, run.stdout, run.stderr)
@@ -66,7 +67,11 @@ def main():
                 else:
                     tid, _, fired = map(int, re.search(r'tid=(\d+) mode=(\d+) fired=(\d+)', run.stdout).groups())
                 intervals = [tuple(map(int, row)) for row in re.findall(r'interval=(\d+),(\d+),(\d+)', run.stdout)]
-                rows = stream(next(out.glob('events-*.bin')))
+                path = next(out.glob('events-*.bin'))
+                header = path.read_bytes()[:320]
+                assert struct.unpack_from('<I', header, 44)[0] & 16
+                assert struct.unpack_from('<I', header, 316)[0] == (0 if mode == 8 else 4)
+                rows = stream(path)
                 stacks = {0: ()}
                 for kind, _, _, aux, payload in rows:
                     if kind == 6:
@@ -103,6 +108,10 @@ def main():
                     assert fired == 1 and not any(full.values()), (full, run.stdout)
                 elif mode in (4, 7):
                     assert full[2] >= 3, (full, run.stdout)
+                elif mode == 8:
+                    assert not any(full.values()) and partial[2] >= 3, (full, partial)
+                    diagnostics = [p for k, _, _, aux, p in rows if k == 22 and aux == 5]
+                    assert any(re.search(rb'limit=0 attempted=0 skipped=[1-9][0-9]*;', p) for p in diagnostics), diagnostics
                 elif mode == 6:
                     assert partial[3] >= 3 and not full[3], (full, partial, run.stdout)
                 else:

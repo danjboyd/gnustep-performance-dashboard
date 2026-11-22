@@ -164,6 +164,8 @@ typedef struct GSPIOEvent
 @property (nonatomic, readonly) BOOL blockedWallSamplesEnabled;
 @property (nonatomic, readonly) uint32_t sampleIntervalMicroseconds;
 @property (nonatomic, readonly) uint32_t wallIntervalMicroseconds;
+@property (nonatomic, readonly) BOOL blockedUnwindBudgetRecorded;
+@property (nonatomic, readonly) uint32_t blockedUnwindBudget;
 @property (nonatomic, readonly) uint32_t threadStateIntervalMicroseconds;
 @property (nonatomic, readonly) BOOL threadStatesUnavailable;
 @property (nonatomic, readonly) GSPTime threadStatesDisabledTime;

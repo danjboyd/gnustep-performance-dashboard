@@ -173,12 +173,13 @@ typedef struct pending_blocked
 } pending_blocked;
 static pending_blocked pending[GSP_MAX_THREADS];
 static unsigned pending_count;
-static uint64_t pass_epoch;
+static uint64_t pass_epoch, budget_attempted, budget_skipped;
+static unsigned pass_walks;
 
 void
 gsp_blocked_begin_pass(void)
 {
-  pending_count = 0;
+  pending_count = 0; pass_walks = 0;
   pass_epoch = gsp_loader_busy() ? 0 : gsp_remote_images();
 }
 
@@ -246,8 +247,11 @@ gsp_blocked_poll(gsp_thread *t, unsigned state, uint64_t now)
   bool full = false;
   if (plausible && (gen & 1) && pass_epoch)
     {
-      if (!t->blocked_stack)
+      if (!t->blocked_stack && pass_walks == gsp_cfg.blocked_unwind_budget)
+        budget_skipped++;
+      else if (!t->blocked_stack)
         {
+          pass_walks++; budget_attempted++;
           uint64_t regs[17], frames[GSP_MAX_FRAMES];
           for (unsigned i = 0; i < 17; i++)
             regs[i] = atomic_load_explicit(&t->wait_regs[i], memory_order_relaxed);
@@ -281,6 +285,18 @@ gsp_blocked_poll(gsp_thread *t, unsigned state, uint64_t now)
     .payload = { elapsed, t->blocked_stack, full ? GSP_BLOCKED_FULL | t->blocked_cache_flags : GSP_BLOCKED_PARTIAL,
                  full ? kind : GSP_WAIT_UNKNOWN, -1 } };
   if (!full) make_partial(sample);
+}
+
+void
+gsp_blocked_emit_stats(void)
+{
+  char message[192];
+  snprintf(message, sizeof(message),
+           "Blocked unwind budget: limit=%u attempted=%llu skipped=%llu; skipped observations are PARTIAL.",
+           gsp_cfg.blocked_unwind_budget, (unsigned long long)budget_attempted,
+           (unsigned long long)budget_skipped);
+  gsp_writer_emit(GSP_REC_DIAGNOSTIC, GSP_DIAGNOSTIC_BLOCKED_BUDGET,
+                  gsp_now(), 0, message, strlen(message) + 1, NULL, 0);
 }
 
 #ifdef GSP_REMOTE_TEST

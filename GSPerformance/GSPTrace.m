@@ -130,7 +130,8 @@ typedef struct pending_ref
   uint32_t _stateInterval;
   raw_blocked *_blocked;
   NSUInteger _blockedCount, _blockedCap;
-  BOOL _blockedEnabled;
+  BOOL _blockedEnabled, _blockedBudgetRecorded;
+  uint32_t _blockedBudget;
   GSPSampleMetadata *_sampleMetadata;
   NSUInteger _metadataCount, _metadataCap;
   GSPSample *_samples;
@@ -219,6 +220,8 @@ typedef struct pending_ref
 - (const GSPThreadStateEvent *) threadStates { return _threadStates; }
 - (NSUInteger) threadStateCount { return _threadStateCount; }
 - (uint32_t) wallIntervalMicroseconds { return _wallInterval; }
+- (BOOL) blockedUnwindBudgetRecorded { return _blockedBudgetRecorded; }
+- (uint32_t) blockedUnwindBudget { return _blockedBudget; }
 - (uint64_t) droppedSamples { return _dropped; }
 - (NSArray *) diagnostics { return [_diagnostics copy]; }
 - (BOOL) leakScanUnavailable { return _leakScanUnavailable; }
@@ -1121,6 +1124,9 @@ compare_raw_signposts(const void *a, const void *b)
         ? h->thread_state_interval_us : 0;
       _fromPerf = (h->flags & GSP_STREAM_FROM_PERF) != 0;
       _blockedEnabled = (h->flags & GSP_STREAM_BLOCKED_STACKS) != 0;
+      _blockedBudgetRecorded = _blockedEnabled && h->header_size >= sizeof(gsp_file_header)
+        && (h->flags & GSP_STREAM_BLOCKED_BUDGET) != 0;
+      _blockedBudget = _blockedBudgetRecorded ? h->blocked_unwind_budget : 0;
       _exe = payload_string((const uint8_t *)h->exe, sizeof(h->exe));
       _offset = h->header_size;
       _haveHeader = YES;

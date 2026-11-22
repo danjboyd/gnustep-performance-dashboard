@@ -16,7 +16,8 @@ not registered or polled. Thread IDs reused within a recording remain subject
 to the reader's existing TID-based thread grouping.
 
 The v1 stream keeps its original 312-byte prefix and appends an optional
-8-byte header suffix: `thread_state_interval_us` and a reserved zero word.
+8-byte header suffix: `thread_state_interval_us` and `blocked_unwind_budget`
+(only meaningful with `GSP_STREAM_BLOCKED_BUDGET`; otherwise zero/unspecified).
 Old streams have no suffix and show `thread states: not recorded`. The
 writer probes its own TID's proc stat before polling. If unavailable, it
 disables the track and emits diagnostic 3. `info` then says
@@ -78,3 +79,23 @@ A missing root architecture is allowed only for the historical single-x86_64
 shape, with an evidence notice; combined and ARM inventories require it.
 ARM signing/assembly qualification remains a separate gate. These checks do
 not authorize publication or supply ARM artifacts.
+
+## Writer budget
+
+The nominal observation interval remains 10 ms. New remote walks are capped
+at four per writer pass by default; `GSP_BLOCKED_UNWIND_BUDGET=0..64` changes
+that cap (zero requests partial-only observations). Cached contexts do not
+consume the new-walk budget. The starting thread rotates each pass. A changed
+wait over budget becomes PARTIAL using the current syscall leaf, never a FULL
+stack from an earlier generation. Diagnostic 5 records the configured limit,
+walks attempted and observations skipped; `info` displays that evidence.
+Heavy churn can therefore reduce FULL coverage while retaining observations.
+
+When threads wake and block again faster than the writer can walk them, most
+blocked observations can be leaf-only (PARTIAL). The local 64-thread, 20 ms
+churn measurement produced 9.2% FULL and 90.8% PARTIAL with the four-walk
+budget; steady waits were 100% FULL after warmup. Reports and exports count
+FULL and PARTIAL separately. These are measured fixture results, not a
+coverage guarantee for other workloads. The header records the per-pass walk
+budget; a separate presence flag distinguishes a recorded zero from older
+traces that did not record a budget.

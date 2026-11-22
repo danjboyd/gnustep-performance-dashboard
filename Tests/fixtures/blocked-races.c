@@ -115,6 +115,7 @@ worker(void *unused)
     }
   else if (mode == 3) record_wait(1, a0);
   else if (mode == 7) record_wait(2, deep_entry);
+  else if (mode == 8) record_wait(2, b0);
   else
     {
       pthread_cleanup_push(cancel_cleanup_reentry_then_exit, NULL);

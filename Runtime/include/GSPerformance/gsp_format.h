@@ -43,7 +43,7 @@ typedef struct gsp_file_header
   char exe[256];              /* resolved executable path */
   /* Optional v1 header suffix. Absent in original 312-byte headers. */
   uint32_t thread_state_interval_us; /* 0 = not recorded; nominal poll cadence */
-  uint32_t reserved;
+  uint32_t blocked_unwind_budget; /* new walks/pass when BLOCKED_BUDGET is set */
 } gsp_file_header;
 
 #define GSP_FILE_HEADER_V1_SIZE 312u
@@ -53,7 +53,8 @@ enum
   GSP_STREAM_FROM_AGENT = 1 << 0,   /* in-process agent */
   GSP_STREAM_FROM_PERF = 1 << 1,    /* privileged perf_event helper */
   GSP_STREAM_KERNEL_FRAMES = 1 << 2, /* samples may contain kernel frames */
-  GSP_STREAM_BLOCKED_STACKS = 1 << 3 /* blocked wall samples, including partial leaves */
+  GSP_STREAM_BLOCKED_STACKS = 1 << 3, /* blocked wall samples, including partial leaves */
+  GSP_STREAM_BLOCKED_BUDGET = 1 << 4 /* header budget is recorded, including zero */
 };
 
 typedef struct gsp_record
@@ -101,7 +102,8 @@ enum
   GSP_DIAGNOSTIC_LEAK_SCAN_UNAVAILABLE = 1,
   GSP_DIAGNOSTIC_UNWIND_LIMITED = 2,
   GSP_DIAGNOSTIC_THREAD_STATES_UNAVAILABLE = 3,
-  GSP_DIAGNOSTIC_BLOCKED_STACKS_UNAVAILABLE = 4
+  GSP_DIAGNOSTIC_BLOCKED_STACKS_UNAVAILABLE = 4,
+  GSP_DIAGNOSTIC_BLOCKED_BUDGET = 5
 };
 
 /* State observations are batches of actual polls, never elapsed-time weights.
