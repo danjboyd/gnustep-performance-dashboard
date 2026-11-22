@@ -131,6 +131,8 @@ typedef struct pending_ref
   raw_blocked *_blocked;
   NSUInteger _blockedCount, _blockedCap;
   BOOL _blockedEnabled;
+  GSPSampleMetadata *_sampleMetadata;
+  NSUInteger _metadataCount, _metadataCap;
   GSPSample *_samples;
   NSUInteger _sampleCount, _sampleCap;
   GSPAllocationEvent *_allocs;
@@ -189,6 +191,7 @@ typedef struct pending_ref
 {
   free(_agentStacks);
   free(_samples);
+  free(_sampleMetadata);
   free(_blocked);
   free(_threadStates);
   free(_allocs);
@@ -228,6 +231,13 @@ typedef struct pending_ref
 - (NSDictionary *) methodNames { return _methods; }
 - (GSPStackTable *) stacks { return _stacks; }
 - (const GSPSample *) samples { return _samples; }
+- (GSPSampleMetadata) metadataForSample: (const GSPSample *)sample
+{
+  if (sample->kind == GSP_SAMPLE_BLOCKED)
+    return sample->reserved && sample->reserved <= _metadataCount
+      ? _sampleMetadata[sample->reserved - 1] : (GSPSampleMetadata){ .syscallNumber = -1 };
+  return (GSPSampleMetadata){ .flags = sample->reserved, .syscallNumber = -1 };
+}
 - (NSUInteger) sampleCount { return _sampleCount; }
 - (const GSPAllocationEvent *) allocationEvents { return _allocs; }
 - (NSUInteger) allocationEventCount { return _allocCount; }
@@ -350,9 +360,11 @@ payload_string(const uint8_t *p, size_t max)
           gsp_blocked_payload payload;
           memcpy(&payload, p, sizeof(payload));
           if (!payload.duration_ns || payload.duration_ns > 40000000
-              || (payload.flags != GSP_BLOCKED_FULL && payload.flags != GSP_BLOCKED_PARTIAL)
+              || (payload.flags != GSP_BLOCKED_FULL
+                  && payload.flags != (GSP_BLOCKED_FULL | GSP_FRAMES_TRUNCATED)
+                  && payload.flags != GSP_BLOCKED_PARTIAL)
               || payload.wait_kind > GSP_WAIT_CHILD || payload.syscall_nr < -1
-              || (payload.flags == GSP_BLOCKED_FULL && !payload.stack))
+              || ((payload.flags & GSP_BLOCKED_FULL) && !payload.stack))
             break;
           GROW(_blocked, _blockedCount, _blockedCap, raw_blocked);
           _blocked[_blockedCount++] = (raw_blocked){ r->time, r->tid, payload };
@@ -463,8 +475,7 @@ payload_string(const uint8_t *p, size_t max)
               s->stack = local;
               s->kind = (uint16_t)r->aux;
               s->weight = fp->weight ? fp->weight : 1;
-              s->flags = r->flags;
-              s->durationNS = 0; s->waitKind = GSP_WAIT_UNKNOWN; s->syscallNumber = -1;
+              s->reserved = r->flags;
               [self threadFor: r->tid time: r->time];
               _samplesSorted = NO;
             }
@@ -768,11 +779,15 @@ compare_refs(const void *a, const void *b)
       NSUInteger frames = 0;
       [_stacks framesForStack: local count: &frames];
       if (raw->payload.flags == GSP_BLOCKED_PARTIAL && frames > 1) continue;
+      if (_metadataCount >= UINT32_MAX) continue;
+      GROW(_sampleMetadata, _metadataCount, _metadataCap, GSPSampleMetadata);
+      _sampleMetadata[_metadataCount++] = (GSPSampleMetadata){
+        .flags = raw->payload.flags, .durationNS = raw->payload.duration_ns,
+        .waitKind = raw->payload.wait_kind, .syscallNumber = raw->payload.syscall_nr };
       GROW(_samples, _sampleCount, _sampleCap, GSPSample);
       _samples[_sampleCount++] = (GSPSample){ .time = raw->time, .tid = raw->tid,
         .stack = local, .kind = GSP_SAMPLE_BLOCKED, .weight = 1,
-        .flags = raw->payload.flags, .durationNS = raw->payload.duration_ns,
-        .waitKind = raw->payload.wait_kind, .syscallNumber = raw->payload.syscall_nr };
+        .reserved = (uint32_t)_metadataCount };
       _samplesSorted = NO;
     }
   _blockedCount = blockedKeep;

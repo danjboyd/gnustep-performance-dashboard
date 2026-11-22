@@ -623,8 +623,9 @@ cmd_info(NSArray *args)
           for (NSUInteger j = 0; j < p.sampleCount; j++)
             if (p.samples[j].kind == GSP_SAMPLE_BLOCKED)
               {
-                if (p.samples[j].flags == GSP_BLOCKED_PARTIAL) partial += p.samples[j].durationNS;
-                else full += p.samples[j].durationNS;
+                GSPSampleMetadata metadata = [p metadataForSample: &p.samples[j]];
+                if (metadata.flags & GSP_BLOCKED_PARTIAL) partial += metadata.durationNS;
+                else full += metadata.durationNS;
               }
           out([NSString stringWithFormat: @"  blocked wall: %@ full stacks; %@ partial leaves (caller stacks unavailable)\n",
             GSPFormatDuration(full / 1e9), GSPFormatDuration(partial / 1e9)]);
@@ -676,26 +677,27 @@ report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
   double interval = wall ? (p.wallIntervalMicroseconds ?: 10000)
                          : (p.sampleIntervalMicroseconds ?: 1000);
   NSString *(^formatWeight)(uint64_t) = ^NSString *(uint64_t weight) {
-    return GSPFormatDuration(blocked ? weight / 1e9 : running ? weight / 1000.0 : weight * interval / 1e6);
+    return GSPFormatDuration(blocked ? weight / 1e9 : weight * interval / 1e6);
   };
   tree.options = opts;
   for (NSUInteger i = 0; i < p.sampleCount; i++)
     {
       const GSPSample *sm = &p.samples[i];
+      GSPSampleMetadata metadata = [p metadataForSample: sm];
       if ((wall ? sm->kind != GSP_SAMPLE_WALL : blocked ? sm->kind != GSP_SAMPLE_BLOCKED : !gsp_sample_is_cpu(sm->kind))
           || (e && (sm->time < s || sm->time > e)))
         continue;
       if (o->threads && ![o->threads containsObject: [NSNumber numberWithUnsignedInt: sm->tid]])
         continue;
-      if (blocked && sm->flags == GSP_BLOCKED_PARTIAL)
+      if (blocked && (metadata.flags & GSP_BLOCKED_PARTIAL))
         {
-          NSString *key = [NSString stringWithFormat: @"%u/%d", sm->stack, sm->syscallNumber];
+          NSString *key = [NSString stringWithFormat: @"%u/%d", sm->stack, metadata.syscallNumber];
           NSArray *previous = [partial objectForKey: key];
-          [partial setObject: @[@(sm->stack), @(sm->syscallNumber),
-            @([[previous lastObject] unsignedLongLongValue] + sm->durationNS)] forKey: key];
+          [partial setObject: @[@(sm->stack), @(metadata.syscallNumber),
+            @([[previous lastObject] unsignedLongLongValue] + metadata.durationNS)] forKey: key];
           continue;
         }
-      GSPWeightedStack w = { sm->stack, sm->tid, blocked ? sm->durationNS : sm->weight };
+      GSPWeightedStack w = { sm->stack, sm->tid, blocked ? metadata.durationNS : sm->weight };
       [in appendBytes: &w length: sizeof(w)];
     }
   if ([partial count])
@@ -724,7 +726,7 @@ report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
     }
   out([NSString stringWithFormat: @"%@: %@ of %@, process %d\n\n",
        blocked ? @"Full blocked caller stacks" : running ? @"Wall running (CPU ticks)" : wall ? @"Wall samples" : @"Time Profiler", formatWeight(tree.totalWeight),
-       blocked ? @"observed blocked time" : running ? @"running time (1 tick = 1 ms)" : wall ? @"sampled thread wall time" : @"CPU time", p.pid]);
+       blocked ? @"observed blocked time" : running ? @"running time (recorded CPU interval)" : wall ? @"sampled thread wall time" : @"CPU time", p.pid]);
   if (top)
     {
       NSArray *kids = [tree.root.children sortedArrayUsingComparator:

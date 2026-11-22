@@ -135,7 +135,7 @@ gsp_sample_is_cpu(unsigned kind)
 
 /* This record does not change old sample semantics or header size. Unknown
    v1 record types remain skippable by old readers. */
-enum { GSP_BLOCKED_FULL = 1, GSP_BLOCKED_PARTIAL = 2 };
+enum { GSP_BLOCKED_FULL = 1 << 8, GSP_BLOCKED_PARTIAL = 1 << 9 };
 enum
 {
   GSP_WAIT_UNKNOWN, GSP_WAIT_POLL, GSP_WAIT_SELECT, GSP_WAIT_EPOLL,
@@ -146,7 +146,7 @@ typedef struct gsp_blocked_payload
 {
   uint64_t duration_ns; /* actual per-thread interval, capped at 40ms */
   uint32_t stack;       /* agent stack ID; partial stacks contain at most one PC */
-  uint32_t flags;       /* FULL xor PARTIAL */
+  uint32_t flags;       /* FULL xor PARTIAL; FULL may also carry GSP_FRAMES_TRUNCATED */
   uint32_t wait_kind;   /* GSP_WAIT_* */
   int32_t syscall_nr;   /* partial leaf only, -1 if unavailable; no arguments */
 } gsp_blocked_payload;

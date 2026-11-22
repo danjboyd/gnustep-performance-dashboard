@@ -67,8 +67,8 @@ with tempfile.TemporaryDirectory(prefix='pd-report-kind-') as tmp:
         emit(15, 0, payload=struct.pack('<Q', pc) + name + b'\0')
     emit(5, 42, 1, struct.pack('<IHHQ', 1, 0, 3, 0x1000))
     emit(5, 42, 2, struct.pack('<IHHQ', 1, 0, 7, 0x2000))
-    emit(24, 43, payload=struct.pack('<QIIIi', 12345678, 1, 1, 1, -1))
-    emit(24, 43, payload=struct.pack('<QIIIi', 9876543, 2, 2, 0, 7))
+    emit(24, 43, payload=struct.pack('<QIIIi', 12345678, 1, 257, 1, -1))
+    emit(24, 43, payload=struct.pack('<QIIIi', 9876543, 2, 512, 0, 7))
     emit(6, 0, 1, struct.pack('<IHHQ', 1, 0, 0, 0x3000))
     emit(6, 0, 2, struct.pack('<IHHQ', 1, 0, 0, 0x4000))
     emit(18, 42)
@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory(prefix='pd-report-kind-') as tmp:
     assert '12.35 ms' in blocked and '9.88 ms' in blocked, blocked
     assert 'cpu_only' not in blocked and 'wall_only' not in blocked, blocked
     running = run('report', trace, 'top', '--kind', 'wall-running')
-    assert '3.0' in running and '1 tick = 1 ms' in running and 'cpu_only' in running, running
+    assert '6.0' in running and 'recorded CPU interval' in running and 'cpu_only' in running, running
     assert 'wall_only' not in running and 'partial_pc' not in running, running
     info = run('info', trace)
     assert 'CPU samples: 3' in info and 'partial leaves' in info, info

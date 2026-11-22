@@ -59,6 +59,13 @@ wait_b(void)
   { int result = NEXT(); sink = result; return result; }
 CHAIN(a2, wait_a) CHAIN(a1, a2) CHAIN(a0, a1)
 CHAIN(b4, wait_b) CHAIN(b3, b4) CHAIN(b2, b3) CHAIN(b1, b2) CHAIN(b0, b1)
+static __attribute__((noinline)) int
+deep_wait(unsigned n)
+{
+  int result = n ? deep_wait(n - 1) : b0();
+  sink = result; return result;
+}
+static int deep_entry(void) { return deep_wait(200); }
 static void
 record_wait(int kind, int (*function)(void))
 {
@@ -107,6 +114,7 @@ worker(void *unused)
       record_wait(2, b0);
     }
   else if (mode == 3) record_wait(1, a0);
+  else if (mode == 7) record_wait(2, deep_entry);
   else
     {
       pthread_cleanup_push(cancel_cleanup_reentry_then_exit, NULL);

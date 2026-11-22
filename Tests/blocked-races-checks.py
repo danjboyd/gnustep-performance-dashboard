@@ -51,7 +51,7 @@ def main():
             stress = work / ('generation-' + fp)
             subprocess.run(cc + ['-O2', '-g', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE',
                 '-pthread', str(ROOT / 'Tests/fixtures/blocked-generation.c'), '-ldl', '-o', str(stress)], check=True)
-            for mode in range(1, 7):
+            for mode in range(1, 8):
                 out = work / f'{fp}-{mode}'; out.mkdir()
                 env = dict(os.environ, LD_PRELOAD=str(agent), GSP_OUTPUT=str(out),
                     GSP_RECORDER_PID=str(os.getpid()), GSP_WALL_THREADS='blocked',
@@ -79,11 +79,13 @@ def main():
                     duration, stack, flags, wait, nr = struct.unpack_from('<QIIIi', payload)
                     assert 0 < duration <= 40000000
                     matching = [k for k, begin, end in intervals if begin <= time <= end]
-                    if flags == 2:
+                    if flags == 512:
                         assert len(stacks[stack]) <= 1
                         for k in matching: partial[k] += 1
                         continue
-                    assert flags == 1 and len(matching) == 1, (mode, time, matching, intervals)
+                    assert flags in (256, 257) and len(matching) == 1, (mode, time, matching, intervals)
+                    if mode == 7:
+                        assert flags == 257 and len(stacks[stack]) == 128, (flags, len(stacks[stack]))
                     k = matching[0]
                     assert k != 3, 'A shallow raw wait after siglongjmp must never be FULL'
                     names = {name for name, (start, size) in markers.items()
@@ -99,7 +101,7 @@ def main():
                     assert full[1] >= 3 and full[2] >= 3 and partial[3] >= 3, (full, partial, run.stdout)
                 elif mode == 3:
                     assert fired == 1 and not any(full.values()), (full, run.stdout)
-                elif mode == 4:
+                elif mode in (4, 7):
                     assert full[2] >= 3, (full, run.stdout)
                 elif mode == 6:
                     assert partial[3] >= 3 and not full[3], (full, partial, run.stdout)

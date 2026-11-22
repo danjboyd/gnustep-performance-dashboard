@@ -13,13 +13,15 @@ Partial leaves carry no caller-chain claim; a missing PC remains unavailable.
 Thread and range selectors apply to both, while call-tree filters apply to
 full stacks. `info` reports full and partial elapsed totals. The existing CPU
 views and CPU-only exporters exclude blocked wall records. Extended sample
+CPU/legacy samples retain their 24-byte model; blocked metadata lives in a
+separate array, with stable indices through sample sorting. FULL/PARTIAL use
+bits 8/9, distinct from frame TRUNCATED and KERNEL_SPLIT bits.
 CSV identifies `wall-blocked-full` and `wall-blocked-partial`, with exact
 `duration_ns`, flags, wait kind and syscall number. No syscall argument values
 are stored. Existing trace CSV retains its original columns when the blocked
 stream capability is absent.
 
-`--kind wall-running` uses CPU sample weights, re-weighted at one millisecond
-per tick. This is sampled running attribution, not a scheduler's wall-time
+`--kind wall-running` uses CPU sample weights multiplied by the recorded CPU interval. This is sampled running attribution, not a scheduler's wall-time
 accounting. Main-thread wall sampling and Hangs keep their original semantics;
 blocked records are separate and do not become Hangs observations. Older
 traces without the blocked capability continue to refuse the two new report
@@ -81,8 +83,10 @@ leaf mode remains available when proc reads work.
 The writer owns numeric image ranges and GNU unwind-table descriptors,
 enumerated under the loader lock without retaining borrowed loader pointers.
 Loader additions or removals invalidate the epoch and any in-flight walk.
-Unmapped metadata returns a read error; failed, incomplete, budget-exhausted
-or unsupported walks become partial leaves. The bridge uses the optional
+Unmapped metadata returns a read error; failed, budget-exhausted or unsupported walks become partial leaves.
+A valid prefix reaching the 128-frame capacity is FULL with TRUNCATED, subject
+to the same generation/image checks. Read-budget exhaustion remains partial;
+it is not treated as a capacity truncation. The bridge uses the optional
 exported `dwarf_search_unwind_table` entry point and the x86_64 SONAME 8
 remote-table ABI. It accepts the common GNU `.eh_frame_hdr` v1 encodings and
 limits a walk to 4096 word reads. Remote CFI caching is per writer thread,

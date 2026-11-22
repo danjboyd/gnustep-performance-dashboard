@@ -116,7 +116,7 @@ typedef struct gsp_thread
   _Atomic uintptr_t wait_wrapper_sp;
   atomic_uint wait_kind;
   uint64_t blocked_last, blocked_cache_gen, blocked_cache_epoch;
-  uint32_t blocked_stack, blocked_cache_kind;
+  uint32_t blocked_stack, blocked_cache_kind, blocked_cache_flags;
   pid_t tid;
   unsigned flags;              /* GSP_THREAD_* */
   gsp_ring ring_signal;

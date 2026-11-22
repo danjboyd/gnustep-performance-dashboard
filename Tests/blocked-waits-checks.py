@@ -87,17 +87,17 @@ def main():
                             assert 0 < duration <= 40000000
                             frames = stacks[stack]
                             if case in (5, 7):
-                                assert state == 2 and len(frames) <= 1 and syscall_nr >= 0
+                                assert state == 512 and len(frames) <= 1 and syscall_nr >= 0
                             else:
-                                if state == 2:
+                                if state == 512:
                                     assert len(frames) <= 1
                                     continue  # A wake between the proc reads is legitimately partial.
-                                assert state == 1, (fp, loading, case, state, frames, [p for k, _, _, p in rows if k == 22])
+                                assert state == 256, (fp, loading, case, state, frames, [p for k, _, _, p in rows if k == 22])
                                 names = {name for start, size, name in starts if any(start <= ip < start + size for ip in frames)}
                                 assert len(names) == 10, (names, frames)
-                        full_ids = {wait[1] for wait in waits if wait[2] == 1}
+                        full_ids = {wait[1] for wait in waits if wait[2] == 256}
                         if case not in (5, 7):
-                            assert sum(wait[2] == 1 for wait in waits) >= 3 and len(full_ids) == 1, waits
+                            assert sum(wait[2] == 256 for wait in waits) >= 3 and len(full_ids) == 1, waits
                         if case == 7:
                             diagnostics = [payload for kind, _, aux, payload in rows if kind == 22 and aux == 4]
                             assert any(b'errno 1 ' in payload for payload in diagnostics), diagnostics
@@ -121,7 +121,7 @@ def main():
             diagnostics = [payload for kind, _, aux, payload in rows if kind == 22 and aux == 4]
             assert any(b'[abi-layout]' in p and b'errno 38 ' in p for p in diagnostics), diagnostics
             waits = [struct.unpack_from('<QIIIi', p) for kind, _, _, p in rows if kind == 24]
-            assert waits and all(p[2] == 2 for p in waits), waits
+            assert waits and all(p[2] == 512 for p in waits), waits
             print('PASS real legacy ABI: diagnostic4 reason=abi-layout; partial capture continues')
         print('PASS 32 native captures including seccomp denial and deferred cancellation; libc-only agent; full/raw-partial/off modes and cached stack IDs')
 

@@ -117,7 +117,9 @@ The `GSP_STREAM_BLOCKED_STACKS` header flag advertises opt-in blocked
 observations. Record 24 is separate from legacy CPU, perf and main-wall
 samples. Its weight is elapsed nanoseconds between per-thread observations,
 capped at 40 ms. Stack IDs resolve through ordinary STACK definitions,
-including definitions arriving later. FULL and PARTIAL are mutually exclusive;
+including definitions arriving later. FULL (bit 8) and PARTIAL (bit 9) are
+mutually exclusive and disjoint from frame flags. FULL may also set
+TRUNCATED (bit 0) for a bounded valid prefix at the frame capacity;
 a PARTIAL stack has at most one PC and never represents a caller chain.
 No syscall argument values are retained. Readers reject invalid flags,
 weights and multi-frame partial stacks. Diagnostic `aux=4` reports unavailable

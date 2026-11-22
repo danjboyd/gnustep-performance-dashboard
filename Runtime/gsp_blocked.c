@@ -202,7 +202,7 @@ gsp_blocked_end_pass(void)
       pending_blocked *sample = &pending[i];
       gsp_thread *t = sample->thread;
       if (atomic_load_explicit(&t->state, memory_order_acquire) != GSP_SLOT_ACTIVE) continue;
-      if (sample->payload.flags == GSP_BLOCKED_FULL)
+      if (sample->payload.flags & GSP_BLOCKED_FULL)
         {
           if (sample->generation != atomic_load_explicit(&t->wait_generation, memory_order_acquire))
             continue; /* Wake, exit or a replacement wait invalidated this sample. */
@@ -254,14 +254,18 @@ gsp_blocked_poll(gsp_thread *t, unsigned state, uint64_t now)
           atomic_thread_fence(memory_order_acquire);
           if (gen == atomic_load_explicit(&t->wait_generation, memory_order_acquire))
             {
+              unsigned truncated = 0;
               unsigned count = gsp_remote_walk_in_pass(regs, t->stack_lo, t->stack_hi,
-                                                        pass_epoch, frames, GSP_MAX_FRAMES);
+                                                        pass_epoch, frames, GSP_MAX_FRAMES, &truncated);
               /* A nonlocal exit does not run leave. Recheck the live syscall
                  after a cache-miss walk before accepting its saved context. */
               observation = read_syscall(t);
               if (count && wait_sp_plausible(t, gen, observation)
                   && gen == atomic_load_explicit(&t->wait_generation, memory_order_acquire))
-                t->blocked_stack = gsp_intern_stack(frames, count);
+                {
+                  t->blocked_stack = gsp_intern_stack(frames, count);
+                  t->blocked_cache_flags = truncated ? GSP_FRAMES_TRUNCATED : 0;
+                }
             }
         }
       atomic_thread_fence(memory_order_acquire);
@@ -274,7 +278,7 @@ gsp_blocked_poll(gsp_thread *t, unsigned state, uint64_t now)
   pending_blocked *sample = &pending[pending_count++];
   *sample = (pending_blocked){ .thread = t, .generation = gen, .time = now,
     .partial_pc = observation.pc, .partial_nr = observation.nr,
-    .payload = { elapsed, t->blocked_stack, full ? GSP_BLOCKED_FULL : GSP_BLOCKED_PARTIAL,
+    .payload = { elapsed, t->blocked_stack, full ? GSP_BLOCKED_FULL | t->blocked_cache_flags : GSP_BLOCKED_PARTIAL,
                  full ? kind : GSP_WAIT_UNKNOWN, -1 } };
   if (!full) make_partial(sample);
 }

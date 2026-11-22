@@ -17,11 +17,17 @@ typedef struct GSPSample
   uint32_t stack;    /* index into the process stack table */
   uint16_t kind;     /* GSP_SAMPLE_* */
   uint16_t weight;   /* >= 1 */
-  uint32_t flags;    /* r.flags for legacy samples; GSP_BLOCKED_* for blocked */
+  uint32_t reserved; /* legacy record flags, or blocked metadata index + 1 */
+} GSPSample;
+_Static_assert(sizeof(GSPSample) == 24, "Keep legacy/CPU samples compact");
+
+typedef struct GSPSampleMetadata
+{
   uint64_t durationNS; /* exact elapsed weight for blocked samples only */
+  uint32_t flags;
   uint32_t waitKind;
   int32_t syscallNumber; /* partial attribution only; never argument values */
-} GSPSample;
+} GSPSampleMetadata;
 
 /* A batch of actual proc-state observations. No interpolation across gaps. */
 typedef struct GSPThreadStateEvent
@@ -178,6 +184,8 @@ typedef struct GSPIOEvent
 @property (nonatomic, readonly) GSPStackTable *stacks;
 
 /* C tables, sorted by time. */
+/* Side metadata stays valid when the compact sample array is sorted. */
+- (GSPSampleMetadata) metadataForSample: (const GSPSample *)sample;
 @property (nonatomic, readonly) const GSPSample *samples;
 @property (nonatomic, readonly) NSUInteger sampleCount;
 @property (nonatomic, readonly) const GSPAllocationEvent *allocationEvents;

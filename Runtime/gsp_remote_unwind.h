@@ -16,5 +16,5 @@ unsigned gsp_remote_walk(const uint64_t regs[17], uintptr_t lo, uintptr_t hi,
 /* Writer batch only: caller must validate the image epoch after all walks
    and before emitting any FULL record. */
 unsigned gsp_remote_walk_in_pass(const uint64_t regs[17], uintptr_t lo, uintptr_t hi,
-                                 uint64_t epoch, uint64_t *frames, unsigned capacity);
+                                 uint64_t epoch, uint64_t *frames, unsigned capacity, unsigned *truncated);
 #endif

@@ -96,8 +96,9 @@ csv_escape(NSString *s)
       for (NSUInteger i = 0; i < p.sampleCount; i++)
         if (p.samples[i].kind == GSP_SAMPLE_BLOCKED)
           {
-            if (p.samples[i].flags == GSP_BLOCKED_PARTIAL) partial += p.samples[i].durationNS;
-            else full += p.samples[i].durationNS;
+            GSPSampleMetadata metadata = [p metadataForSample: &p.samples[i]];
+            if (metadata.flags & GSP_BLOCKED_PARTIAL) partial += metadata.durationNS;
+            else full += metadata.durationNS;
           }
       [d setObject: @{@"fullDurationNS": @(full), @"partialLeafDurationNS": @(partial)}
             forKey: @"blockedWall"];
@@ -432,15 +433,16 @@ json_data(id obj, NSError **error)
       for (NSUInteger i = 0; i < p.sampleCount; i++)
         {
           const GSPSample *s = &p.samples[i];
+          GSPSampleMetadata metadata = [p metadataForSample: s];
           NSString *kind = s->kind == GSP_SAMPLE_BLOCKED
-            ? (s->flags == GSP_BLOCKED_PARTIAL ? @"wall-blocked-partial" : @"wall-blocked-full")
+            ? ((metadata.flags & GSP_BLOCKED_PARTIAL) ? @"wall-blocked-partial" : @"wall-blocked-full")
             : s->kind == GSP_SAMPLE_WALL ? @"wall" : @"cpu";
           [out appendFormat: @"%.6f,%u,%@,%u,%@", [trace relativeTime: s->time],
             s->tid, kind, s->weight,
             csv_escape([symbol_names(p, s->stack, NO) componentsJoinedByString: @" <- "])];
           if (extended)
-            [out appendFormat: @",%llu,%u,%u,%d", (unsigned long long)s->durationNS,
-              s->flags, s->waitKind, s->syscallNumber];
+            [out appendFormat: @",%llu,%u,%u,%d", (unsigned long long)metadata.durationNS,
+              metadata.flags, metadata.waitKind, metadata.syscallNumber];
           [out appendString: @"\n"];
         }
     }

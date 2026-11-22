@@ -1887,11 +1887,14 @@ child(GSPCallTreeNode *n, NSString *name)
 
 - (void) testBlockedSamplesResolveCachedIDsKeepExactWeightsAndExcludeCPU
 {
+  XCTAssertEqual(sizeof(GSPSample), (size_t)24);
+  XCTAssertEqual((GSP_BLOCKED_FULL | GSP_BLOCKED_PARTIAL)
+    & (GSP_FRAMES_TRUNCATED | GSP_FRAMES_KERNEL_SPLIT), 0);
   TraceBuilder *b = [[TraceBuilder alloc] initWithPID: 42];
   uint64_t t = b.start, frames[] = { 0x1000, 0x2000 };
   [b thread: 42 name: "worker" main: YES at: t];
   /* Stack definitions deliberately follow records referencing them. */
-  [b blockedAt: t + 100 tid: 42 payload: (gsp_blocked_payload){ 12345678, 1, GSP_BLOCKED_FULL, GSP_WAIT_POLL, -1 }];
+  [b blockedAt: t + 100 tid: 42 payload: (gsp_blocked_payload){ 12345678, 1, GSP_BLOCKED_FULL | GSP_FRAMES_TRUNCATED, GSP_WAIT_POLL, -1 }];
   [b blockedAt: t + 110 tid: 42 payload: (gsp_blocked_payload){ 9876543, 2, GSP_BLOCKED_PARTIAL, GSP_WAIT_UNKNOWN, 7 }];
   [b blockedAt: t + 120 tid: 42 payload: (gsp_blocked_payload){ 40000001, 1, GSP_BLOCKED_FULL, GSP_WAIT_POLL, -1 }];
   [b blockedAt: t + 130 tid: 42 payload: (gsp_blocked_payload){ 100, 1, GSP_BLOCKED_PARTIAL, GSP_WAIT_UNKNOWN, 7 }];
@@ -1908,9 +1911,9 @@ child(GSPCallTreeNode *n, NSString *name)
   XCTAssertTrue(process.blockedWallSamplesEnabled);
   XCTAssertEqual(process.sampleCount, (NSUInteger)4);
   XCTAssertEqual(process.samples[2].kind, (uint16_t)GSP_SAMPLE_BLOCKED);
-  XCTAssertEqual(process.samples[2].durationNS, (uint64_t)12345678);
-  XCTAssertEqual(process.samples[2].flags, (uint32_t)GSP_BLOCKED_FULL);
-  XCTAssertEqual(process.samples[3].syscallNumber, (int32_t)7);
+  XCTAssertEqual([process metadataForSample: &process.samples[2]].durationNS, (uint64_t)12345678);
+  XCTAssertEqual([process metadataForSample: &process.samples[2]].flags, (uint32_t)(GSP_BLOCKED_FULL | GSP_FRAMES_TRUNCATED));
+  XCTAssertEqual([process metadataForSample: &process.samples[3]].syscallNumber, (int32_t)7);
   GSPCallTree *tree = [GSPCallTree cpuTreeForProcess: process start: 0 end: 0 threads: nil options: 0];
   XCTAssertEqual(tree.totalWeight, (uint64_t)3);
   NSDictionary *summary = [GSPExporter summaryOfTrace: trace process: process];

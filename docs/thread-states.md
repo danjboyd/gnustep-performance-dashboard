@@ -32,11 +32,12 @@ immediately; unchanged observations flush about once a second and at stop.
 Readers can distinguish long observation gaps using the batch endpoints,
 counts and nominal interval; they must not interpolate scheduler transitions.
 
-This first stage retains state events for a future GUI lane. It does not add
+The state track retains events for a future GUI lane. It does not add
 wchan names, a Waits view, or all-thread wall signals. R is ambiguous, and a
 10 ms proc observation cannot classify a particular wall sample as blocked
-or running. Those sample flags need separate signal-handler CPU-clock data
-and an EINTR audit before all-thread wall sampling can ship.
+or running. The separate opt-in `--wall-threads blocked` path uses cooperative wait
+contexts and writer observations; it does not reinterpret main-wall samples
+or add all-thread sampling signals. See [blocked stacks](v019-blocked-stacks.md).
 
 `gstrace report trace.gstrace top --kind wall --thread worker` selects wall
 samples for every thread whose recorded name is exactly `worker`. A numeric
@@ -46,8 +47,15 @@ an empty result. `--kind cpu` remains the default, including perf CPU samples.
 Wall weights use the recorded wall interval, CPU weights the CPU interval;
 wall totals sum sampled thread time and can exceed process elapsed time.
 `info` gives per-thread CPU/wall weights including timer overruns.
-`wall-blocked` and `wall-running` fail clearly until classification flags are
-implemented; proc-state polls never substitute for them.
+`wall-blocked` requires a recording with the blocked-stack capability. It
+separates FULL caller chains from PARTIAL syscall leaves and weights exact
+elapsed observation intervals, capped at 40 ms. `wall-running` uses CPU sample
+ticks and the recorded CPU interval; this is sampled running attribution.
+Both modes fail clearly for older traces without the capability. Proc-state
+poll shares never substitute for either report. After a nonlocal jump, deeper
+raw-syscall recursion is not certified: the SP check is a sanity guard, not
+proof. The fixtures cover jumps followed by shallow raw waits and wrapped
+re-entry; these limits also apply to cached contexts.
 
 The loader-state guard resolves the main executable's DT_DEBUG pointer during
 normal startup, before timers are enabled. Signal handlers only read that
@@ -62,8 +70,11 @@ system installation is performed by the test.
 
 ## Release verification follow-up
 
-The hosted verifier's `--arch` selects one architecture's seven-asset release
-inventory. Multi-architecture publication remains TODO: it needs a combined
-asset list and SHA256SUMS plus explicit per-architecture feed URLs instead of
-assuming the default stable.json. Existing mixed releases fail closed; this
-work does not authorize or implement their publication.
+The separately reviewed local verifier candidate accepts one combined
+x86_64/aarch64 inventory and shared SHA256SUMS, with explicit distinct hosted
+feed URLs for each architecture. Each staged/live feed must match its reviewed
+architecture, platform and exact AppImage/zsync names, hashes and sizes.
+A missing root architecture is allowed only for the historical single-x86_64
+shape, with an evidence notice; combined and ARM inventories require it.
+ARM signing/assembly qualification remains a separate gate. These checks do
+not authorize publication or supply ARM artifacts.

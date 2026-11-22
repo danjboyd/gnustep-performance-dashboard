@@ -71,7 +71,7 @@ static const char *init_reason = "not-initialized";
 unsigned gsp_remote_test_failure;
 #endif
 _Static_assert(sizeof(remote_accessors) == 32 * sizeof(void *), "32 padded callback slots required");
-static unsigned remote_walk(const uint64_t [17], uintptr_t, uintptr_t, uint64_t, uint64_t *, unsigned, bool);
+static unsigned remote_walk(const uint64_t [17], uintptr_t, uintptr_t, uint64_t, uint64_t *, unsigned, bool, unsigned *);
 int (*gsp_remote_capture)(ucontext_t *);
 static int (*start_cursor)(void *, void *, void *);
 static int (*step_cursor)(void *);
@@ -353,8 +353,9 @@ initialize_remote(void)
 
 static unsigned
 remote_walk(const uint64_t regs[17], uintptr_t lo, uintptr_t hi,
-                uint64_t epoch, uint64_t *frames, unsigned capacity, bool validate_epoch)
+                uint64_t epoch, uint64_t *frames, unsigned capacity, bool validate_epoch, unsigned *truncated)
 {
+  if (truncated) *truncated = 0;
   if (!epoch || epoch != image_epoch || !lo || hi <= lo || !capacity
       || !inside(regs[7], sizeof(uint64_t), lo, hi)) return 0;
   uint64_t cursor[160];
@@ -366,11 +367,17 @@ remote_walk(const uint64_t regs[17], uintptr_t lo, uintptr_t hi,
       uint64_t ip = 0;
       if (get_register(cursor, 16, &ip) < 0 || !ip) break;
       frames[n++] = ip;
+      /* A bounded valid prefix is useful. Do not read an extra parent merely
+         to discover the already-full output buffer. */
+      if (n == capacity) break;
       step = step_cursor(cursor);
       if (step <= 0) break;
     }
   /* Any accessor fault/unknown CFI/loader change is partial, never full. */
-  return !c.fault && step == 0 && (!validate_epoch || current_images()) ? n : 0;
+  bool complete = n == capacity || step == 0;
+  if (c.fault || !complete || (validate_epoch && !current_images())) return 0;
+  if (truncated) *truncated = n == capacity;
+  return n;
 }
 int
 gsp_remote_init(void)
@@ -383,14 +390,15 @@ unsigned
 gsp_remote_walk(const uint64_t regs[17], uintptr_t lo, uintptr_t hi,
                 uint64_t epoch, uint64_t *frames, unsigned capacity)
 {
-  return ready ? remote_walk(regs, lo, hi, epoch, frames, capacity, true) : 0;
+  return ready ? remote_walk(regs, lo, hi, epoch, frames, capacity, true, NULL) : 0;
 }
 
 unsigned
 gsp_remote_walk_in_pass(const uint64_t regs[17], uintptr_t lo, uintptr_t hi,
-                         uint64_t epoch, uint64_t *frames, unsigned capacity)
+                         uint64_t epoch, uint64_t *frames, unsigned capacity, unsigned *truncated)
 {
-  return ready ? remote_walk(regs, lo, hi, epoch, frames, capacity, false) : 0;
+  if (truncated) *truncated = 0;
+  return ready ? remote_walk(regs, lo, hi, epoch, frames, capacity, false, truncated) : 0;
 }
 
 #else
@@ -402,7 +410,7 @@ unsigned gsp_remote_walk(const uint64_t *r, uintptr_t lo, uintptr_t hi,
                          uint64_t e, uint64_t *f, unsigned n)
 { (void)r; (void)lo; (void)hi; (void)e; (void)f; (void)n; return 0; }
 unsigned gsp_remote_walk_in_pass(const uint64_t r[17], uintptr_t lo, uintptr_t hi,
-                                 uint64_t e, uint64_t *f, unsigned n)
-{ (void)r; (void)lo; (void)hi; (void)e; (void)f; (void)n; return 0; }
+                                 uint64_t e, uint64_t *f, unsigned n, unsigned *truncated)
+{ (void)r; (void)lo; (void)hi; (void)e; (void)f; (void)n; if (truncated) *truncated = 0; return 0; }
 
 #endif
