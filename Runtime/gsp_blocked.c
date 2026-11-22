@@ -173,7 +173,10 @@ typedef struct pending_blocked
 } pending_blocked;
 static pending_blocked pending[GSP_MAX_THREADS];
 static unsigned pending_count;
-static uint64_t pass_epoch, budget_attempted, budget_skipped;
+static uint64_t pass_epoch, budget_attempted, budget_skipped, generation_downgraded;
+#ifdef GSP_REMOTE_TEST
+GSP_EXPORT _Atomic(void (*)(uint32_t)) gsp_blocked_validate_hook;
+#endif
 static unsigned pass_walks;
 
 void
@@ -205,8 +208,18 @@ gsp_blocked_end_pass(void)
       if (atomic_load_explicit(&t->state, memory_order_acquire) != GSP_SLOT_ACTIVE) continue;
       if (sample->payload.flags & GSP_BLOCKED_FULL)
         {
+#ifdef GSP_REMOTE_TEST
+          void (*hook)(uint32_t) = atomic_load_explicit(&gsp_blocked_validate_hook, memory_order_acquire);
+          if (hook) hook(t->tid);
+#endif
           if (sample->generation != atomic_load_explicit(&t->wait_generation, memory_order_acquire))
-            continue; /* Wake, exit or a replacement wait invalidated this sample. */
+            {
+              /* The observation's own proc leaf remains valid attribution,
+                 even though a wake/reblock invalidated its caller chain. */
+              t->blocked_stack = 0;
+              make_partial(sample);
+              generation_downgraded++;
+            }
           if (!images_match) { t->blocked_stack = 0; make_partial(sample); }
         }
       gsp_writer_emit(GSP_REC_BLOCKED_SAMPLE, 0, sample->time, t->tid,
@@ -290,11 +303,11 @@ gsp_blocked_poll(gsp_thread *t, unsigned state, uint64_t now)
 void
 gsp_blocked_emit_stats(void)
 {
-  char message[192];
+  char message[256];
   snprintf(message, sizeof(message),
-           "Blocked unwind budget: limit=%u attempted=%llu skipped=%llu; skipped observations are PARTIAL.",
+           "Blocked unwind budget: limit=%u attempted=%llu skipped=%llu; generation_downgraded=%llu; skipped observations are PARTIAL.",
            gsp_cfg.blocked_unwind_budget, (unsigned long long)budget_attempted,
-           (unsigned long long)budget_skipped);
+           (unsigned long long)budget_skipped, (unsigned long long)generation_downgraded);
   gsp_writer_emit(GSP_REC_DIAGNOSTIC, GSP_DIAGNOSTIC_BLOCKED_BUDGET,
                   gsp_now(), 0, message, strlen(message) + 1, NULL, 0);
 }

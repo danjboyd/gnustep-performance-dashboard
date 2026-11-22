@@ -54,11 +54,11 @@ The writer uses a cached stack ID only for the same live odd generation and
 image epoch. Every FULL observation, including cache hits, checks the live
 syscall SP against the saved wrapper SP and registered stack bounds. An SP
 above the wrapper invalidates the generation. A cache-miss walk rechecks SP
-after walking too, so a nonlocal exit during that walk cannot retain the old
-context. The single cache-hit proc read also supplies any partial fallback.
+after walking too, rejecting the qualified shallow nonlocal-exit cases.
+This is a sanity check, subject to the deeper-call-stack limit below. The single cache-hit proc read also supplies any partial fallback.
 Loader epochs are checked around each writer pass; samples are buffered until
-the final check, with changed generations discarded and changed images
-reduced to partial leaves. Every mismatch invalidates the cache. It never carries a full
+the final check, with changed generations and images reduced to partial
+leaves for active threads. Every mismatch invalidates the cache. It never carries a full
 stack from one wait generation into another. Repeated observations in the
 same wait retain the stack ID and receive a new elapsed weight. Each weight
 is the actual per-thread observation interval, capped at four nominal
@@ -138,3 +138,19 @@ wait over budget becomes PARTIAL using the current syscall leaf, never a FULL
 stack from an earlier generation. Diagnostic 5 records the configured limit,
 walks attempted and observations skipped; `info` displays that evidence.
 Heavy churn can therefore reduce FULL coverage while retaining observations.
+
+### Known nonlocal-exit limit
+
+After `siglongjmp` into a deeper call stack, the next wrapped wait can be
+mistaken for a nested call. An earlier cached caller chain can then still
+appear FULL. Deeper raw-syscall recursion after a nonlocal exit is also not
+certified. The SP sanity check does not prove that every saved wrapper is
+still live; the qualified fixtures cover jumps into shallow raw waits and
+subsequent wrapped re-entry. Full caller attribution should not be relied on
+for applications that leave wait wrappers through nonlocal jumps.
+
+When the generation changes before the writer finishes its pass, an active
+thread's observation is downgraded to PARTIAL using the leaf from that same
+proc read. Its timestamp and elapsed weight are retained; no old caller chain
+is emitted. Diagnostic 5 counts these as `generation_downgraded`. Inactive
+thread slots remain omitted because the owner has exited.

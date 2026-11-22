@@ -17,6 +17,8 @@
 #include <unistd.h>
 typedef void (*read_hook)(uintptr_t);
 static _Atomic(read_hook) *hook_address;
+typedef void (*validate_hook)(uint32_t);
+static _Atomic(validate_hook) *validate_hook_address;
 static int descriptors[2], mode;
 static atomic_int phase, fired, hook_done;
 static uintptr_t stack_lo, stack_hi;
@@ -116,6 +118,7 @@ worker(void *unused)
   else if (mode == 3) record_wait(1, a0);
   else if (mode == 7) record_wait(2, deep_entry);
   else if (mode == 8) record_wait(2, b0);
+  else if (mode == 9) { record_wait(1, a0); record_wait(2, b0); }
   else
     {
       pthread_cleanup_push(cancel_cleanup_reentry_then_exit, NULL);
@@ -155,6 +158,14 @@ interrupt_walk(uintptr_t address)
     }
   atomic_store(&hook_done, 1);
 }
+static void
+interrupt_validation(uint32_t owner)
+{
+  if (owner != (uint32_t)tid) return;
+  atomic_store(validate_hook_address, NULL);
+  interrupt_walk(stack_lo);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -162,7 +173,9 @@ main(int argc, char **argv)
   mode = atoi(argv[1]);
   if (pipe(descriptors)) abort();
   hook_address = dlsym(RTLD_DEFAULT, "gsp_remote_read_hook");
-  if (!hook_address) return 3;
+  validate_hook_address = dlsym(RTLD_DEFAULT, "gsp_blocked_validate_hook");
+  if (!hook_address || !validate_hook_address) return 3;
+  if (mode == 9) atomic_store(validate_hook_address, interrupt_validation);
   struct sigaction action = { .sa_handler = jump_handler };
   sigemptyset(&action.sa_mask); sigaction(SIGUSR1, &action, NULL);
   if (mode == 1 || mode == 3 || mode == 5) atomic_store(hook_address, interrupt_walk);
@@ -191,6 +204,7 @@ main(int argc, char **argv)
       if (mode == 4 && result != PTHREAD_CANCELED) abort();
     }
   atomic_store(hook_address, NULL);
+  atomic_store(validate_hook_address, NULL);
   printf("tid=%d mode=%d fired=%d\n", tid, mode, atomic_load(&fired));
   for (unsigned i = 0; i < used; i++)
     printf("interval=%d,%llu,%llu\n", intervals[i].kind,

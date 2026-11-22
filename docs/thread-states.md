@@ -99,3 +99,19 @@ FULL and PARTIAL separately. These are measured fixture results, not a
 coverage guarantee for other workloads. The header records the per-pass walk
 budget; a separate presence flag distinguishes a recorded zero from older
 traces that did not record a budget.
+
+### Known nonlocal-exit limit
+
+After `siglongjmp` into a deeper call stack, the next wrapped wait can be
+mistaken for a nested call. An earlier cached caller chain can then still
+appear FULL. Deeper raw-syscall recursion after a nonlocal exit is also not
+certified. The SP sanity check does not prove that every saved wrapper is
+still live; the qualified fixtures cover jumps into shallow raw waits and
+subsequent wrapped re-entry. Full caller attribution should not be relied on
+for applications that leave wait wrappers through nonlocal jumps.
+
+When the generation changes before the writer finishes its pass, an active
+thread's observation is downgraded to PARTIAL using the leaf from that same
+proc read. Its timestamp and elapsed weight are retained; no old caller chain
+is emitted. Diagnostic 5 counts these as `generation_downgraded`. Inactive
+thread slots remain omitted because the owner has exited.

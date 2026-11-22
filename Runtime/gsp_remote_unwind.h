@@ -8,7 +8,10 @@
 #include <ucontext.h>
 int gsp_remote_init(void);
 const char *gsp_remote_init_reason(void);
-/* Call directly from the wrapper: a returned capture helper frame is stale. */
+/* Initialized once by gsp_remote_init during the constructor, before wrappers
+   are enabled or user worker threads start; never changed afterwards. Direct
+   reads therefore need no mutable-function-pointer synchronization.
+   Call directly from the wrapper: a returned capture helper frame is stale. */
 extern int (*gsp_remote_capture)(ucontext_t *context);
 uint64_t gsp_remote_images(void);
 unsigned gsp_remote_walk(const uint64_t regs[17], uintptr_t lo, uintptr_t hi,

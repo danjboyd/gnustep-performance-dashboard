@@ -51,7 +51,7 @@ def main():
             stress = work / ('generation-' + fp)
             subprocess.run(cc + ['-O2', '-g', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE',
                 '-pthread', str(ROOT / 'Tests/fixtures/blocked-generation.c'), '-ldl', '-o', str(stress)], check=True)
-            for mode in range(1, 9):
+            for mode in range(1, 10):
                 out = work / f'{fp}-{mode}'; out.mkdir()
                 env = dict(os.environ, LD_PRELOAD=str(agent), GSP_OUTPUT=str(out),
                     GSP_RECORDER_PID=str(os.getpid()), GSP_WALL_THREADS='blocked',
@@ -108,6 +108,10 @@ def main():
                     assert fired == 1 and not any(full.values()), (full, run.stdout)
                 elif mode in (4, 7):
                     assert full[2] >= 3, (full, run.stdout)
+                elif mode == 9:
+                    assert fired == 1 and full[1] == 0 and partial[1] >= 1 and full[2] >= 3, (full, partial, run.stdout)
+                    diagnostics = [p for k, _, _, aux, p in rows if k == 22 and aux == 5]
+                    assert any(re.search(rb'generation_downgraded=[1-9][0-9]*;', p) for p in diagnostics), diagnostics
                 elif mode == 8:
                     assert not any(full.values()) and partial[2] >= 3, (full, partial)
                     diagnostics = [p for k, _, _, aux, p in rows if k == 22 and aux == 5]
