@@ -172,7 +172,9 @@ existing behavior.
 fixture into a separate agent. It delivers a CPU or wall sample during a
 simulated allocator critical section and fails immediately on recursive
 allocation. Ten malloc-family entry points run with allocation recording on
-and off. Every boundary must complete, fallback counts must be present, and
+and off. With Leaks recording, two more samples land while `live_mutex` is
+held from `gsp_alloc_tag` and from the leak scan's `gsp_live_lock` section; a
+signal-context re-lock of that mutex exits immediately instead of hanging. Every boundary must complete, fallback counts must be present, and
 samples outside the allocator must still enter libunwind. Nested delegation
 and early-error paths check depth restoration. This is deterministic boundary
 coverage, not a reproduction of every application hang or proof that warmed

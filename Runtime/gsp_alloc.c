@@ -130,9 +130,15 @@ live_remove(uint64_t addr)
   memset(&live_slots[i], 0, sizeof(gsp_block));
 }
 
+/* The leak scan holds live_mutex across a long section with several exits,
+   so these helpers raise the allocator depth for exactly as long as the lock
+   is held. A sample on the scanning thread then uses the frame-pointer
+   fallback instead of a libunwind free that would re-take live_mutex. */
 void
 gsp_live_lock(void)
 {
+  gsp_allocator_depth++;
+  atomic_signal_fence(memory_order_seq_cst);
   pthread_mutex_lock(&live_mutex);
 }
 
@@ -140,6 +146,8 @@ void
 gsp_live_unlock(void)
 {
   pthread_mutex_unlock(&live_mutex);
+  atomic_signal_fence(memory_order_seq_cst);
+  gsp_allocator_depth--;
 }
 
 void
@@ -161,6 +169,9 @@ gsp_alloc_tag(void *address, uint32_t class_name)
 {
   if (!live_enabled() || address == NULL)
     return;
+  /* A sample here may free from the signal unwinder, and that free takes
+     live_mutex: use the allocator fallback while it is held. */
+  GSP_ALLOCATOR_SCOPE;
   pthread_mutex_lock(&live_mutex);
   /* libobjc2 allocates objects with a refcount word in front of them.  */
   gsp_block *b = live_find((uint64_t)(uintptr_t)address);

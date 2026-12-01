@@ -59,5 +59,26 @@ main(void)
   REQUIRE(realloc(p, 0) == NULL);
   REQUIRE(done() == hits);
   fprintf(stderr, "CONTROLLED_ALLOCATOR_SAMPLES=%d\n", hits);
+  if (getenv("CONTROLLED_LIVE"))
+    {
+      /* Leaks: samples while the live-block lock is held from the objc tag
+         hook and from the leak scan's lock section. */
+      void (*live_arm)(int) = dlsym(RTLD_DEFAULT, "controlled_live_arm");
+      void (*live_tag)(void *) = dlsym(RTLD_DEFAULT, "controlled_live_tag");
+      void (*live_scan)(void) = dlsym(RTLD_DEFAULT, "controlled_live_scan_section");
+      int (*live_done)(void) = dlsym(RTLD_DEFAULT, "controlled_live_done");
+      REQUIRE(live_arm && live_tag && live_scan && live_done);
+      p = malloc(48);
+      REQUIRE(p != NULL);
+      live_arm(sig);
+      live_tag(p);
+      REQUIRE(live_done() == 1);
+      fprintf(stderr, "CONTROLLED_LIVE_TAG_SAMPLED\n");
+      live_arm(sig);
+      live_scan();
+      REQUIRE(live_done() == 2);
+      free(p);
+      fprintf(stderr, "CONTROLLED_LIVE_SAMPLES=%d\n", live_done());
+    }
   return 0;
 }

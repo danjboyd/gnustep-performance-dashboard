@@ -125,8 +125,13 @@ nonzero, `gsp_unwind_signal` walks frame pointers instead of initializing
 libunwind and counts the sample. The count is emitted as an `aux=2` diagnostic
 and shown by `gstrace info`. Because the scope also covers the agent's
 bookkeeping, a handler-context `free` cannot re-enter `live_mutex` while
-`record_alloc` or `record_free` holds it. The architecture notes give the full
-design; `Tests/allocator-interrupt-checks.py` is the regression.
+`record_alloc` or `record_free` holds it. The other `live_mutex` holders are
+in scope too: `gsp_alloc_tag` (the Objective-C allocation hook) uses
+`GSP_ALLOCATOR_SCOPE`, and `gsp_live_lock`/`gsp_live_unlock`, which bracket
+the leak scan, raise and drop the depth for as long as the lock is held. The
+architecture notes give the full design; `Tests/allocator-interrupt-checks.py`
+is the regression, including samples that land while each `live_mutex`
+holder owns the lock.
 
 ### Known limits
 
@@ -141,7 +146,4 @@ a public allocator function:
 - Thread-exit arena release.
 
 Replacement allocators and other locks inside libunwind are also outside the
-guard. `live_mutex` is also taken outside allocator scope, in `gsp_alloc_tag`
-(the Objective-C allocation hook) and during the leak scan. With Leaks
-recording, a handler-context `free` from libunwind could still contend for it
-there.
+guard.
