@@ -179,8 +179,44 @@ else:
     if mode=='recover':run([harness,'cache-session',tool,path])
     elif mode.startswith('async'):print(run([harness,'async-invalidate' if mode=='async-invalidate' else 'async-session',tool,path]),end='')
     else:run([harness,'image-session',tool,'ok'])
-    expected={'retry':2,'one-shot':4,'recover':4,'async':1,'async-invalidate':2}[mode]
+    expected={'retry':2,'one-shot':4,'recover':6,'async':1,'async-invalidate':2}[mode]
     assert len(count.read_text().splitlines())==expected,(mode,count.read_text())
     print('PASS image mode:',mode,'launches=',expected,flush=True)
+# An image whose helper always times out: across repeated GUI refreshes it
+# costs at most two persistent tries plus one one-shot, then is unavailable.
+pie=out/'inline-work-pie'
+run(['cc','-O2','-g','-fPIE','-pie',ROOT/'Tests/fixtures/inline-frames.c','-o',pie])
+pie_names={row.split()[-1]:int(row.split()[0],16) for row in run(['nm','--defined-only',pie]).splitlines() if len(row.split())>=3}
+pie_base=0x10000000
+two=out/'two-images.gstrace';two.mkdir()
+data=struct.pack('<8sIIIIQQIIII256s',b'GSPTRACE',1,312,4242,0,1000000000,0,8,1,1000,10000,str(image).encode())
+data+=record(4,struct.pack('<QQQ',0,0x400000,0x800000)+os.fsencode(image)+b'\0')
+data+=record(4,struct.pack('<QQQ',pie_base,pie_base,pie_base+0x800000)+os.fsencode(pie)+b'\0')
+for i,pc in enumerate([*pcs,pie_base+pie_names['pd_inline_leaf']],1):
+    data+=record(6,frames([pc]),i)
+    data+=record(5,frames([pc],3),1,1000000000+i*1000)
+data+=record(18,time=1100000000)
+(two/'events-4242.bin').write_bytes(data)
+(two/'Info.plist').write_bytes(plistlib.dumps({'TargetPID':4242,'Instruments':['time-profiler']}))
+tool=out/'image-tool-unavailable';launches=out/'unavailable-launches'
+tool.write_text('''#!/usr/bin/python3
+import sys,time,pathlib
+image=sys.argv[sys.argv.index('-e')+1]
+name=pathlib.Path(image).name
+with open(%r+'-'+name,'a') as f:f.write('launch\\n')
+if name!='inline-work-pie':
+ time.sleep(60);sys.exit(0)
+if sys.argv[-1].startswith('0x'):
+ print(sys.argv[-2]+'\\nfn\\n/src/libc.c:7\\n0xffffffffffffffff\\n??\\n??:0',flush=True);sys.exit(0)
+for s in sys.stdin:
+ a=int(s,16)
+ if a==0xffffffffffffffff:print('0xffffffffffffffff\\n??\\n??:0',flush=True)
+ else:print(hex(a)+'\\nfn\\n/src/libc.c:7',flush=True)
+''' % str(launches));tool.chmod(0o700)
+print(run([harness,'unavailable-gui',tool,two]),end='')
+counts={p.name:len(p.read_text().splitlines()) for p in out.glob('unavailable-launches-*')}
+bad=[n for p,n in counts.items() if not p.endswith('inline-work-pie')]
+assert bad and all(n<=3 for n in bad),counts
+print('PASS unavailable image launches:',counts,flush=True)
 print('PASS source reports, line self-time/bytes, persistent helper and bounded failure paths.',flush=True)
 print(json.dumps({'harness':str(harness),'trace':str(path),'out':str(out)}))

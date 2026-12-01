@@ -191,8 +191,13 @@ Source lookup uses a persistent `addr2line -a -i -f -C` session per image,
 with at most 32 persistent helpers, and caches answers by recorded image
 identity, verified local debug-file identity and offset. Helpers have bounded
 response size and read time; missing tools/debug information or broken helpers
-leave source locations unavailable. Process image updates invalidate these
-caches. This changes analysis only; trace records remain unchanged.
+leave source locations unavailable. A failed or timed-out address is not
+asked again, and an image whose helper fails twice and whose one-shot
+fallback then also fails is marked unavailable: further lookups for it start
+no process, and `gstrace` prints `source lines unavailable for <image>` once.
+Process image updates, a reload, or a changed image or debug file clear these
+marks and the caches. This changes analysis only; trace records remain
+unchanged.
 
 Inline DWARF chains expand into synthetic frames labelled `[inline]` in
 call trees, top functions and displayed allocation stacks. The outer frame

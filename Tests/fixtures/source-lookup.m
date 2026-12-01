@@ -72,10 +72,14 @@ main(int argc, char **argv)
           if (!pc) return 11;
           if (strcmp(argv[1], "cache-session") == 0)
             {
+              /* Persistent and one-shot both fail: the image is unavailable
+                 and the next lookup starts no process. A reload recovers. */
               if ([symbolicator sourceLocationForFrame: pc index: 0]) return 12;
-              if (![symbolicator sourceLocationForFrame: pc index: 0]) return 13;
+              if ([symbolicator sourceLocationForFrame: pc index: 0]) return 13;
+              [symbolicator invalidate];
               if (![symbolicator sourceLocationForFrame: pc index: 0]) return 14;
-              if (verificationCalls != 1) return 15;
+              if (![symbolicator sourceLocationForFrame: pc index: 0]) return 22;
+              if (verificationCalls != 2) return 15;
             }
           else
             {
@@ -115,6 +119,49 @@ main(int argc, char **argv)
               if (!location || ticks < 100 || verificationCalls != (invalidate ? 2 : 1)) return 18;
               printf("PASS async main-thread cache miss: %lu run-loop turns during slow DWARF load.\n", (unsigned long)ticks);
             }
+          return 0;
+        }
+      if (argc == 4 && strcmp(argv[1], "unavailable-gui") == 0)
+        {
+          /* A helper that always times out for one image. Repeated GUI
+             refreshes must stop launching it; another image keeps resolving. */
+          lookupTool = [NSString stringWithUTF8String: argv[2]];
+          [GSPSourceResolver setDefaultFirstTimeout: 0.3 laterTimeout: 0.3];
+          GSPTrace *trace = [GSPTrace traceWithPath: [NSString stringWithUTF8String: argv[3]] error: NULL];
+          GSPProcess *process = trace.targetProcess;
+          TestSourceSymbolicator *symbolicator = [[TestSourceSymbolicator alloc] initWithProcess: process];
+          NSMutableArray *bad = [NSMutableArray array];
+          NSNumber *good = nil;
+          for (NSUInteger i = 1; i < process.stacks.count; i++)
+            for (NSNumber *a in [process.symbolicator addressesForStack: (uint32_t)i])
+              {
+                NSString *image = [[process.symbolicator symbolForAddress: a.unsignedLongLongValue].imagePath lastPathComponent];
+                if ([image isEqual: @"inline-work-pie"]) { if (!good) good = a; }
+                else if ([image isEqual: @"line-work"] && ![bad containsObject: a] && bad.count < 4)
+                  [bad addObject: a];
+              }
+          if (!good || bad.count < 2) return 40;
+          __block NSUInteger reports = 0;
+          [GSPSymbolicator setSourceUnavailableHandler: ^(NSString *path) { reports++; }];
+          [GSPSymbolicator setResolvesSourcesAsynchronouslyOnMainThread: YES];
+          NSString *goodLocation = nil;
+          BOOL badResolved = NO;
+          NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow: 6];
+          while (deadline.timeIntervalSinceNow > 0)
+            {
+              /* One "refresh": every visible frame is requested again. */
+              for (NSNumber *a in bad)
+                if ([symbolicator sourceLocationForFrame: a.unsignedLongLongValue index: 0]) badResolved = YES;
+              goodLocation = [symbolicator sourceLocationForFrame: good.unsignedLongLongValue index: 0] ?: goodLocation;
+              [[NSRunLoop currentRunLoop] runMode: NSDefaultRunLoopMode
+                beforeDate: [NSDate dateWithTimeIntervalSinceNow: 0.05]];
+            }
+          [GSPSymbolicator setResolvesSourcesAsynchronouslyOnMainThread: NO];
+          if (badResolved) return 41;
+          if (!goodLocation) return 42;
+          if (reports != 1) return 43;
+          printf("PASS unavailable image: %lu addresses, reported once; other image resolved: %s\n",
+                 (unsigned long)bad.count, goodLocation.UTF8String);
           return 0;
         }
 #endif

@@ -30,6 +30,8 @@ resolver_clock(void)
                 firstTimeout: (NSTimeInterval)first laterTimeout: (NSTimeInterval)later offset: (NSNumber *)offset;
 @end
 
+static NSTimeInterval defaultFirstTimeout = 30, defaultLaterTimeout = 3;
+
 @implementation GSPSourceResolver
 {
   NSTask *_task;
@@ -39,9 +41,16 @@ resolver_clock(void)
   NSTimeInterval _firstTimeout, _laterTimeout;
 }
 
++ (void) setDefaultFirstTimeout: (NSTimeInterval)first laterTimeout: (NSTimeInterval)later
+{
+  defaultFirstTimeout = first;
+  defaultLaterTimeout = later;
+}
+
 - (instancetype) initWithTool: (NSString *)tool image: (NSString *)image
 {
-  return [self initWithTool: tool image: image firstTimeout: 30 laterTimeout: 3];
+  return [self initWithTool: tool image: image firstTimeout: defaultFirstTimeout
+               laterTimeout: defaultLaterTimeout];
 }
 
 - (instancetype) initWithTool: (NSString *)tool image: (NSString *)image
@@ -229,7 +238,9 @@ resolver_clock(void)
   GSPSourceResolver *_session;
   NSUInteger _failures;
   BOOL _ownsSlot;
+  BOOL _unavailable;
 }
+@synthesize unavailable = _unavailable;
 static NSUInteger persistentSourceProcesses;
 
 - (void) releaseSession
@@ -252,6 +263,7 @@ static NSUInteger persistentSourceProcesses;
 {
   @synchronized (self)
     {
+      if (_unavailable) return nil;
       while (_failures < 2)
         {
           if (!_session)
@@ -270,9 +282,10 @@ static NSUInteger persistentSourceProcesses;
           _failures++;
         }
       GSPSourceResolver *once = [[GSPSourceResolver alloc] initWithTool: _tool image: _image
-        firstTimeout: 30 laterTimeout: 3 offset: @(offset)];
+        firstTimeout: defaultFirstTimeout laterTimeout: defaultLaterTimeout offset: @(offset)];
       NSArray *frames = [once framesAtOffset: offset];
       [once close];
+      if (!frames) _unavailable = YES;   /* Persistent and one-shot both failed. */
       return frames;
     }
 }

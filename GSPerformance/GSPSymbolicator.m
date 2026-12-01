@@ -635,6 +635,7 @@ file_stamp(NSString *path)
 
 NSString * const GSPSymbolicatorSourceLocationsDidChangeNotification = @"GSPSymbolicatorSourceLocationsDidChange";
 static atomic_bool asynchronousMainSourceLookup;
+static void (^sourceUnavailableHandler)(NSString *);
 
 @implementation GSPSymbolicator
 {
@@ -644,6 +645,11 @@ static atomic_bool asynchronousMainSourceLookup;
   NSMutableDictionary *_sourceSessions;
   NSMutableDictionary *_sourceImages; /* verified image/debug-file stamps */
   NSMutableSet *_sourcePending;
+  /* Negative entries: key -> offsets that failed; keys already reported as
+     unavailable. Keys carry the image and debug stamps, so a changed file
+     starts fresh; reload clears both. */
+  NSMutableDictionary *_sourceFailures;
+  NSMutableSet *_sourceUnavailableReported;
   NSOperationQueue *_sourceQueue;
   NSUInteger _sourceGeneration;
   BOOL _sourceNotificationPending;
@@ -719,6 +725,8 @@ static char *(*cxa_demangle)(const char *, char *, size_t *, int *);
       _sourceSessions = [NSMutableDictionary dictionary];
       _sourceImages = [NSMutableDictionary dictionary];
       _sourcePending = [NSMutableSet set];
+      _sourceFailures = [NSMutableDictionary dictionary];
+      _sourceUnavailableReported = [NSMutableSet set];
       _sourceQueue = [NSOperationQueue new];
       _sourceQueue.maxConcurrentOperationCount = 2;
       NSString *dir = [process.streamPath stringByDeletingLastPathComponent];
@@ -748,6 +756,8 @@ static char *(*cxa_demangle)(const char *, char *, size_t *, int *);
       [_lines removeAllObjects];
       _sourceGeneration++;
       [_sourcePending removeAllObjects];
+      [_sourceFailures removeAllObjects];
+      [_sourceUnavailableReported removeAllObjects];
       [_sourceImages removeAllObjects];
       /* Running operations retain their own managers. Never wait for their
          I/O while holding this map lock (or from GUI invalidation). */
@@ -1229,6 +1239,18 @@ is_agent(GSPSymbol *s)
   atomic_store(&asynchronousMainSourceLookup, enabled);
 }
 
++ (void) setSourceUnavailableHandler: (void (^)(NSString *))handler
+{
+  @synchronized (self) { sourceUnavailableHandler = [handler copy]; }
+}
+
+/* Caller holds the map lock. Known failures never start a process. */
+- (BOOL) sourceKnownUnavailable: (NSArray *)key offset: (NSNumber *)offset
+{
+  GSPImageSourceResolver *session = _sourceSessions[key];
+  return (session && session.unavailable) || [_sourceFailures[key] containsObject: offset];
+}
+
 - (void) scheduleSourceNotification
 {
   if (_sourceNotificationPending) return;
@@ -1280,6 +1302,7 @@ is_agent(GSPSymbol *s)
       _sourceImages[identity] = known;
       NSMutableDictionary *cache = _lines[key];
       if (cache[offset]) return cache[offset];
+      if ([self sourceKnownUnavailable: key offset: offset]) return nil;
       if (!cache) { cache = [NSMutableDictionary dictionary]; _lines[key] = cache; }
       session = _sourceSessions[key];
       if (!session)
@@ -1291,12 +1314,32 @@ is_agent(GSPSymbol *s)
   NSArray *frames = [session framesAtOffset: offset.unsignedLongLongValue];
   BOOL fresh = [known[@"imageStamp"] isEqual: file_stamp(image.path)]
     && [known[@"debugStamp"] isEqual: file_stamp(known[@"path"])];
+  BOOL report = NO;
   @synchronized (self)
     {
       if (generation != _sourceGeneration || !fresh) return nil;
       if (frames) _lines[key][offset] = frames;
+      else
+        {
+          /* A timeout or failed answer is not retried for this address; an
+             unknown ("??") answer is a valid frame array cached above. */
+          NSMutableSet *failed = _sourceFailures[key];
+          if (!failed) { failed = [NSMutableSet set]; _sourceFailures[key] = failed; }
+          [failed addObject: offset];
+          if (session.unavailable && ![_sourceUnavailableReported containsObject: key])
+            {
+              [_sourceUnavailableReported addObject: key];
+              report = YES;
+            }
+        }
     }
-  return frames; /* Nil failures are deliberately not negative cache entries. */
+  if (report)
+    {
+      void (^handler)(NSString *);
+      @synchronized ([GSPSymbolicator class]) { handler = sourceUnavailableHandler; }
+      if (handler) handler(image.path);
+    }
+  return frames;
 }
 
 - (NSArray *) sourceFramesForFrame: (uint64_t)address index: (NSUInteger)index
@@ -1334,6 +1377,8 @@ is_agent(GSPSymbol *s)
           NSArray *key = @[identity, known[@"path"], known[@"imageStamp"], known[@"debugStamp"]];
           NSNumber *offset = @(address - snapshot.base + [known[@"preferredBase"] unsignedLongLongValue]);
           if (_lines[key][offset]) return _lines[key][offset];
+          /* Refreshes never re-request a failed address or image. */
+          if ([self sourceKnownUnavailable: key offset: offset]) return @[];
         }
       NSArray *token = @[identity, @(address)];
       if ([_sourcePending containsObject: token]) return @[];

@@ -1608,6 +1608,10 @@ main(int argc, const char **argv)
 
       (void)argc;
       (void)argv;
+      /* Once per image, not per address: further lookups for it are skipped. */
+      [GSPSymbolicator setSourceUnavailableHandler: ^(NSString *imagePath) {
+        fprintf(stderr, "source lines unavailable for %s\n", [imagePath UTF8String]);
+      }];
       if (cmd == nil || [cmd isEqual: @"help"] || [cmd isEqual: @"--help"] || [cmd isEqual: @"-h"])
         {
           usage();

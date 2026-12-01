@@ -37,6 +37,9 @@ FOUNDATION_EXPORT NSString * const GSPSymbolicatorSourceLocationsDidChangeNotifi
 /* GUI clients enable nonblocking main-thread misses and observe the above
    coalesced notification. CLI/background callers retain synchronous lookup. */
 + (void) setResolvesSourcesAsynchronouslyOnMainThread: (BOOL)enabled;
+/* Called at most once per image (until a reload or a changed image/debug
+   file) when its source lines become unavailable, on the resolving thread. */
++ (void) setSourceUnavailableHandler: (void (^)(NSString *imagePath))handler;
 
 - (instancetype) initWithProcess: (GSPProcess *)process;
 /* `index` is the frame's position in its stack: return addresses (index
