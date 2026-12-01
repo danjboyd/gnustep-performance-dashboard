@@ -164,6 +164,10 @@ int main(int argc, const char **argv)
       REQUIRE([[NSFileManager defaultManager] isExecutableFileAtPath: @"/usr/bin/import"], "ImageMagick /usr/bin/import required");
       REQUIRE(argc == 3, "theme and screenshot arguments");
       NSDictionary *env = [[NSProcessInfo processInfo] environment];
+      NSString *display = privateDisplay();
+      NSInteger displayNumber = display.length > 1 ? [[display substringFromIndex: 1] integerValue] : 0;
+      REQUIRE([display isEqual: [NSString stringWithFormat: @":%ld", (long)displayNumber]]
+        && displayNumber > 0 && displayNumber != 120 && displayNumber != 152, "valid non-reserved private display required");
       REQUIRE([[env objectForKey: @"DISPLAY"] isEqual: privateDisplay()], "configured private display required");
       REQUIRE([[env objectForKey: @"GNUSTEP_HOME"] length] > 0, "private GNUstep home");
       NSString *home = [NSHomeDirectory() stringByResolvingSymlinksInPath];

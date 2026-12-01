@@ -30,6 +30,7 @@ make -s >"$OUT/build.log" 2>&1 || { cat "$OUT/build.log"; echo "build failed"; e
 
 OBJCFLAGS=$(gnustep-config --objc-flags | sed 's/-MMD//; s/-MP//')
 cc -O0 -g "$ROOT/Tests/fixtures/cburn.c" -o "$OUT/cburn" -lpthread || exit 1
+cc -O2 -shared -fPIC -Wall -Wextra -Werror "$ROOT/Tests/fixtures/cburn-rusage.c" -o "$OUT/libcburn-rusage.so" || exit 1
 cc -O1 -g -fno-omit-frame-pointer "$ROOT/Tests/fixtures/stress.c" -o "$OUT/stress" -lpthread || exit 1
 cc -O0 -g -Wno-unused-result "$ROOT/Tests/fixtures/iofix.c" -o "$OUT/iofix" || exit 1
 cc -shared -fPIC "$ROOT/Tests/fixtures/preloadmark.c" -o "$OUT/libpreloadmark.so" || exit 1
@@ -194,7 +195,9 @@ if [ "$(uname -s)" = Linux ]; then
 fi
 
 echo "== C fixture: time profiler, allocations, leaks"
+rm -f "$OUT/cburn-rusage.json"
 record cburn --instrument time-profiler --instrument allocations --instrument leaks \
+  --env LD_PRELOAD="$OUT/libcburn-rusage.so" --env PD_CBURN_METRICS="$OUT/cburn-rusage.json" \
   --launch "$OUT/cburn"
 check "cburn recorded" "[ -f '$OUT/cburn.gstrace/Info.plist' ]"
 "$GSTRACE" export "$OUT/cburn.gstrace" --format json -o "$OUT/cburn.json" 2>/dev/null
@@ -206,13 +209,16 @@ record preload --instrument time-profiler --env LD_PRELOAD="$OUT/libpreloadmark.
   --env PRELOAD_MARK="$OUT/preload.mark" --launch "$OUT/cburn"
 check "--env LD_PRELOAD: the user's library is loaded" "[ -f '$OUT/preload.mark' ]"
 check "--env LD_PRELOAD: the agent still records" "'$GSTRACE' info '$OUT/preload.gstrace' 2>/dev/null | grep -q 'CPU samples: [1-9]'"
-# The work is fixed but its CPU time is not: on hybrid CPUs it takes about
-# three times longer on an efficiency core than on a performance core.
-check "cburn: 0.3-3 s of CPU, top function hot_inner" "python3 - '$OUT/cburn.json' <<'EOF'
-import json,sys
-d=json.load(open(sys.argv[1]))
-top=d['topFunctions'][0]
-sys.exit(0 if top['symbol']=='hot_inner' and 0.3 < d['cpuSeconds'] < 3.0 else 1)
+# Fixed work can take different CPU time across cores and thermal/load states.
+# Compare recorded CPU with resource usage measured inside the target process.
+check "cburn: recorded/external CPU ratio 0.85-1.10, top function hot_inner" "python3 - '$OUT/cburn.json' '$OUT/cburn-rusage.json' <<'EOF'
+import json,math,sys
+recorded=json.load(open(sys.argv[1]))
+external=json.load(open(sys.argv[2]))
+cpu=recorded['cpuSeconds']; target_cpu=external['externalCPUSeconds']
+ratio=cpu/target_cpu if target_cpu>0 else float('nan')
+print('cburn recorded CPU=%.6f external CPU=%.6f target wall=%.6f ratio=%.6f' % (cpu,target_cpu,external['wallSeconds'],ratio))
+sys.exit(0 if recorded['topFunctions'][0]['symbol']=='hot_inner' and math.isfinite(ratio) and 0.85 <= ratio <= 1.10 else 1)
 EOF"
 check "cburn: two threads" "python3 -c 'import json,sys; sys.exit(0 if len(json.load(open(sys.argv[1]))[\"threads\"])==2 else 1)' '$OUT/cburn.json'"
 "$GSTRACE" report "$OUT/cburn.gstrace" leaks >"$OUT/cburn-leaks.txt" 2>/dev/null
