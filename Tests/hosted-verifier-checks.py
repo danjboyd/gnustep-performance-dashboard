@@ -43,8 +43,13 @@ class HostedChecks(unittest.TestCase):
         staged.mkdir()
         for name in names - {'SHA256SUMS'}:
             (staged / name).write_bytes(('synthetic ' + name).encode())
-        (staged / feed).write_text(json.dumps(dict(package=dict(version=version), channel='stable',
-            releases=[dict(version=version, tag='v' + version)])))
+        image = f'PerformanceDashboard-{version}-{arch}.AppImage'
+        def payload(name):
+            return dict(name=name, sha256=verify.sha(staged / name), sizeBytes=(staged / name).stat().st_size)
+        asset = dict(payload(image), backend='appimage',
+            platform='linux-x64' if arch == 'x86_64' else 'linux-arm64', zsync=payload(image + '.zsync'))
+        (staged / feed).write_text(json.dumps(dict(package=dict(version=version), channel='stable', architecture=arch,
+            releases=[dict(version=version, tag='v' + version, assets=[asset])])))
         sums = ''.join(verify.sha(staged / n) + '  ' + n + '\n' for n in sorted(names - {'SHA256SUMS'}))
         (staged / 'SHA256SUMS').write_text(sums)
         record = dict(files={n: verify.sha(staged / n) for n in names}, sizes={n: (staged / n).stat().st_size for n in names})
@@ -68,30 +73,205 @@ class HostedChecks(unittest.TestCase):
         with patch.object(verify, 'api', side_effect=[release, dict(id=release['id'])]), \
              patch.object(verify.subprocess, 'run', side_effect=download), \
              patch.object(verify, 'signature', side_effect=signature) as signed:
-            result = verify.assets(args, record, feed)
-            self.assertEqual(signed.call_args.args[0].name, feed)
+            feeds = feed if isinstance(feed, dict) else {args.arch: feed}
+            result = verify.assets(args, record, feeds)
+            self.assertEqual([call.args[0].name for call in signed.call_args_list], list(feeds.values()))
             return result
 
     def test_versions_derive_every_asset_and_live_feed_lookup(self):
         for version in ('0.1.8', '0.1.9', '0.2.0'):
             args, record, feed, staged, release, path = self.fixture(version)
-            self.assertEqual(verify.inventory(path, version), (record, feed))
+            self.assertEqual(verify.inventory(path, version), (record, {args.arch: feed}))
             self.assertEqual(self.publish_checks(args, record, feed, staged, release)['status'], 'PASS')
             with patch.object(verify, 'signature') as signed, \
                  patch.object(verify.urllib.request, 'urlopen', return_value=io.BytesIO((staged/feed).read_bytes())):
-                self.assertEqual(verify.live_feed(args, record, feed)['SHA256'], record['files'][feed])
+                self.assertEqual(verify.live_feed(args, record, {args.arch: feed})['SHA256'], record['files'][feed])
                 self.assertEqual(signed.call_args_list[0].args[0].name, feed)
 
     def test_aarch64_inventory_assets_and_feed_are_arch_bound(self):
         args, record, feed, staged, release, path = self.fixture('0.2.0', 'aarch64')
-        self.assertEqual(verify.inventory(path, args.version, args.arch), (record, feed))
+        self.assertEqual(verify.inventory(path, args.version, args.arch), (record, {args.arch: feed}))
         self.assertIn('-aarch64.update-feed.json', feed)
         with self.assertRaises(ValueError): verify.inventory(path, args.version)
         self.publish_checks(args, record, feed, staged, release)
         with patch.object(verify, 'signature'), patch.object(verify.urllib.request, 'urlopen', return_value=io.BytesIO((staged/feed).read_bytes())):
-            self.assertEqual(verify.live_feed(args, record, feed)['arch'], 'aarch64')
+            self.assertEqual(verify.live_feed(args, record, {args.arch: feed})['arch'], 'aarch64')
         for unsafe in ('../aarch64', 'arm64', 'x86_64/../../bad'):
             with self.assertRaises(ValueError): verify.filenames(args.version, unsafe)
+
+    def combined_fixture(self):
+        xargs, _, xfeed, xstage, _, _ = self.fixture('0.2.0')
+        _, _, afeed, astage, _, _ = self.fixture('0.2.0', 'aarch64')
+        stage = self.work / 'combined'
+        stage.mkdir()
+        for source in (xstage, astage):
+            for path in source.iterdir():
+                if path.name != 'SHA256SUMS':
+                    shutil.copy2(path, stage / path.name)
+        sums = ''.join(verify.sha(path) + '  ' + path.name + '\n' for path in sorted(stage.iterdir()))
+        (stage / 'SHA256SUMS').write_text(sums)
+        record = dict(files={p.name: verify.sha(p) for p in stage.iterdir()},
+                      sizes={p.name: p.stat().st_size for p in stage.iterdir()})
+        path = self.work / 'combined-record.json'
+        path.write_text(json.dumps(record))
+        xargs.arch = ['x86_64', 'aarch64']
+        xargs.evidence = self.work / 'combined-evidence'
+        xargs.feed_url = ['x86_64=https://example.invalid/x64.json',
+                          'aarch64=https://example.invalid/arm64.json']
+        release = dict(id=7, tag_name='v' + xargs.version,
+            name='Performance Dashboard v' + xargs.version, draft=False, prerelease=False,
+            html_url='https://example.invalid/release', body=xargs.notes.read_text(),
+            assets=[dict(name=n, size=size) for n, size in record['sizes'].items()])
+        return xargs, record, dict(x86_64=xfeed, aarch64=afeed), stage, release, path
+
+    def test_combined_inventory_checksum_signatures_and_live_endpoints(self):
+        args, record, feeds, stage, release, path = self.combined_fixture()
+        self.assertEqual(len(record['files']), 11)  # Three shared, four per arch.
+        self.assertEqual(verify.inventory(path, args.version, reversed(args.arch)), (record, feeds))
+        with self.assertRaises(ValueError):
+            verify.inventory(path, args.version)  # Cannot silently select one arch.
+        result = self.publish_checks(args, record, feeds, stage, release)
+        self.assertEqual(result['arches'], ['x86_64', 'aarch64'])
+        requests = []
+        def fetch(request, timeout):
+            requests.append(request.full_url)
+            arch = 'x86_64' if request.full_url.endswith('x64.json') else 'aarch64'
+            return io.BytesIO((stage / feeds[arch]).read_bytes())
+        with patch.object(verify, 'signature') as signatures, \
+             patch.object(verify.urllib.request, 'urlopen', side_effect=fetch):
+            result = verify.live_feed(args, record, feeds)
+        self.assertEqual(requests, ['https://example.invalid/x64.json', 'https://example.invalid/arm64.json'])
+        self.assertEqual(len(signatures.call_args_list), 4)  # Retained + live, both arches.
+        self.assertEqual(result['feeds']['aarch64']['SHA256'], record['files'][feeds['aarch64']])
+        self.assertTrue((args.evidence / 'live-stable-x86_64.json').is_file())
+        self.assertTrue((args.evidence / 'live-stable-aarch64.json').is_file())
+        with patch.object(verify, 'signature'), self.assertRaisesRegex(ValueError, 'Feed already verified'):
+            verify.live_feed(args, record, feeds)
+
+    def test_combined_second_signature_or_live_mismatch_never_passes(self):
+        args, record, feeds, stage, release, _ = self.combined_fixture()
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.publish_checks(args, record, feeds, stage, release,
+                iter([None, subprocess.CalledProcessError(1, ['verify'])]))
+        self.assertFalse((args.evidence / 'assets-PASS.json').exists())
+        shutil.rmtree(args.evidence)
+        self.publish_checks(args, record, feeds, stage, release)
+        # A valid first endpoint cannot hide the second endpoint serving x86 bytes.
+        data = (stage / feeds['x86_64']).read_bytes()
+        with patch.object(verify, 'signature'), \
+             patch.object(verify.urllib.request, 'urlopen', side_effect=[io.BytesIO(data), io.BytesIO(data)]):
+            with self.assertRaisesRegex(ValueError, 'Live feed bytes differ: aarch64'):
+                verify.live_feed(args, record, feeds)
+        self.assertFalse((args.evidence / 'feed-PASS.json').exists())
+
+    def test_combined_inventory_and_checksums_refuse_missing_or_extra_names(self):
+        args, record, feeds, stage, release, path = self.combined_fixture()
+        for names in (['x86_64', 'x86_64'], [], ['arm64']):
+            with self.assertRaises(ValueError): verify.inventory(path, args.version, names)
+        bad = copy.deepcopy(record)
+        del bad['files'][feeds['aarch64']]
+        path.write_text(json.dumps(bad))
+        with self.assertRaises(ValueError): verify.inventory(path, args.version, args.arch)
+        # Rehashing the checksum file does not bless a missing ARM checksum entry.
+        sums = stage / 'SHA256SUMS'
+        sums.write_text(''.join(line + '\n' for line in sums.read_text().splitlines()
+                               if not line.endswith(feeds['aarch64'])))
+        record['files']['SHA256SUMS'] = verify.sha(sums)
+        record['sizes']['SHA256SUMS'] = sums.stat().st_size
+        for asset in release['assets']:
+            asset['size'] = record['sizes'][asset['name']]
+        with self.assertRaisesRegex(ValueError, 'SHA256SUMS differs'):
+            self.publish_checks(args, record, feeds, stage, release)
+        self.assertFalse((args.evidence / 'assets-PASS.json').exists())
+
+    def test_explicit_distinct_multiarch_feed_urls_and_legacy_default(self):
+        args = SimpleNamespace(arch='x86_64', feed_url=None)
+        self.assertEqual(verify.feed_urls(args), {'x86_64': verify.DEFAULT_FEED})
+        args.arch = 'aarch64'
+        with self.assertRaises(ValueError): verify.feed_urls(args)
+        args.feed_url = 'https://example.invalid/arm64.json'
+        self.assertEqual(verify.feed_urls(args), {'aarch64': args.feed_url})
+        args.arch = ['x86_64', 'aarch64']
+        for values in (None, ['https://example.invalid/stable.json'],
+                       ['x86_64=https://example.invalid/a', 'aarch64=https://example.invalid/a'],
+                       ['x86_64=https://example.invalid/a', 'x86_64=https://example.invalid/b'],
+                       ['x86_64=https://example.invalid/a', 'aarch64=file:///tmp/feed']):
+            args.feed_url = values
+            with self.assertRaises(ValueError): verify.feed_urls(args)
+
+    def test_repeated_arch_cli_selects_one_combined_verification(self):
+        args, record, feeds, _, _, path = self.combined_fixture()
+        argv = ['verify-hosted.py', 'assets', '--version', args.version,
+                '--arch', 'aarch64', '--arch', 'x86_64', '--record', str(path),
+                '--notes', str(args.notes), '--notes-sha256', args.notes_sha256,
+                '--anchor', str(args.anchor), '--evidence', str(args.evidence)]
+        with patch.object(sys, 'argv', argv), patch.object(verify, 'assets', return_value={'status': 'PASS'}) as assets, \
+             patch('sys.stdout', new_callable=io.StringIO):
+            verify.main()
+        self.assertEqual(assets.call_count, 1)
+        actual, actual_record, actual_feeds = assets.call_args.args
+        self.assertEqual(actual.arch, ['x86_64', 'aarch64'])
+        self.assertEqual((actual_record, actual_feeds), (record, feeds))
+
+    def test_feed_architecture_and_payload_mutations_refuse_before_signature(self):
+        args, record, feeds, stage, _, _ = self.combined_fixture()
+        for arch in args.arch:
+            original = json.loads((stage / feeds[arch]).read_text())
+            other = 'aarch64' if arch == 'x86_64' else 'x86_64'
+            for mutation in ('architecture', 'missing-architecture', 'platform', 'image', 'zsync', 'extra-asset', 'hash'):
+                with self.subTest(arch=arch, mutation=mutation):
+                    data = copy.deepcopy(original)
+                    asset = data['releases'][0]['assets'][0]
+                    if mutation == 'architecture': data['architecture'] = other
+                    if mutation == 'missing-architecture': del data['architecture']
+                    if mutation == 'platform': asset['platform'] = 'linux-arm64' if arch == 'x86_64' else 'linux-x64'
+                    if mutation == 'image': asset['name'] = asset['name'].replace(arch, other)
+                    if mutation == 'zsync': asset['zsync']['name'] = asset['zsync']['name'].replace(arch, other)
+                    if mutation == 'extra-asset': data['releases'][0]['assets'].append(copy.deepcopy(asset))
+                    if mutation == 'hash': asset['zsync']['sha256'] = '0' * 64
+                    with self.assertRaises(ValueError): verify.feed_binding(data, record, args.version, arch)
+        # Historical single-x86 feeds use platform/names but have no root architecture.
+        data = json.loads((stage / feeds['x86_64']).read_text())
+        del data['architecture']
+        verify.feed_binding(data, record, args.version, 'x86_64', legacy_x86=True)
+        data['architecture'] = 'aarch64'
+        with self.assertRaises(ValueError): verify.feed_binding(data, record, args.version, 'x86_64', legacy_x86=True)
+
+    def rehash(self, stage, record, release=None):
+        sums = stage / 'SHA256SUMS'
+        sums.write_text(''.join(verify.sha(p) + '  ' + p.name + '\n'
+                               for p in sorted(stage.iterdir()) if p.name != 'SHA256SUMS'))
+        for p in stage.iterdir():
+            record['files'][p.name] = verify.sha(p)
+            record['sizes'][p.name] = p.stat().st_size
+        if release:
+            for asset in release['assets']: asset['size'] = record['sizes'][asset['name']]
+
+    def test_real_released_shape_has_narrow_legacy_binding(self):
+        data = json.loads((ROOT / 'Tests/fixtures/hosted-v018-feed.json').read_text())
+        self.assertNotIn('architecture', data)
+        asset = data['releases'][0]['assets'][0]
+        payloads = [asset, asset['zsync']]
+        record = dict(files={p['name']: p['sha256'] for p in payloads},
+                      sizes={p['name']: p['sizeBytes'] for p in payloads})
+        self.assertTrue(verify.feed_binding(data, record, '0.1.8', 'x86_64', legacy_x86=True))
+        with self.assertRaisesRegex(ValueError, 'architecture differs'):
+            verify.feed_binding(data, record, '0.1.8', 'x86_64')
+        args, record, feed, stage, release, _ = self.fixture('0.1.8')
+        data = json.loads((stage / feed).read_text()); del data['architecture']
+        (stage / feed).write_text(json.dumps(data)); self.rehash(stage, record, release)
+        result = self.publish_checks(args, record, feed, stage, release)
+        self.assertEqual(len(result['notices']), 1)
+        self.assertEqual((args.evidence / 'notices.txt').read_text().splitlines(), result['notices'])
+
+    def test_missing_architecture_inside_combined_inventory_refuses(self):
+        args, record, feeds, stage, _, _ = self.combined_fixture()
+        data = json.loads((stage / feeds['x86_64']).read_text()); del data['architecture']
+        (stage / feeds['x86_64']).write_text(json.dumps(data)); self.rehash(stage, record)
+        with patch.object(verify, 'signature') as signature:
+            with self.assertRaisesRegex(ValueError, 'architecture differs'):
+                verify.local_assets(stage, record, args.version, args.anchor, args.arch)
+            signature.assert_not_called()
 
     def test_stale_inventory_and_unsafe_versions_fail_closed(self):
         args, record, feed, staged, release, path = self.fixture('0.1.8')
@@ -128,23 +308,23 @@ class HostedChecks(unittest.TestCase):
         for field, value in [('body', 'changed'), ('draft', True), ('prerelease', True), ('tag_name', 'old')]:
             bad = dict(release, **{field:value})
             with patch.object(verify, 'api', side_effect=[bad, dict(id=1)]), patch.object(verify.subprocess, 'run') as download:
-                with self.assertRaises(ValueError): verify.assets(args, record, feed)
+                with self.assertRaises(ValueError): verify.assets(args, record, {args.arch: feed})
                 download.assert_not_called()
         with patch.object(verify, 'api', side_effect=[release, dict(id=2)]):
-            with self.assertRaises(ValueError): verify.assets(args, record, feed)
+            with self.assertRaises(ValueError): verify.assets(args, record, {args.arch: feed})
         self.assertFalse(args.evidence.exists())
 
     def test_stale_pass_live_mismatch_and_modified_retained_bytes_refuse(self):
         args, record, feed, staged, release, path = self.fixture('0.1.9')
-        with self.assertRaises(FileNotFoundError): verify.live_feed(args, record, feed)
+        with self.assertRaises(FileNotFoundError): verify.live_feed(args, record, {args.arch: feed})
         self.publish_checks(args, record, feed, staged, release)
         with patch.object(verify, 'signature'), patch.object(verify.urllib.request, 'urlopen', return_value=io.BytesIO(b'wrong')):
-            with self.assertRaisesRegex(ValueError, 'Live feed bytes'): verify.live_feed(args, record, feed)
+            with self.assertRaisesRegex(ValueError, 'Live feed bytes'): verify.live_feed(args, record, {args.arch: feed})
         self.assertFalse((args.evidence/'feed-PASS.json').exists())
         changed = copy.deepcopy(record); changed['files'][feed] = '0'*64
-        with self.assertRaisesRegex(ValueError, 'Matching hosted asset PASS'): verify.live_feed(args, changed, feed)
+        with self.assertRaisesRegex(ValueError, 'Matching hosted asset PASS'): verify.live_feed(args, changed, {args.arch: feed})
         (args.evidence/'assets'/feed).write_bytes(b'changed')
-        with self.assertRaisesRegex(ValueError, 'Asset bytes'): verify.live_feed(args, record, feed)
+        with self.assertRaisesRegex(ValueError, 'Asset bytes'): verify.live_feed(args, record, {args.arch: feed})
 
     def test_signature_command_is_verify_only_and_drops_private_environment(self):
         anchor = self.work/'public.json'; anchor.write_text(json.dumps(dict(publicEDKey='public-only')))
