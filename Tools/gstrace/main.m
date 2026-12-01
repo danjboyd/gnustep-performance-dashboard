@@ -73,7 +73,7 @@ usage(void)
       @"    --range <start-end seconds>\n"
       @"    --invert  --separate-threads  --hide-system  --flatten-recursion\n"
       @"    --charge-to-caller <symbol>  --prune <symbol>  --focus <symbol>\n"
-      @"    --depth <n>  --min-percent <p>  --limit <n>  --by-stack  --persistent  --lines  --events\n"
+      @"    --depth <n>  --min-percent <p>  --limit <n>  --by-stack  --persistent  --lines  --by-line  --events\n"
       @"    --symbol-summary   show unresolved display frames by module\n"
       @"    --hide-known   leave out leaks GNUstep is known to have (leaks report)\n"
       @"  export <trace> --format <json|chrome|speedscope|collapsed|csv> [--table <name>]\n"
@@ -407,7 +407,7 @@ typedef struct report_opts
   NSUInteger depth;
   double minPercent;
   NSUInteger limit;
-  BOOL byStack, persistent, lines, events, hideKnown, symbolSummary;
+  BOOL byStack, byLine, persistent, lines, events, hideKnown, symbolSummary;
 } report_opts;
 
 static GSPTrace *
@@ -455,8 +455,8 @@ stack_text(GSPProcess *p, uint32_t stack, NSString *indent, BOOL lines)
   for (NSUInteger i = 0; i < [syms count]; i++)
     {
       GSPSymbol *sym = [syms objectAtIndex: i];
-      NSString *loc = lines ? [p.symbolicator sourceLocationForFrame:
-        [[addrs objectAtIndex: i] unsignedLongLongValue] index: 0] : nil;
+      NSString *loc = lines ? ([p.symbolicator sourceLocationForFrame:
+        [[addrs objectAtIndex: i] unsignedLongLongValue] index: 0] ?: @"[source unavailable]") : nil;
       [s appendFormat: @"%@%@  (%@)%@\n", indent, sym.name, sym.imageName ?: @"?",
         loc ? [NSString stringWithFormat: @"  %@", loc] : @""];
     }
@@ -483,6 +483,7 @@ static NSString *(^byte_formatter(void))(uint64_t)
 static GSPCallTree *
 configured(GSPCallTree *tree, report_opts *o)
 {
+  tree.showsSourceLines = o->lines;
   tree.chargedToCaller = o->charge;
   tree.pruned = o->prune;
   tree.focusSymbol = o->focus;
@@ -744,10 +745,14 @@ report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
         {
           if (limit-- == 0)
             break;
-          out([NSString stringWithFormat: @"%10@ %6.1f%% %10@  %@  (%@)\n",
-               formatWeight(nd.selfWeight),
-               100.0 * nd.selfWeight / tree.totalWeight,
-               formatWeight(nd.totalWeight), nd.name, nd.imageName ?: @"?"]);
+          NSString *location = nd.symbol.sourceLocation;
+          if (!location && o->lines)
+            location = [p.symbolicator sourceLocationForFrame: nd.symbol.address index: 0] ?: @"[source unavailable]";
+          out([NSString stringWithFormat: @"%10@ %6.1f%% %10@  %@  (%@)%@\n",
+               formatWeight(nd.selfWeight), 100.0 * nd.selfWeight / tree.totalWeight,
+               formatWeight(nd.totalWeight), nd.name, nd.imageName ?: @"?",
+               location ? [NSString stringWithFormat: @"  %@%@", location,
+                 nd.symbol.sourceLocation ? @"" : @" [representative]"] : @""]);
         }
       return 0;
     }
@@ -798,6 +803,7 @@ report_allocations(GSPTrace *t, GSPProcess *p, report_opts *o)
       GSPCallTree *tree = [a callTreeFrom: s to: e persistentOnly: o->persistent
                                   options: o->treeOptions];
       configured(tree, o);
+      [tree rebuild];
       out([NSString stringWithFormat: @"%@ allocated by call stack%@\n\n",
            [GSPAllocationAnalysis formatBytes: tree.totalWeight],
            o->persistent ? @" (persistent only)" : @""]);
@@ -855,7 +861,8 @@ report_leaks(GSPTrace *t, GSPProcess *p, report_opts *o)
   la.hidesKnownLeaks = o->hideKnown;
   if (o->byStack)
     {
-      GSPCallTree *tree = [la callTreeForSnapshot: snap options: o->treeOptions];
+      GSPCallTree *tree = configured([la callTreeForSnapshot: snap options: o->treeOptions], o);
+      [tree rebuild];
       out([tree textWithMaxDepth: o->depth minPercent: o->minPercent
                  weightFormatter: byte_formatter()]);
       return 0;
@@ -1072,6 +1079,7 @@ cmd_report(NSArray *args)
       else if ([a isEqual: @"--flatten-recursion"]) { o.treeOptions |= GSPCallTreeFlattenRecursion; takes = NO; }
       else if ([a isEqual: @"--symbol-summary"]) { o.symbolSummary = YES; takes = NO; }
       else if ([a isEqual: @"--by-stack"]) { o.byStack = YES; takes = NO; }
+      else if ([a isEqual: @"--by-line"]) { o.byLine = YES; takes = NO; }
       else if ([a isEqual: @"--persistent"]) { o.persistent = YES; takes = NO; }
       else if ([a isEqual: @"--hide-known"]) { o.hideKnown = YES; takes = NO; }
       else if ([a isEqual: @"--lines"]) { o.lines = YES; takes = NO; }
@@ -1115,6 +1123,17 @@ cmd_report(NSArray *args)
         i++;
     }
 
+  if (o.byLine)
+    {
+      if (![kind isEqual: @"top"] && ![kind isEqual: @"allocations"])
+        { err(@"--by-line applies to top and allocations reports"); return 2; }
+      o.lines = YES;
+      o.treeOptions |= GSPCallTreeBySourceLine | GSPCallTreeTopFunctions;
+      if ([kind isEqual: @"allocations"]) o.byStack = YES;
+    }
+  if (o.lines && ![@[@"top", @"calltree", @"hangs", @"zombies", @"leaks"] containsObject: kind]
+      && !([@[@"allocations", @"files", @"network"] containsObject: kind] && o.byStack))
+    { err(@"--lines requires a stack report (use --by-stack for allocations/files/network)"); return 2; }
   GSPTrace *t = open_trace(path);
   if (t == nil)
     return 1;

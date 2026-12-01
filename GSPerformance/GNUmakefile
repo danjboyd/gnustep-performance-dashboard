@@ -10,6 +10,7 @@ libGSPerformance_OBJC_FILES = \
   GSPTrace.m \
   GSPStackTable.m \
   GSPSymbolicator.m \
+  GSPSourceResolver.m \
   GSPCallTree.m \
   GSPAnalysis.m \
   GSPInstruments.m \

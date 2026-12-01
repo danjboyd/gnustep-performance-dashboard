@@ -2,6 +2,7 @@
 #import "GSPSymbolicator.h"
 #import "GSPTrace.h"
 #import "GSPStackTable.h"
+#import "GSPSourceResolver.h"
 
 #include "GSPELF.h"
 #include "Runtime/gsp_build_id.h"
@@ -619,7 +620,8 @@ file_stamp(NSString *path)
 
 - (NSString *) key
 {
-  return [NSString stringWithFormat: @"%@\t%@", _name, [self imageName] ?: @""];
+  return [NSString stringWithFormat: @"%@\t%@%@", _name, _imagePath ?: @"",
+    _sourceLocation ? [@"\t" stringByAppendingString: _sourceLocation] : @""];
 }
 
 @end
@@ -629,6 +631,7 @@ file_stamp(NSString *path)
   __weak GSPProcess *_process;
   NSMutableDictionary *_cache;     /* NSNumber -> GSPSymbol */
   NSMutableDictionary *_lines;
+  NSMutableDictionary *_sourceSessions;
   uint64_t *_imps;
   NSUInteger _impCount;
   NSArray *_impNames;
@@ -698,6 +701,7 @@ static char *(*cxa_demangle)(const char *, char *, size_t *, int *);
       _process = process;
       _cache = [NSMutableDictionary dictionary];
       _lines = [NSMutableDictionary dictionary];
+      _sourceSessions = [NSMutableDictionary dictionary];
       NSString *dir = [process.streamPath stringByDeletingLastPathComponent];
       NSString *embedded = [dir stringByAppendingPathComponent:
         [NSString stringWithFormat: @"symbols-%d.plist", process.pid]];
@@ -719,13 +723,20 @@ static char *(*cxa_demangle)(const char *, char *, size_t *, int *);
 
 - (void) invalidate
 {
-  [_cache removeAllObjects];
-  [_stackSymbols removeAllObjects];
-  [_stackAddresses removeAllObjects];
-  free(_imps);
-  _imps = NULL;
-  _impCount = 0;
-  _impNames = nil;
+  @synchronized (self)
+    {
+      [_lines removeAllObjects];
+      for (id session in [_sourceSessions allValues])
+        if (session != [NSNull null]) [session close];
+      [_sourceSessions removeAllObjects];
+      [_cache removeAllObjects];
+      [_stackSymbols removeAllObjects];
+      [_stackAddresses removeAllObjects];
+      free(_imps);
+      _imps = NULL;
+      _impCount = 0;
+      _impNames = nil;
+    }
 }
 
 - (void) buildMethodIndex
@@ -1154,70 +1165,53 @@ is_agent(GSPSymbol *s)
   return path;
 }
 
+/* Cached by recorded image identity, verified local file stamp and offset.
+   Replacing an image/debug file cannot reuse an earlier helper's mappings. */
+- (NSArray *) sourceFramesForFrame: (uint64_t)address index: (NSUInteger)index
+{
+  if (index > 0 && address > 0) address--;
+  @synchronized (self)
+    {
+      GSPImage *image = [self imageFor: address];
+      NSString *tool = [[self class] addr2linePath];
+      if (!image || !tool || image.buildIDInvalid || image.identityAmbiguous) return @[];
+      GSPELFFile *file = [GSPELFFile fileAtPath: image.path expectedBuildID: image.buildID];
+      if (!file || (!file->isPE && file->buildID.length
+          && ![[GSPSymbolicator buildIDForImageAtPath: file->symbolPath] isEqual: file->buildID])) return @[];
+      NSArray *stamp = file_stamp(file->symbolPath);
+      if (!stamp) return @[];
+      NSArray *key = @[image_identity(image), file->symbolPath, stamp];
+      uint64_t offset = address - image.base + (file->isPE ? file->imageBase : 0);
+      NSMutableDictionary *cache = _lines[key];
+      if (!cache) { cache = [NSMutableDictionary dictionary]; _lines[key] = cache; }
+      if (cache[@(offset)]) return cache[@(offset)];
+      id session = _sourceSessions[key];
+      if (!session)
+        {
+          /* Bound live subprocesses; cached answers survive helper eviction. */
+          if (_sourceSessions.count >= 32)
+            {
+              id victim = [_sourceSessions allKeys][0];
+              id previous = _sourceSessions[victim];
+              if (previous != [NSNull null]) [previous close];
+              [_sourceSessions removeObjectForKey: victim];
+            }
+          session = [[GSPSourceResolver alloc] initWithTool: tool image: file->symbolPath];
+          _sourceSessions[key] = session ?: [NSNull null];
+        }
+      NSArray *frames = session == [NSNull null] ? @[] : [session framesAtOffset: offset];
+      if (![stamp isEqual: file_stamp(file->symbolPath)]) frames = @[];
+      cache[@(offset)] = frames;
+      return frames;
+    }
+}
+
 - (NSString *) sourceLocationForFrame: (uint64_t)address index: (NSUInteger)index
 {
-  if (index > 0 && address > 0)
-    address -= 1;
-  NSNumber *key = [NSNumber numberWithUnsignedLongLong: address];
-  id cached = [_lines objectForKey: key];
-  if (cached != nil)
-    return cached == [NSNull null] ? nil : cached;
-
-  NSString *result = nil;
-  GSPImage *image = [self imageFor: address];
-  NSString *tool = [GSPSymbolicator addr2linePath];
-  if (image != nil && tool != nil && !image.buildIDInvalid && !image.identityAmbiguous)
-    {
-      /* ELF: the address in the file is the offset from the load bias;
-         PE: addr2line wants the address at the preferred image base.  */
-      GSPELFFile *file = [GSPELFFile fileAtPath: image.path expectedBuildID: image.buildID];
-      if (file == nil)
-        { [_lines setObject: [NSNull null] forKey: key]; return nil; }
-      if (!file->isPE && [file->buildID length]
-          && ![[GSPSymbolicator buildIDForImageAtPath: file->symbolPath] isEqual: file->buildID])
-        { [_lines setObject: [NSNull null] forKey: key]; return nil; }
-      uint64_t where = address - image.base;
-      if (file != nil && file->isPE)
-        where += file->imageBase;
-      NSTask *task = [NSTask new];
-      NSPipe *pipe = [NSPipe pipe];
-      [task setLaunchPath: tool];
-      [task setArguments: [NSArray arrayWithObjects: @"-e", file ? file->symbolPath : image.path,
-        [NSString stringWithFormat: @"0x%llx", (unsigned long long)where], nil]];
-      [task setStandardOutput: pipe];
-      [task setStandardError: [NSFileHandle fileHandleWithNullDevice]];
-      @try
-        {
-          [task launch];
-          NSData *d = [[pipe fileHandleForReading] readDataToEndOfFile];
-          [task waitUntilExit];
-          NSString *s = [[NSString alloc] initWithData: d
-                                              encoding: NSUTF8StringEncoding];
-          s = [s stringByTrimmingCharactersInSet:
-                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-          NSRange disc = [s rangeOfString: @" (discriminator"];
-          if (disc.location != NSNotFound)
-            s = [s substringToIndex: disc.location];
-          if ([s length] && ![s hasPrefix: @"??"])
-            {
-              /* "path:line"; a Windows path has a drive colon too */
-              NSRange colon = [s rangeOfString: @":" options: NSBackwardsSearch];
-              NSString *line = colon.location != NSNotFound
-                ? [s substringFromIndex: NSMaxRange(colon)] : nil;
-              NSString *file = colon.location != NSNotFound
-                ? [[s substringToIndex: colon.location]
-                    stringByReplacingOccurrencesOfString: @"\\" withString: @"/"] : nil;
-              if (line && [line length] && ![line isEqual: @"0"] && ![line isEqual: @"?"])
-                result = [NSString stringWithFormat: @"%@:%@", file, line];
-            }
-        }
-      @catch (NSException *e)
-        {
-          result = nil;
-        }
-    }
-  [_lines setObject: result ? (id)result : (id)[NSNull null] forKey: key];
-  return result;
+  NSDictionary *frame = [[self sourceFramesForFrame: address index: index] firstObject];
+  NSString *location = frame[@"location"];
+  NSDictionary *parsed = [GSPSymbolicator sourceFileAndLine: location mappings: nil];
+  return parsed ? [NSString stringWithFormat: @"%@:%@", parsed[@"path"], parsed[@"line"]] : nil;
 }
 
 - (NSDictionary *) resolutionSummary

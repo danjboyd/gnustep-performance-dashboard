@@ -21,6 +21,7 @@
 @property (nonatomic) uint64_t address;     /* the frame address */
 @property (nonatomic) uint64_t start;       /* function start, 0 if unknown */
 @property (nonatomic) BOOL isSystem;        /* in a system library */
+@property (nonatomic, copy) NSString *sourceLocation; /* present for line-grouped analysis frames */
 @property (nonatomic) BOOL isUnknown;       /* no symbol found */
 @property (nonatomic, readonly) NSString *imageName;
 @property (nonatomic, readonly) NSString *key;  /* name + image, for merging */
@@ -53,8 +54,8 @@
    cpuFrames, cpuUnresolved, cpuSampleWeight. This resolves symbols lazily. */
 - (NSDictionary *) resolutionSummary;
 
-/* "file.m:42" via addr2line (llvm-addr2line on Windows), or nil.  Slow;
-   cached. */
+/* "file.m:42", innermost inline location, or nil. Persistent per-image
+   addr2line sessions; cached by image identity, local file stamp and offset. */
 - (NSString *) sourceLocationForFrame: (uint64_t)address index: (NSUInteger)index;
 
 /* Forget caches after the process' images or methods changed. */

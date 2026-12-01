@@ -133,6 +133,20 @@
 
   GSPSymbolicator *sym = _process.symbolicator;
   NSArray *leafFirst = [sym symbolsForStack: stack];
+  if (leafFirst && (_options & GSPCallTreeBySourceLine))
+    {
+      NSMutableArray *located = [NSMutableArray arrayWithCapacity: leafFirst.count];
+      for (GSPSymbol *source in leafFirst)
+        {
+          GSPSymbol *s = [GSPSymbol new];
+          s.name = source.name; s.imagePath = source.imagePath;
+          s.address = source.address; s.start = source.start;
+          s.isSystem = source.isSystem; s.isUnknown = source.isUnknown;
+          s.sourceLocation = [sym sourceLocationForFrame: s.address index: 0] ?: @"[source unavailable]";
+          [located addObject: s];
+        }
+      leafFirst = located;
+    }
   NSMutableArray *list;
   BOOL hideSystem = (_options & GSPCallTreeHideSystemLibraries) != 0;
   BOOL anyUser = NO;
@@ -429,7 +443,7 @@ heavier(const stack_group *g, GSPCallTreeNode *node)
 static void
 render(GSPCallTreeNode *node, NSMutableString *out, NSUInteger depth,
        NSUInteger maxDepth, double minPercent, uint64_t total,
-       NSString *(^fmt)(uint64_t))
+       NSString *(^fmt)(uint64_t), GSPSymbolicator *symbolicator, BOOL lines)
 {
   for (GSPCallTreeNode *c in node.children)
     {
@@ -439,11 +453,16 @@ render(GSPCallTreeNode *node, NSMutableString *out, NSUInteger depth,
       NSMutableString *indent = [NSMutableString string];
       for (NSUInteger i = 0; i < depth; i++)
         [indent appendString: @"  "];
-      [out appendFormat: @"%10@ %6.1f%% %10@  %@%@%@\n",
+      NSString *location = c.symbol.sourceLocation;
+      if (!location && lines && c.symbol)
+        location = [symbolicator sourceLocationForFrame: c.symbol.address index: 0] ?: @"[source unavailable]";
+      [out appendFormat: @"%10@ %6.1f%% %10@  %@%@%@%@\n",
         fmt(c.totalWeight), pct, fmt(c.selfWeight), indent, c.name,
-        c.imageName ? [NSString stringWithFormat: @"  (%@)", c.imageName] : @""];
+        c.imageName ? [NSString stringWithFormat: @"  (%@)", c.imageName] : @"",
+        location ? [NSString stringWithFormat: @"  %@%@", location,
+          c.symbol.sourceLocation ? @"" : @" [representative]"] : @""];
       if (depth + 1 < maxDepth)
-        render(c, out, depth + 1, maxDepth, minPercent, total, fmt);
+        render(c, out, depth + 1, maxDepth, minPercent, total, fmt, symbolicator, lines);
     }
 }
 
@@ -457,7 +476,8 @@ render(GSPCallTreeNode *node, NSMutableString *out, NSUInteger depth,
       return [NSString stringWithFormat: @"%llu", (unsigned long long)w];
     };
   [out appendFormat: @"%10@ %7@ %10@  %@\n", @"Weight", @"", @"Self", @"Symbol"];
-  render(_root, out, 0, depth ? depth : NSUIntegerMax, minPercent, _total, formatter);
+  render(_root, out, 0, depth ? depth : NSUIntegerMax, minPercent, _total, formatter,
+         _process.symbolicator, _showsSourceLines);
   return out;
 }
 

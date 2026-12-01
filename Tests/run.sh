@@ -114,6 +114,13 @@ if [ "$(uname -s)" = Linux ]; then
     fail "task launch descriptor handoff"
   fi
 
+  echo "== Source-line reports and persistent symbolication"
+  if python3 "$ROOT/Tests/source-line-checks.py" >"$OUT/source-lines.log" 2>&1; then
+    pass "source lines: reports, per-line self attribution and persistent helper failure paths"
+  else
+    cat "$OUT/source-lines.log"
+    fail "source-line reports and persistent symbolication"
+  fi
   echo "== Loaded image build-ID capture"
   if python3 "$ROOT/Tests/image-build-id-checks.py" >"$OUT/image-build-id.log" 2>&1; then
     pass "loaded image build IDs and backward-compatible image paths"

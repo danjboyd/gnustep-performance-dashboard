@@ -172,6 +172,31 @@ child(GSPCallTreeNode *n, NSString *name)
   return nil;
 }
 
+/* Different PCs in one function must remain distinct in per-line trees. */
+@interface LineTestSymbols : GSPSymbolicator
+@end
+@implementation LineTestSymbols
+- (NSArray *) symbolsForStack: (uint32_t)stack
+{
+  GSPSymbol *symbol = [GSPSymbol new];
+  symbol.name = @"work"; symbol.imagePath = @"/fixture/app";
+  symbol.address = stack == 1 ? 100 : 200;
+  return @[symbol];
+}
+- (NSString *) sourceLocationForFrame: (uint64_t)address index: (NSUInteger)index
+{
+  return address == 100 ? @"/fixture/work.c:10" : @"/fixture/work.c:20";
+}
+@end
+@interface LineTestProcess : GSPProcess
+@end
+@implementation LineTestProcess
+- (GSPSymbolicator *) symbolicator
+{
+  return [[LineTestSymbols alloc] initWithProcess: self];
+}
+@end
+
 @interface GSPerformanceTests : XCTestCase
 @end
 
@@ -610,6 +635,28 @@ child(GSPCallTreeNode *n, NSString *name)
   [focus buildFromStacks: in count: 4];
   XCTAssertNotNil(child(focus.root, @"-[Worker run]"));
   XCTAssertNil(child(focus.root, @"main"));
+}
+
+- (void) testPerLineSelfAttributionPreservesWeights
+{
+  GSPProcess *process = [LineTestProcess new];
+  GSPWeightedStack samples[] = { { 1, 1, 3 }, { 2, 1, 7 } };
+  GSPCallTree *tree = [[GSPCallTree alloc] initWithProcess: process];
+  tree.options = GSPCallTreeTopFunctions | GSPCallTreeBySourceLine;
+  [tree buildFromStacks: samples count: 2];
+  XCTAssertEqual(tree.totalWeight, (uint64_t)10);
+  XCTAssertEqual(tree.root.children.count, (NSUInteger)2);
+  for (GSPCallTreeNode *node in tree.root.children)
+    XCTAssertEqual(node.selfWeight, [node.symbol.sourceLocation hasSuffix: @":10"] ? (uint64_t)3 : (uint64_t)7);
+  GSPWeightedStack bytes[] = { { 1, 1, 40 }, { 2, 1, 60 } };
+  [tree buildFromStacks: bytes count: 2];
+  XCTAssertEqual(tree.totalWeight, (uint64_t)100);
+  for (GSPCallTreeNode *node in tree.root.children)
+    XCTAssertEqual(node.selfWeight, [node.symbol.sourceLocation hasSuffix: @":10"] ? (uint64_t)40 : (uint64_t)60);
+  tree.options = GSPCallTreeTopFunctions;
+  [tree rebuild];
+  XCTAssertEqual(tree.root.children.count, (NSUInteger)1);
+  XCTAssertEqual(((GSPCallTreeNode *)tree.root.children[0]).selfWeight, (uint64_t)100);
 }
 
 - (void) testCallTreeGroupsRepeatedStacks

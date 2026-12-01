@@ -159,3 +159,29 @@ are documented in [the blocked stack design](v019-blocked-stacks.md). Use
 `--wall-threads blocked` for launch recording and `--kind wall-blocked` for
 reports. `wall-running` uses CPU weights at one millisecond per tick. This
 local development feature has not passed the ARM64 or server rerun gates.
+
+## Source lines in reports
+
+`report TRACE top --lines`, `calltree --lines`, and
+`allocations --by-stack --lines` annotate each displayed function with a
+representative source location. A function can cover several source lines;
+that annotation is a navigation aid, not a claim that every sample belongs
+to the displayed line. Missing debug information is shown as unavailable.
+Use `top --by-line` for self time by function and source line, or
+`allocations --by-line` for self and inclusive allocated bytes by function
+and line. Allocation categories have no stack location; `allocations --lines`
+without `--by-stack` or `--by-line` is rejected. Reports without stacks reject
+`--lines` rather than silently ignoring it.
+
+Line grouping preserves the report's sample interval, range, thread selectors
+and call-tree filters. Each sample or allocation contributes self weight only
+to its leaf after those filters. Unknown locations remain explicit buckets;
+no source line is guessed from a nearby symbol. Optimized builds can move or
+combine instructions, so line attribution follows their DWARF mappings.
+
+Source lookup uses a persistent `addr2line -a -i -f -C` session per image,
+with at most 32 simultaneous helpers, and caches answers by recorded image
+identity, verified local debug-file identity and offset. Helpers have bounded
+response size and read time; missing tools/debug information or broken helpers
+leave source locations unavailable. Process image updates invalidate these
+caches. This changes analysis only; trace records remain unchanged.
