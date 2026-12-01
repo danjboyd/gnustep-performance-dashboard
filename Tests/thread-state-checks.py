@@ -7,6 +7,19 @@ import struct
 import subprocess
 import tempfile
 
+def proc_namespace_available():
+    if not shutil.which('bwrap'):
+        print('SKIP absent-proc namespace fixture: bwrap not installed')
+        return False
+    probe = subprocess.run(['bwrap', '--unshare-user', '--die-with-parent',
+        '--ro-bind', '/', '/', '--', '/bin/true'], text=True, capture_output=True)
+    if probe.returncode:
+        print('SKIP absent-proc namespace fixture: namespace creation unavailable: '
+              + (probe.stderr.strip() or 'bwrap exit ' + str(probe.returncode)))
+        return False
+    return True
+
+
 ROOT = Path(__file__).resolve().parents[1]
 REC = struct.Struct('<HHIQII')
 
@@ -115,7 +128,7 @@ int main(int argc, char **argv) {
         assert 'share of polls' in info and 'R (running or runnable)' in info, info
     # A genuinely absent proc mount must disable the track, without fabricated
     # exited user threads. Start the preload inside the namespace, not in bwrap.
-    if shutil.which('bwrap'):
+    if proc_namespace_available():
         no_proc = tmp / 'no-proc.gstrace'
         no_proc.mkdir()
         command = ['bwrap', '--unshare-user', '--die-with-parent', '--ro-bind', '/', '/',
@@ -129,8 +142,6 @@ int main(int argc, char **argv) {
         assert observations(data)[1] == [], 'unavailable proc must not invent states/exits'
         info = subprocess.check_output([str(ROOT / 'Tools/gstrace/obj/gstrace'), 'info', str(no_proc)], text=True)
         assert 'thread states: unavailable; disabled at' in info and 'errno 2 (' in info, info
-    else:
-        print('SKIP absent-proc namespace fixture: bwrap not installed')
     # Explicit opt-in: a regular recording keeps the header interval zero.
     plain = tmp / 'plain.gstrace'
     subprocess.run([str(ROOT / 'Tools/gstrace/obj/gstrace'), 'record', '--output', str(plain), '--launch', '/bin/true'], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

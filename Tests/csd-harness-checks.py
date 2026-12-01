@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 """Offline shell/make harness fixtures. No compiler, X server or application."""
+import ast
+import contextlib
+import io
+from unittest.mock import patch
 import hashlib
 import os
 from pathlib import Path
@@ -63,6 +67,39 @@ class HarnessChecks(unittest.TestCase):
         self.assertIn('PD_PRIVATE_X_DISPLAY:-:151',source)
         self.assertIn('refusing occupied display',source)
         self.assertIn('owned_pid=',source)
+
+    def test_redirected_phase_failure_reports_log_and_preserves_status(self):
+        source = (ROOT / '.github/scripts/csd-review-container.sh').read_text()
+        function = source[source.index('pd_run_logged()'):source.index('case "${1:-}" in')]
+        log = self.root / 'headless.log'
+        command = function + "\npd_run_logged \"$1\" bash -c 'echo fixture_failure; exit 7'\n"
+        result = subprocess.run(['bash', '-e', '-c', command, 'fixture', str(log)],
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 7)
+        self.assertIn('CSD phase failed (exit 7)', result.stderr)
+        self.assertIn(str(log), result.stderr)
+        self.assertIn('fixture_failure', result.stderr)
+        self.assertEqual(log.read_text(), 'fixture_failure\n')
+
+    def test_absent_proc_probe_checks_capability_before_optional_fixture(self):
+        tree = ast.parse((ROOT / 'Tests/thread-state-checks.py').read_text())
+        function = next(node for node in tree.body
+                        if isinstance(node, ast.FunctionDef) and node.name == 'proc_namespace_available')
+        namespace = dict(shutil=shutil, subprocess=subprocess)
+        exec(compile(ast.Module(body=[function], type_ignores=[]), 'namespace-probe', 'exec'), namespace)
+        for available, code, expected in ((None, 0, False), ('/usr/bin/bwrap', 1, False),
+                                           ('/usr/bin/bwrap', 0, True)):
+            with self.subTest(available=available, code=code), \
+                    patch.object(shutil, 'which', return_value=available), \
+                    patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess(
+                        [], code, '', 'namespace denied')) as run, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(namespace['proc_namespace_available'](), expected)
+                self.assertEqual(run.call_count, int(bool(available)))
+                if available and code:
+                    self.assertIn('namespace creation unavailable: namespace denied', output.getvalue())
+                if expected:
+                    self.assertEqual(output.getvalue(), '')
 
     def test_shell_syntax(self):
         for name in ['private-xvfb.sh','csd-test-build.sh','package-linux.sh','check-appimage-record.sh']:

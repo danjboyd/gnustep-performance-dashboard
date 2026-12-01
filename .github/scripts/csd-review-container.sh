@@ -13,6 +13,21 @@ python3 "$pd_repo/.github/scripts/release-selection.py" --custom-mode "${CSD_MOD
 pd_final="$pd_repo/.github/scripts/csd-review-final.py"
 [[ "$(git -C "$pd_builder" rev-parse HEAD)" == 4d5504bbedf076f824c952f4ab198d09547c8c3c ]]
 mkdir -p "$pd_work/logs"
+# Keep redirected phase failures visible in the Actions console as well as artifacts.
+pd_run_logged()
+{
+  local pd_log="$1" pd_status
+  shift
+  if "$@" >"$pd_log" 2>&1; then
+    return 0
+  else
+    pd_status=$?
+    printf 'CSD phase failed (exit %s); log: %s\n' "$pd_status" "$pd_log" >&2
+    tail -n 80 "$pd_log" >&2 || true
+    return "$pd_status"
+  fi
+}
+
 case "${1:-}" in
   sdk)
     if [[ "${SDK_CACHE_HIT:-false}" != true ]]; then
@@ -88,10 +103,10 @@ case "${1:-}" in
     export PD_CSD_ADWAITA_SHA256="$(sha256sum "$ADWAITA_THEME/Adwaita" | cut -d' ' -f1)"
     export PD_CSD_ADWAITA_BUILD_RECEIPT="$pd_work/theme-receipt.json"
     export APPIMAGE_EXTRACT_AND_RUN=1
-    bash scripts/package-linux.sh --version "$CSD_VERSION" >"$pd_work/logs/package.log" 2>&1
-    make -j2 >"$pd_work/logs/application-build.log" 2>&1
-    make -C Tests/Unit check -j2 GNUSTEP_MAKEFILES="$GNUSTEP_MAKEFILES" XCTEST_INCLUDE_DIR="$XCTEST_INCLUDE_DIR" XCTEST_LIBRARY_DIR="$XCTEST_LIBRARY_DIR" >"$pd_work/logs/unit.log" 2>&1
-    SKIP_GUI=1 bash Tests/run.sh >"$pd_work/logs/headless.log" 2>&1
+    pd_run_logged "$pd_work/logs/package.log" bash scripts/package-linux.sh --version "$CSD_VERSION"
+    pd_run_logged "$pd_work/logs/application-build.log" make -j2
+    pd_run_logged "$pd_work/logs/unit.log" make -C Tests/Unit check -j2 GNUSTEP_MAKEFILES="$GNUSTEP_MAKEFILES" XCTEST_INCLUDE_DIR="$XCTEST_INCLUDE_DIR" XCTEST_LIBRARY_DIR="$XCTEST_LIBRARY_DIR"
+    pd_run_logged "$pd_work/logs/headless.log" env SKIP_GUI=1 bash Tests/run.sh
     python3 "$pd_final" extract --root "$pd_repo" --version "$CSD_VERSION" --packages dist/packages \
       --extracted "$pd_work/final-appimage" --output "$pd_work/logs/payload-closure.json"
     python3 "$pd_final" prepare --root "$pd_repo" --version "$CSD_VERSION" \
