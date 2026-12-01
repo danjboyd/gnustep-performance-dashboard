@@ -173,6 +173,13 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
     cat "$OUT/allocator-interrupt.log"
     fail "allocator-interrupted signal unwinder"
   fi
+  echo "== Thread registration: threads created outside the agent's trampoline"
+  if python3 "$ROOT/Tests/foreign-thread-checks.py" >"$OUT/foreign-thread.log" 2>&1; then
+    pass "foreign threads: registration inside pthread_getattr_np defers stack bounds"
+  else
+    cat "$OUT/foreign-thread.log"
+    fail "foreign-thread registration"
+  fi
   echo "== Sampler safety: allocation re-entry and overflowing frame pointers"
   if python3 "$ROOT/Tests/sampler-reentry-check.py" >"$OUT/sampler-reentry.log" 2>&1; then
     pass "signal unwinder: four allocation modes and two invalid-frame-pointer modes"

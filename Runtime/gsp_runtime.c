@@ -666,16 +666,47 @@ gsp_thread_finish(gsp_thread *t)
   gsp_writer_wake();
 }
 
+/* pthread_getattr_np holds the calling thread's internal lock while it
+   reallocates. When registration is reached from that realloc through the
+   allocation interposer, asking again would self-deadlock, so registration in
+   allocator context defers the bounds to the thread's next non-allocator
+   entry. Readers treat 0/0 as unknown. */
+static void
+fill_stack_bounds(gsp_thread *t)
+{
+  pthread_attr_t attr;
+  t->stack_pending = false;
+  if (pthread_getattr_np(pthread_self(), &attr) == 0)
+    {
+      void *addr;
+      size_t size;
+      if (pthread_attr_getstack(&attr, &addr, &size) == 0)
+        {
+          t->stack_lo = (uintptr_t)addr;
+          __atomic_store_n(&t->stack_hi, (uintptr_t)addr + size, __ATOMIC_RELEASE);
+        }
+      pthread_attr_destroy(&attr);
+    }
+}
+
 gsp_thread *
 gsp_thread_current(void)
 {
   gsp_thread *t = gsp_self_thread;
   int idx = -1;
-  pthread_attr_t attr;
   char name[32] = "";
 
   if (t != NULL)
-    return t;
+    {
+      if (__builtin_expect(t->stack_pending, 0) && !gsp_allocator_depth
+          && !gsp_in_agent)
+        {
+          gsp_in_agent++;
+          fill_stack_bounds(t);
+          gsp_in_agent--;
+        }
+      return t;
+    }
   if (gsp_is_internal || thread_exiting || !atomic_load(&gsp_recording)
       || atomic_load(&finished))
     return NULL;
@@ -725,17 +756,11 @@ gsp_thread_current(void)
   t->dropped_signal = 0;
   atomic_store(&t->suspended, 0);
   t->stack_lo = t->stack_hi = 0;
-  if (pthread_getattr_np(pthread_self(), &attr) == 0)
-    {
-      void *addr;
-      size_t size;
-      if (pthread_attr_getstack(&attr, &addr, &size) == 0)
-        {
-          t->stack_lo = (uintptr_t)addr;
-          t->stack_hi = (uintptr_t)addr + size;
-        }
-      pthread_attr_destroy(&attr);
-    }
+  t->stack_pending = false;
+  if (gsp_allocator_depth)
+    t->stack_pending = true;
+  else
+    fill_stack_bounds(t);
   t->tls_base = gsp_thread_pointer();
   gsp_threads[idx] = t;
   if (idx == count)

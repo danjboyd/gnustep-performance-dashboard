@@ -123,7 +123,10 @@ typedef struct gsp_thread
   unsigned flags;              /* GSP_THREAD_* */
   gsp_ring ring_signal;
   gsp_ring ring_normal;
+  /* 0/0 until known. stack_hi is published last (release), so a reader that
+     sees it nonzero also sees stack_lo. */
   uintptr_t stack_lo, stack_hi;
+  bool stack_pending;          /* bounds deferred: registered in allocator context */
   uintptr_t tls_base;          /* architecture's thread pointer */
   timer_t cpu_timer;
   timer_t wall_timer;
