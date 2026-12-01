@@ -62,7 +62,7 @@ main(int argc, char **argv)
         }
       else
         spin_rounds(100 * scale);
-      os_signpost_interval_end(log, id, "Round");
+      os_signpost_interval_end(log, id, "Round", "%s", "");
     }
   pthread_join(t, NULL);
   printf("spin %f\n", sink);

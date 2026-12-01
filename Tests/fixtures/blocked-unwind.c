@@ -176,7 +176,7 @@ main(int argc, char **argv)
   uint64_t saved = regs[7]; regs[7] = 1;
   failures += gsp_remote_walk(regs, lo, hi, epoch, frames, 64) != 0;
   regs[7] = saved;
-  write(pipefd[1], "x", 1);
+  if (write(pipefd[1], "x", 1) != 1) abort();
   pthread_join(thread, NULL);
   dlclose(expression_library);
   printf("ten_frames=%d metadata_recovery=%d loader_epoch_invalidation=%d failures=%d\n",

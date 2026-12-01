@@ -53,7 +53,11 @@ wait_a(void)
 {
   struct pollfd p = { descriptors[0], POLLIN, 0 };
   int result = poll(&p, 1, mode == 1 ? 20 : 5000);
-  if (result == 1) { char byte; read(descriptors[0], &byte, 1); }
+  if (result == 1)
+    {
+      char byte;
+      if (read(descriptors[0], &byte, 1) != 1) abort();
+    }
   return result;
 }
 __attribute__((noinline)) int
