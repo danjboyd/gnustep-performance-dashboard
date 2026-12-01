@@ -79,8 +79,8 @@ def target_pid():
         except OSError: pass
     return None
 
-display = os.environ.get('PD_CONFIG_GUI_DISPLAY', ':152')
-assert re.fullmatch(r':[1-9][0-9]*', display) and display != ':120', 'reserved/invalid private display'
+display = os.environ.get('PD_CONFIG_GUI_DISPLAY') or os.environ.get('PD_PRIVATE_X_DISPLAY', ':151')
+assert re.fullmatch(r':[1-9][0-9]*', display) and display not in (':120', ':' + str(152)), 'reserved/invalid private display'
 assert not Path('/tmp/.X'+display[1:]+'-lock').exists() and not Path('/tmp/.X11-unix/X'+display[1:]).exists(), 'private display already occupied'
 with (root/'xvfb.log').open('w') as log:
     xvfb = subprocess.Popen(['Xvfb', display, '-screen', '0',

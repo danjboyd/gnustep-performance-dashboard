@@ -11,3 +11,13 @@ line_work(void)
   value *= 31;
 }
 int main(void) { line_work(); return 0; }
+
+/* A caller return PC sits at the next source-line boundary. The byte just
+   before it must resolve to the call-site line. NOP is portable to our
+   native x86_64/aarch64 test builds. */
+#line 301 "line-fixture.c"
+__attribute__((noinline,used)) void pd_caller_marker(void) {
+  __asm__ volatile("nop");
+#line 401 "line-fixture.c"
+  __asm__ volatile(".globl pd_return_pc\npd_return_pc: nop");
+}

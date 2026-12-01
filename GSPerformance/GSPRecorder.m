@@ -78,6 +78,7 @@ make_error(NSInteger code, NSString *message)
 {
   GSPRecordingOptions *_options;
   NSString *_tracePath;
+  BOOL _hasRecordedProcess;
   pid_t _pid;
   pid_t _helperPid;
   volatile BOOL _recording;
@@ -97,6 +98,8 @@ make_error(NSInteger code, NSString *message)
   GSPChildTask *_childTask;
   int _waitErrno;
   int _statusFD;
+  int _stderrReadFD;
+  NSMutableData *_stderrBytes;
   NSMutableDictionary *_completedStreams;
 #endif
   void *_process;   /* Windows process handle */
@@ -111,6 +114,7 @@ make_error(NSInteger code, NSString *message)
       _exitStatus = -1;
 #if defined(__linux__)
       _statusFD = -1;
+      _stderrReadFD = -1;
       _completedStreams = [NSMutableDictionary dictionary];
 #endif
     }
@@ -555,12 +559,29 @@ under(NSString *value, NSString *root)
                                                    template: _options.templateName];
   if (![[_tracePath pathExtension] isEqual: @"gstrace"])
     _tracePath = [_tracePath stringByAppendingPathExtension: @"gstrace"];
-  if ([fm fileExistsAtPath: _tracePath])
+  NSDictionary *existing = [fm attributesOfItemAtPath: _tracePath error: NULL];
+  if (existing)
     {
-      if (error)
-        *error = make_error(1, [NSString stringWithFormat:
-          @"%@ already exists.", _tracePath]);
-      return NO;
+      if (!_options.overwriteExistingTrace)
+        {
+          if (error) *error = make_error(1, [NSString stringWithFormat:
+            @"%@ already exists. Use --force to replace a marked gstrace bundle.", _tracePath]);
+          return NO;
+        }
+      NSString *infoPath = [_tracePath stringByAppendingPathComponent: @"Info.plist"];
+      NSDictionary *attributes = [fm attributesOfItemAtPath: infoPath error: NULL];
+      NSDictionary *info = nil;
+      if ([attributes[NSFileType] isEqual: NSFileTypeRegular] && [attributes[NSFileSize] unsignedLongLongValue] <= 1024 * 1024)
+        info = [NSDictionary dictionaryWithContentsOfFile: infoPath];
+      if (![_tracePath.pathExtension isEqual: @"gstrace"]
+          || ![existing[NSFileType] isEqual: NSFileTypeDirectory]
+          || ![info[@"TraceBundleKind"] isEqual: @"org.gnustep.performance-dashboard.trace"]
+          || ![info[@"FormatVersion"] isKindOfClass: [NSNumber class]] || [info[@"FormatVersion"] intValue] != 1)
+        {
+          if (error) *error = make_error(1, @"--force refused: destination is not a marked gstrace bundle directory.");
+          return NO;
+        }
+      if (![fm removeItemAtPath: _tracePath error: error]) return NO;
     }
   if (![fm createDirectoryAtPath: _tracePath withIntermediateDirectories: YES
                       attributes: nil error: error])
@@ -575,6 +596,7 @@ under(NSString *value, NSString *root)
   struct utsname u;
 #endif
 
+  [info setObject: @"org.gnustep.performance-dashboard.trace" forKey: @"TraceBundleKind"];
   [info setObject: [NSNumber numberWithInt: 1] forKey: @"FormatVersion"];
   [info setObject: GSP_VERSION forKey: @"RecorderVersion"];
   if (_options.templateName)
@@ -866,6 +888,42 @@ bundle_bytes(int fd, unsigned depth, uint64_t *total)
 }
 #endif
 
+#if defined(__linux__)
+- (NSString *) stderrTail
+{
+  NSString *text = [[NSString alloc] initWithData: _stderrBytes ?: [NSData data] encoding: NSUTF8StringEncoding];
+  if (!text) text = [[NSString alloc] initWithData: _stderrBytes encoding: NSISOLatin1StringEncoding];
+  NSMutableArray *lines = [[text componentsSeparatedByString: @"\n"] mutableCopy];
+  if ([lines.lastObject isEqual: @""]) [lines removeLastObject];
+  if (lines.count > 20) [lines removeObjectsInRange: NSMakeRange(0, lines.count - 20)];
+  return [lines componentsJoinedByString: @"\n"] ?: @"";
+}
+
+- (void) drainDiagnosticStderr
+{
+  if (_stderrReadFD < 0) return;
+  char buffer[4096];
+  for (unsigned batch = 0; batch < 64; batch++)
+    {
+      ssize_t count = read(_stderrReadFD, buffer, sizeof(buffer));
+      if (count < 0 && errno == EINTR) { batch--; continue; }
+      if (count <= 0) break;
+      if (!_stderrBytes) _stderrBytes = [NSMutableData data];
+      [_stderrBytes appendBytes: buffer length: count];
+      if (_stderrBytes.length > 16384)
+        [_stderrBytes replaceBytesInRange: NSMakeRange(0, _stderrBytes.length - 16384) withBytes: NULL length: 0];
+      ssize_t sent = 0;
+      while (sent < count)
+        {
+          ssize_t n = write(STDERR_FILENO, buffer + sent, count - sent);
+          if (n < 0 && errno == EINTR) continue;
+          if (n <= 0) break;
+          sent += n;
+        }
+    }
+}
+#endif
+
 - (BOOL) launchDirect: (NSError **)error
 {
   NSString *problem = [GSPRecorder preloadProblemForExecutable: _options.executablePath];
@@ -947,6 +1005,29 @@ bundle_bytes(int fd, unsigned depth, uint64_t *total)
   if (!statusActionError)
     statusActionError = posix_spawn_file_actions_addclose(&actions, statusPair[1]);
 #endif
+#if defined(__linux__)
+  int diagnosticWrite = -1;
+  if (_options.captureStderrDiagnostics && !_options.captureOutput)
+    {
+      int pair[2];
+      if (pipe2(pair, O_CLOEXEC) != 0) statusActionError = errno;
+      else
+        {
+          _stderrReadFD = fcntl(pair[0], F_DUPFD_CLOEXEC, 64);
+          diagnosticWrite = fcntl(pair[1], F_DUPFD_CLOEXEC, 64);
+          int saved = errno;
+          close(pair[0]); close(pair[1]);
+          if (_stderrReadFD < 0 || diagnosticWrite < 0) statusActionError = saved;
+          else if (fcntl(_stderrReadFD, F_SETFL, O_NONBLOCK) < 0) statusActionError = errno;
+          else if (!statusActionError)
+            {
+              statusActionError = posix_spawn_file_actions_adddup2(&actions, diagnosticWrite, 2);
+              if (!statusActionError) statusActionError = posix_spawn_file_actions_addclose(&actions, diagnosticWrite);
+              if (!statusActionError) statusActionError = posix_spawn_file_actions_addclose(&actions, _stderrReadFD);
+            }
+        }
+    }
+#endif
   if (_options.captureOutput)
     {
       NSString *out = [_tracePath stringByAppendingPathComponent: @"output.txt"];
@@ -966,6 +1047,7 @@ bundle_bytes(int fd, unsigned depth, uint64_t *total)
     : posix_spawn(&_pid, cargv[0], &actions, &attr, cargv, cenv);
   close(statusPair[1]);
   close(childStatus);
+  if (diagnosticWrite >= 0) close(diagnosticWrite);
 #else
   rc = posix_spawn(&_pid, cargv[0], &actions, &attr, cargv, cenv);
 #endif
@@ -978,6 +1060,7 @@ bundle_bytes(int fd, unsigned depth, uint64_t *total)
 #if defined(__linux__)
       close(_statusFD);
       _statusFD = -1;
+      if (_stderrReadFD >= 0) { close(_stderrReadFD); _stderrReadFD = -1; }
 #endif
       if (error)
         *error = make_error(4, [NSString stringWithFormat: @"Cannot launch %@: %s",
@@ -1236,6 +1319,7 @@ send_control(int pid, int request)
 #if defined(__linux__)
           if (!_options.attachPID)
             {
+              [self drainDiagnosticStderr];
               [self readWriterStatus];
               if (_recordingError) [self setStopTriggerOnce: @"error"];
             }
@@ -1365,6 +1449,8 @@ send_control(int pid, int request)
           [self validateCompletedStreams];
           close(_statusFD);
           _statusFD = -1;
+          [self drainDiagnosticStderr];
+          if (_stderrReadFD >= 0) { close(_stderrReadFD); _stderrReadFD = -1; }
           _childTask = nil;
         }
 #endif
@@ -1765,12 +1851,17 @@ remote_agent_export(HANDLE process, NSString *agent, const char *name)
 - (void) notifyFinished
 {
   NSError *error = _recordingError;
-  NSString *anyStream = nil;
-  for (NSString *n in [[NSFileManager defaultManager]
-                        contentsOfDirectoryAtPath: _tracePath error: NULL])
-    if ([n hasPrefix: @"events-"] && [n hasSuffix: @".bin"])
-      anyStream = n;
-  if (anyStream == nil && !error)
+  _hasRecordedProcess = NO;
+  for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: _tracePath error: NULL])
+    if ([name hasPrefix: @"events-"] && [name hasSuffix: @".bin"])
+      {
+        NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath: [_tracePath stringByAppendingPathComponent: name]];
+        NSData *header = [handle readDataOfLength: 312];
+        [handle closeFile];
+        if (header.length >= 312 && !memcmp(header.bytes, "GSPTRACE", 8))
+          { _hasRecordedProcess = YES; break; }
+      }
+  if (!_hasRecordedProcess && !error)
     error = make_error(7, _options.attachPID
 #if defined(_WIN32)
       ? @"The agent did not record anything in the attached process."

@@ -13,6 +13,7 @@
 @property (nonatomic, copy) NSArray *arguments;
 @property (nonatomic, copy) NSDictionary *environment;  /* added to the target's */
 @property (nonatomic, copy) NSString *workingDirectory;
+@property (nonatomic) BOOL overwriteExistingTrace; /* requires marked trace bundle */
 @property (nonatomic, copy) NSString *outputPath;       /* .gstrace bundle */
 @property (nonatomic) NSTimeInterval timeLimit;         /* 0 = until exit/stop */
 /* Linux launch only. Graceful stop thresholds, not hard quotas. Byte sizes
@@ -28,6 +29,9 @@
    inheriting the recorder's (the app does this). */
 @property (nonatomic) BOOL captureOutput;
 #if defined(__linux__)
+/* CLI direct launch: keep at most 16 KiB of stderr in memory, teeing it live.
+   It is never saved in the trace; independent of captureOutput. */
+@property (nonatomic) BOOL captureStderrDiagnostics;
 /* GUI launch: let Foundation own child collection in a process that also uses
    NSTask. Default NO preserves CLI posix_spawn/session/full wait status. The
    task path uses gsp-launch, a separate session and wait-compatible status. */
@@ -67,6 +71,11 @@
 @property (nonatomic, readonly, strong) NSError *recordingError;
 @property (nonatomic, readonly, copy) NSString *tracePath;
 
+/* Updated before completion notification; header-bearing stream observed. */
+@property (nonatomic, readonly) BOOL hasRecordedProcess;
+#if defined(__linux__)
+@property (nonatomic, readonly, copy) NSString *stderrTail; /* last 20 lines, <=16 KiB */
+#endif
 - (BOOL) start: (NSError **)error;
 /* Ask the agent to finish, then end the target.  Returns at once;
    completion is reported to the delegate (and -waitUntilFinished). */

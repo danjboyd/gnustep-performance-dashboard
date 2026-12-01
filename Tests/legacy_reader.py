@@ -49,6 +49,8 @@ def image():
 
 
 def prepare(directory):
+    if shutil.which("unsquashfs") is None:
+        raise SystemExit("legacy reader validation requires unsquashfs (install squashfs-tools)")
     spec = importlib.util.spec_from_file_location('legacy_extract', ROOT / '.github/scripts/custom-signing-adapter.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

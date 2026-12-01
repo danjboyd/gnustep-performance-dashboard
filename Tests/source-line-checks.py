@@ -29,17 +29,17 @@ def record(kind, payload=b'', aux=0, time=1000000000):
 def frames(addresses, weight=0):
     return struct.pack('<IHH', len(addresses), 0, weight) + struct.pack('<'+'Q'*len(addresses), *addresses)
 
-def trace(path, image, addresses, repeats=1):
+def trace(path, image, addresses, repeats=1, caller=None):
     path.mkdir()
     data = struct.pack('<8sIIIIQQIIII256s', b'GSPTRACE', 1, 312, 4242, 0,
                        1000000000, 0, 8, 1, 1000, 10000, str(image).encode())
     data += record(4, struct.pack('<QQQ', 0, 0x400000, 0x800000) + os.fsencode(image)+b'\0')
     for i, pc in enumerate(addresses, 1):
-        data += record(6, frames([pc]), i)
+        data += record(6, frames([pc] + ([caller] if caller else [])), i)
         data += record(7, struct.pack('<QQIIQ', i*0x10000, 40 if i == 1 else 60, i, 0, 0))
     for n in range(repeats):
         for i, pc in enumerate(addresses):
-            data += record(5, frames([pc], 3 if i == 0 else 7), 1, 1000000000+n*1000+i*1000000)
+            data += record(5, frames([pc] + ([caller] if caller else []), 3 if i == 0 else 7), 1, 1000000000+n*1000+i*1000000)
     data += record(18, time=1100000000)
     (path/'events-4242.bin').write_bytes(data)
     (path/'Info.plist').write_bytes(plistlib.dumps({'TargetPID':4242,'Instruments':['time-profiler','allocations']}))
@@ -56,6 +56,18 @@ for report in [('top',),('calltree',),('allocations','--by-stack')]:
     text=run([CLI,'report',path,*report,'--lines'])
     assert 'line-fixture.c:' in text, text
     assert '[representative]' in text, text
+# Raw caller return PC is the first instruction of the next source line.
+# All displayed stack symbols carry the once-adjusted PC, also used by inspector.
+caller_pc=names['pd_return_pc']
+caller_locations=run(['/usr/bin/addr2line','-e',image,hex(caller_pc-1),hex(caller_pc)]).splitlines()
+assert caller_locations[0] != caller_locations[1],caller_locations
+call_line=caller_locations[0].split(':')[-1]
+next_line=caller_locations[1].split(':')[-1]
+assert call_line=='302' and next_line=='401',caller_locations
+caller_trace=out/'caller.gstrace';trace(caller_trace,image,[pcs[0]],caller=caller_pc)
+for kind in [('calltree','--lines'),('top','--lines'),('allocations','--by-stack','--lines'),('top','--by-line'),('allocations','--by-line')]:
+    text=run([CLI,'report',caller_trace,*kind])
+    assert 'line-fixture.c:'+call_line in text and 'line-fixture.c:'+next_line not in text,(kind,text)
 text=run([CLI,'report',path,'top','--by-line'])
 assert 'line-fixture.c:102' in text and 'line-fixture.c:202' in text,text
 assert re.search(r'3\.00 ms\s+30\.0%',text) and re.search(r'7\.00 ms\s+70\.0%',text),text
@@ -112,6 +124,7 @@ harness=out/'source-lookup'
 run(['clang',*flags,'-fobjc-arc','-I'+str(ROOT),'-I'+str(ROOT/'Runtime/include'),
      ROOT/'Tests/fixtures/source-lookup.m','-o',harness,'-L'+str(ROOT/'GSPerformance/obj'),
      '-lGSPerformance','-Wl,-rpath,'+str(ROOT/'GSPerformance/obj'),*libs])
+assert 'call-site line' in run([harness,'caller',caller_trace,'line-fixture.c:'+call_line])
 # Tool startup, protocol framing, Windows drive colons, and unexpected exit.
 for mode in ['normal','dead','malformed','stalled','slow-first','slow-later']:
     tool=out/('tool-'+mode)

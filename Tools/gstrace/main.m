@@ -61,6 +61,8 @@ usage(void)
 #endif
       @"    --sample-interval <dur>  Time Profiler interval (default 1ms)\n"
       @"    --leak-interval <secs>   seconds between leak checks (default 10)\n"
+      @"    --force                 replace only an existing marked gstrace bundle\n"
+      @"    --force                  replace an existing marked gstrace bundle\n"
       @"    --follow-children        also record processes the target launches\n"
       @"    --env <NAME=VALUE>       set an environment variable in the target\n"
       @"    --cwd <directory>        working directory for the target\n"
@@ -207,6 +209,7 @@ cmd_record(NSArray *args)
 #endif
         }
       else if ([a isEqual: @"--instrument"]) { NEED_VALUE(); [instruments addObject: v]; }
+      else if ([a isEqual: @"--force"]) opts.overwriteExistingTrace = YES;
       else if ([a isEqual: @"--output"] || [a isEqual: @"-o"]) { NEED_VALUE(); opts.outputPath = v; }
       else if ([a isEqual: @"--time-limit"])
         {
@@ -325,6 +328,9 @@ cmd_record(NSArray *args)
   opts.templateName = templateName;
   opts.instrumentIdentifiers = instruments;
   opts.environment = env;
+#if defined(__linux__)
+  opts.captureStderrDiagnostics = !opts.attachPID;
+#endif
 
   GSPRecorder *rec = [[GSPRecorder alloc] initWithOptions: opts];
   RecordWaiter *waiter = [RecordWaiter new];
@@ -336,6 +342,13 @@ cmd_record(NSArray *args)
   if (![rec start: &error])
     {
       err([error localizedDescription]);
+      NSString *description = [error localizedDescription];
+      if ([description rangeOfString: @"does not exist"].location != NSNotFound
+          || [description rangeOfString: @"No such file"].location != NSNotFound)
+        err(@"Likely cause: executable or working directory not found (ENOENT).");
+      else if ([description rangeOfString: @"Permission denied"].location != NSNotFound
+               || [description rangeOfString: @"not executable"].location != NSNotFound)
+        err(@"Likely cause: permission error (EACCES); check executable and destination access.");
       return 1;
     }
   fprintf(stderr, "Recording %s with %s (pid %d) into %s\n",
@@ -368,6 +381,21 @@ cmd_record(NSArray *args)
   if (!opts.attachPID)
     fprintf(stderr, "Recording stopped: %s; capture %s.\n",
       [rec.stopTrigger UTF8String], rec.recordingError ? "incomplete" : "complete");
+#endif
+#if defined(__linux__)
+  if (!opts.attachPID && !rec.hasRecordedProcess)
+    {
+      if (rec.exitStatus >= 0 && WIFEXITED(rec.exitStatus) && !WEXITSTATUS(rec.exitStatus))
+        err(@"target exited with status 0 without recording a process");
+      NSString *tail = rec.stderrTail;
+      if ([tail rangeOfString: @"error while loading shared libraries"].location != NSNotFound)
+        err(@"Likely cause: a required shared library could not be loaded before the recording agent started.");
+      else if (rec.exitStatus >= 0 && WIFEXITED(rec.exitStatus) && WEXITSTATUS(rec.exitStatus) == 127)
+        err(@"Likely cause: executable/loader startup failure (exit 127); check shared libraries and the command path.");
+      if (tail.length)
+        fprintf(stderr, "Target stderr tail (last 20 lines, at most 16 KiB; not saved in trace):\n%s\n", tail.UTF8String);
+      else fprintf(stderr, "Target stderr tail: empty.\n");
+    }
 #endif
   if (waiter.error)
     {

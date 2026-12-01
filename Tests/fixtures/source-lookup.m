@@ -28,6 +28,20 @@ main(int argc, char **argv)
   @autoreleasepool
     {
 #ifndef PD_BASELINE_SYMBOLICATOR
+      if (argc == 4 && strcmp(argv[1], "caller") == 0)
+        {
+          GSPTrace *trace = [GSPTrace traceWithPath: [NSString stringWithUTF8String: argv[2]] error: NULL];
+          if (!trace) return 30;
+          GSPProcess *process = trace.targetProcess;
+          NSArray *symbols = [process.symbolicator expandedSymbolsForStack: 1];
+          GSPSymbol *caller = symbols.lastObject;
+          NSArray *addresses = [process.symbolicator addressesForStack: 1];
+          if (caller.address != [addresses.lastObject unsignedLongLongValue]) return 31;
+          NSString *location = caller.sourceLocation ?: [process.symbolicator sourceLocationForFrame: caller.address index: 0];
+          if (![location hasSuffix: [NSString stringWithUTF8String: argv[3]]]) return 32;
+          puts("caller symbol and inspector address resolve to call-site line");
+          return 0;
+        }
       if (argc == 4 && (strcmp(argv[1], "session") == 0 || strcmp(argv[1], "image-session") == 0))
         {
           NSString *tool = [NSString stringWithUTF8String: argv[2]];

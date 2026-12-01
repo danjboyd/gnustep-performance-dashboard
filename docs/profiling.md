@@ -388,3 +388,16 @@ other hooked selectors. The instrument does not enumerate and swizzle view
 subclasses or filter message dispatch. Attach, 32-bit recording and Windows
 recording are unsupported; existing display traces can still be analyzed.
 Caller-stack sampling and a dedicated GUI track are deferred.
+
+If launch recording fails before the agent creates a process stream,
+`gstrace record` reports the target's exit code or signal and repeats up to
+20 stderr lines (at most 16 KiB). Stderr still appears live; this diagnostic
+tail stays in memory and is not saved in the trace. Recognized loader,
+missing-executable and permission failures include a likely cause.
+
+Use `gstrace record -o existing.gstrace --force --launch ./MyApp` to replace
+an existing recording. Replacement requires a directory with a regular
+`Info.plist`, `FormatVersion = 1`, and the Performance Dashboard
+`TraceBundleKind` marker. Symlinks, arbitrary directories, and older bundles
+without that marker are refused. Rename or remove an older bundle yourself
+if you intend to reuse its path.

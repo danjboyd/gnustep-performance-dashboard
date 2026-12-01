@@ -55,6 +55,21 @@ else
   fail "unit tests"
 fi
 
+echo "== Startup diagnostics and safe trace overwrite"
+if [ "$(uname -s)" = Linux ]; then
+  if python3 "$ROOT/Tests/start-failure-checks.py" >"$OUT/start-failures.log" 2>&1; then
+    pass "startup exit/signal/stderr diagnostics and marked-bundle --force"
+  else
+    cat "$OUT/start-failures.log"
+    fail "startup diagnostics / --force"
+  fi
+fi
+if python3 "$ROOT/Tests/private-display-checks.py"; then
+  pass "private display configuration and reserved display refusal"
+else
+  fail "private display configuration"
+fi
+
 echo "== Effective application version"
 if python3 "$ROOT/Tests/app-version-checks.py"; then
   pass "application bundle version matches effective manifest; stale versions refused"

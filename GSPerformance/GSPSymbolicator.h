@@ -66,7 +66,10 @@ FOUNDATION_EXPORT NSString * const GSPSymbolicatorSourceLocationsDidChangeNotifi
 - (NSDictionary *) resolutionSummary;
 
 /* "file.m:42", innermost inline location, or nil. Persistent per-image
-   addr2line sessions; cached by image identity, local file stamp and offset. */
+   addr2line sessions; cached by image identity, local file stamp and offset.
+   index > 0 adjusts a raw caller return PC by -1. Stack symbols and
+   addressesForStack already carry adjusted PCs: use index:0 for those,
+   including synthetic inline frames. */
 - (NSString *) sourceLocationForFrame: (uint64_t)address index: (NSUInteger)index;
 
 /* Forget caches after the process' images or methods changed. */
