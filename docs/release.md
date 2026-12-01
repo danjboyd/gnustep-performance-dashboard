@@ -21,8 +21,8 @@ recording prerequisites, including host libunwind and binutils.
 ## Local gates and packaging
 
 The v0.1.9 integration derives its product identity from the package manifest
-and retains the v0.1.8 application review binding: the SDK patch set and
-applied staging source are unchanged. Its release inventory remains the
+and selects `packaging/linux/v019-review-inputs.json`: its SDK patch set and
+applied staging source digests match the v0.1.8 application review binding. Its release inventory remains the
 seven-file Linux x86_64 set. Linux aarch64 CLI/agent support and a verifier
 that understands multiple architectures do not imply an aarch64 AppImage.
 See [the v0.1.9 draft notes](releases/v0.1.9.md) for the recording scope and
@@ -36,8 +36,19 @@ the LGPL notice, then compares source and staged build IDs and resource bytes.
 Provenance records both library identities and the receipt. The custom Linux
 corresponding-source inventory now requires fifteen Git sources, including
 Trellis; omitting it or substituting its revision fails verification.
-The current application binding is `packaging/linux/v018-review-inputs.json`;
-the published v0.1.7 review record and SDK lock remain unchanged. Source
+The v0.1.8 application binding is `packaging/linux/v018-review-inputs.json`;
+the published v0.1.7 review record and SDK lock remain unchanged.
+Each new release requires its own `vNNN-review-inputs.json`, selected by
+`release-selection.py` from `package.version`, and the same path in
+`csd-ci-inputs.json`. These manifests record source inputs, not hosted build
+results. The v0.1.8 manifest was copied from the earlier record in commit
+`624123e`, with the applied `package-stage.sh` digest updated. For v0.1.9,
+copy the v0.1.8 record and update only its descriptive `applicationReview`:
+the lock, ordered SDK patches, application patch, staging source and backend
+policy digests are unchanged. Validate all referenced bytes with
+`check-csd-package.py review-inputs` before any builder acquisition. A hosted
+producer run still supplies separate build/runtime qualification; it is not
+needed to derive this source-input manifest. Source
 verification uses each application's archived dependency pins, so the older
 fourteen-source v0.1.7 archive remains verifiable.
 Before any release, verify that every exact source archive is accessible

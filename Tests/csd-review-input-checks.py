@@ -24,13 +24,23 @@ class ReviewChecks(unittest.TestCase):
         self.assertEqual(hashlib.sha256((ROOT / 'packaging/linux/v017-review-inputs.json').read_bytes()).hexdigest(),
                          'b087dd3684612a583a35d8ce17618cc988727f4c4c290ebc479a1899ea6d7297')
 
+    def test_v018_record_is_unchanged_and_v019_retains_its_inputs(self):
+        previous = ROOT / 'packaging/linux/v018-review-inputs.json'
+        self.assertEqual(hashlib.sha256(previous.read_bytes()).hexdigest(),
+                         '8e041324164a41a785faedbd90df85559605d325dcdb08c905836e15582fbf8e')
+        old = json.loads(previous.read_text())
+        current = json.loads((ROOT / 'packaging/linux/v019-review-inputs.json').read_text())
+        old.pop('applicationReview')
+        current.pop('applicationReview')
+        self.assertEqual(current, old)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="pd-review-input-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.inputs = self.root / "linux"
         shutil.copytree(ROOT / "packaging/linux", self.inputs)
-        self.manifest = self.inputs / "v018-review-inputs.json"
+        self.manifest = self.inputs / "v019-review-inputs.json"
 
     def update_manifest(self, change):
         value = json.loads(self.manifest.read_text())
@@ -146,7 +156,7 @@ class ReviewChecks(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         args = fixture.fixture_inputs()
-        args.review_inputs = str(ROOT / "packaging/linux/v018-review-inputs.json")
+        args.review_inputs = str(ROOT / "packaging/linux/v019-review-inputs.json")
         with self.assertRaisesRegex(ValueError, "review manifest names another lock"):
             check.check_inputs(args)
 

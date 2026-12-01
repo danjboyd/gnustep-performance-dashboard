@@ -58,7 +58,7 @@ class ProducerChecks(unittest.TestCase):
     def test_versioned_review_inputs_and_missing_manifest_refusal(self):
         inputs = self.manifest.parent / 'linux'
         inputs.mkdir()
-        for version in ('0.1.7', '0.1.8'):
+        for version in ('0.1.7', '0.1.8', '0.1.9'):
             if version == '0.1.8':
                 (inputs / 'v017-review-inputs.json').write_text('{}')
             manifest = json.loads(self.manifest.read_text())
@@ -78,6 +78,15 @@ class ProducerChecks(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), str(expected))
                 expected.unlink()
+
+    def test_current_release_manifest_exists_and_matches_packaging_selection(self):
+        manifest = ROOT / 'packaging/package.manifest.json'
+        production = ROOT / 'packaging/linux/release-production.json'
+        version = json.loads(manifest.read_text())['package']['version']
+        selected = selection.custom_version(manifest, production, 'production', version)
+        review = selection.review_inputs(manifest, selected)
+        config = json.loads((ROOT / 'packaging/linux/csd-ci-inputs.json').read_text())
+        self.assertEqual(review, ROOT / config['reviewInputs'])
 
     def test_numeric_unsigned_path_requires_custom_and_exact_base(self):
         self.assertEqual(selection.custom_version(self.manifest, self.production, 'production', '0.1.7')['version'], '0.1.7')
