@@ -28,7 +28,13 @@ frame9(void)
   if (kind == 1 || kind == 5)
     {
       struct pollfd p = { descriptors[0], POLLIN, 0 };
-      return kind == 1 ? poll(&p, 1, 300) : syscall(SYS_poll, &p, 1, 300);
+      if (kind == 1) return poll(&p, 1, 300);
+#ifdef SYS_poll
+      return syscall(SYS_poll, &p, 1, 300);
+#else
+      struct timespec timeout = { 0, 300000000 };
+      return syscall(SYS_ppoll, &p, 1, &timeout, NULL, 0);
+#endif
     }
   if (kind == 2)
     { struct timespec req = { 0, 300000000 }; return nanosleep(&req, NULL); }

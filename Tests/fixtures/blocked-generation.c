@@ -45,7 +45,12 @@ main(void)
       if (!(i % 1024)) sched_yield();
     }
   uint64_t begin = stamp();
+#ifdef SYS_poll
   assert(syscall(SYS_poll, NULL, 0, 180) == 0);
+#else
+  struct timespec timeout = { 0, 180000000 };
+  assert(syscall(SYS_ppoll, NULL, 0, &timeout, NULL, 0) == 0);
+#endif
   uint64_t end = stamp();
   atomic_store(&done, 1); assert(!pthread_join(thread, NULL));
   assert(invalidated > 0 && !(atomic_load(generation) & 1));

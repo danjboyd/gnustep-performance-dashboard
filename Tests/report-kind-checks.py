@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Mixed synthetic samples: selection, timer weights, old v1 compatibility."""
+import platform
 import plistlib
 from pathlib import Path
 import struct
@@ -96,13 +97,18 @@ with tempfile.TemporaryDirectory(prefix='pd-report-kind-') as tmp:
     assert 'blocked unwind budget: not recorded' in run('info', trace)
     run('record', '--wall-threads', 'all', '--launch', '/bin/true', code=2)
     run('record', '--wall-threads', 'blocked', '--attach', '1', code=2)
-    native = Path(tmp) / 'real-wait'
-    subprocess.run(['cc', '-O2', '-g', '-D_GNU_SOURCE', '-fno-pie', '-no-pie',
-        '-pthread', str(ROOT / 'Tests/fixtures/blocked-waits.c'), '-o', str(native)], check=True)
-    recorded = Path(tmp) / 'recorded.gstrace'
-    run('record', '--wall-threads', 'blocked', '--output', recorded, '--launch', native, '1')
-    report = run('report', recorded, 'calltree', '--kind', 'wall-blocked', '--depth', '24')
-    assert 'Full blocked caller stacks' in report and 'frame9' in report, report
-    assert 'blocked wall:' in run('info', recorded)
-    assert 'blocked unwind budget: 4 new walks/pass' in run('info', recorded)
-print('Report kind/thread checks passed (legacy, exact weights, partial labels and real blocked CLI capture)')
+    # Full blocked caller unwinding is implemented only on Linux x86_64.
+    # Keep the synthetic reader/report and CLI argument checks above portable.
+    if platform.system() == 'Linux' and platform.machine() == 'x86_64':
+        native = Path(tmp) / 'real-wait'
+        subprocess.run(['cc', '-O2', '-g', '-D_GNU_SOURCE', '-fno-pie', '-no-pie',
+            '-pthread', str(ROOT / 'Tests/fixtures/blocked-waits.c'), '-o', str(native)], check=True)
+        recorded = Path(tmp) / 'recorded.gstrace'
+        run('record', '--wall-threads', 'blocked', '--output', recorded, '--launch', native, '1')
+        report = run('report', recorded, 'calltree', '--kind', 'wall-blocked', '--depth', '24')
+        assert 'Full blocked caller stacks' in report and 'frame9' in report, report
+        assert 'blocked wall:' in run('info', recorded)
+        assert 'blocked unwind budget: 4 new walks/pass' in run('info', recorded)
+    else:
+        print('Real blocked CLI capture skipped (requires Linux x86_64)')
+print('Report kind/thread checks passed (legacy, exact weights and partial labels)')

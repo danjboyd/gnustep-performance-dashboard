@@ -41,7 +41,12 @@ static void
 pause_ms(unsigned ms)
 {
   struct timespec t = { ms / 1000, (ms % 1000) * 1000000 };
+#ifdef SYS_nanosleep
   while (syscall(SYS_nanosleep, &t, &t) && errno == EINTR) { }
+#else
+  while (syscall(SYS_clock_nanosleep, CLOCK_MONOTONIC, 0, &t, &t)
+         && errno == EINTR) { }
+#endif
 }
 __attribute__((noinline)) int
 wait_a(void)
@@ -86,7 +91,12 @@ static __attribute__((noinline)) int
 raw_after_jump(void)
 {
   struct pollfd p = { descriptors[0], POLLIN, 0 };
+#ifdef SYS_poll
   return syscall(SYS_poll, &p, 1, 180);
+#else
+  struct timespec timeout = { 0, 180000000 };
+  return syscall(SYS_ppoll, &p, 1, &timeout, NULL, 0);
+#endif
 }
 static void
 cancel_cleanup_reentry_then_exit(void *unused)
