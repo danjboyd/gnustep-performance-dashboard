@@ -39,6 +39,9 @@ static int (*unw_step_fn)(unw_cursor_buf *);
 static int (*unw_get_reg_fn)(unw_cursor_buf *, int, uint64_t *);
 static int (*unw_backtrace_fn)(void **, int);
 static bool have_libunwind;
+_Static_assert(ATOMIC_LONG_LOCK_FREE == 2,
+               "Signal fallback counters require lock-free atomics");
+static _Atomic unsigned long allocator_fallbacks;
 
 #if defined(__aarch64__) || defined(GSP_TEST_VALIDATE_IP)
 #define GSP_VALIDATE_IP 1
@@ -111,8 +114,8 @@ executable_ip(uintptr_t ip)
   return found && generation == atomic_load(&exec_generation);
 }
 
-void
-gsp_unwind_emit_stats(void)
+static void
+emit_ip_stats(void)
 {
   uint64_t count = atomic_load(&invalid_ip_fallbacks);
   if (count)
@@ -127,8 +130,25 @@ gsp_unwind_emit_stats(void)
 }
 #else
 void gsp_unwind_refresh_images(void) { }
-void gsp_unwind_emit_stats(void) { }
+static void emit_ip_stats(void) { }
 #endif
+
+void
+gsp_unwind_emit_stats(void)
+{
+  emit_ip_stats();
+  unsigned long count = atomic_load_explicit(&allocator_fallbacks,
+                                             memory_order_relaxed);
+  if (count)
+    {
+      char message[160];
+      snprintf(message, sizeof(message),
+               "Allocator-interrupted signal frame-pointer fallbacks: %lu; caller stacks may be shallow.",
+               count);
+      gsp_writer_emit(GSP_REC_DIAGNOSTIC, GSP_DIAGNOSTIC_UNWIND_LIMITED,
+                      gsp_now(), 0, message, strlen(message) + 1, NULL, 0);
+    }
+}
 
 /* Resolve in normal startup context, before sampling timers exist. A target
    executable can COPY-relocate _r_debug; that interposed copy is stale on
@@ -255,6 +275,16 @@ gsp_unwind_signal(gsp_thread *t, void *ucontext, uint64_t *frames,
   uintptr_t fp = (uintptr_t)GSP_CONTEXT_FP(uc);
   uintptr_t sp = (uintptr_t)GSP_CONTEXT_SP(uc);
 
+  if (max == 0)
+    return 0;
+  /* A signal may interrupt malloc while its arena lock is held. Libunwind
+     can allocate even after cache warmup, so it must not run in that case.
+     Do not use gsp_in_agent: the sampler itself has already raised it. */
+  if (gsp_allocator_depth)
+    {
+      atomic_fetch_add_explicit(&allocator_fallbacks, 1, memory_order_relaxed);
+      return walk_frame_pointers(t, pc, fp, sp, frames, max);
+    }
   if (have_libunwind && !t->in_unwind && !gsp_loader_busy())
     {
       unw_cursor_buf cursor;

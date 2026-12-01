@@ -140,6 +140,22 @@ GSP_HIDDEN extern gsp_thread *gsp_threads[GSP_MAX_THREADS];
 GSP_HIDDEN extern atomic_int gsp_thread_count;
 GSP_HIDDEN extern GSP_TLS gsp_thread *gsp_self_thread;
 GSP_HIDDEN extern GSP_TLS int gsp_in_agent;   /* reentrancy guard */
+/* Initial-exec TLS is available before constructors and cannot allocate on
+   first access from a sampling signal. Keep the whole allocator wrapper in
+   scope, including its bookkeeping and every early return. */
+GSP_HIDDEN extern GSP_TLS volatile sig_atomic_t gsp_allocator_depth;
+static inline void
+gsp_allocator_leave(int *scope)
+{
+  (void)scope;
+  atomic_signal_fence(memory_order_seq_cst);
+  gsp_allocator_depth--;
+}
+#define GSP_ALLOCATOR_SCOPE \
+  int allocator_scope __attribute__((cleanup(gsp_allocator_leave))) = 0; \
+  gsp_allocator_depth++; \
+  atomic_signal_fence(memory_order_seq_cst)
+
 GSP_HIDDEN extern GSP_TLS int gsp_is_internal;
 
 GSP_HIDDEN gsp_thread *gsp_thread_current(void); /* registers lazily */

@@ -45,8 +45,18 @@ their first allocation). CPU-time timers fire on the scheduler tick, so each
 sample carries its overrun count as a weight. The main thread also has a
 `CLOCK_MONOTONIC` timer whose samples feed the Hangs analysis. Stacks are
 unwound with libunwind (`unw_init_local2` with `UNW_INIT_SIGNAL_FRAME`,
-per-thread caching); while the thread is itself inside libunwind or the loader
-is changing the link map, frame pointers are walked instead.
+per-thread caching); while the thread is inside an interposed allocator,
+inside libunwind, or the loader is changing the link map, frame pointers are
+walked instead. An initial-exec TLS depth covers all malloc-family wrapper
+paths, including tracking and nested calls, and the agent's direct libc
+allocations for thread trampolines. The signal handler counts allocator
+fallbacks with a lock-free atomic; the writer emits the count as an unwind
+limitation diagnostic at normal finalization. These samples may have shallow
+caller stacks in code built without frame pointers. The guard prevents malloc
+re-entry through libunwind when a sample interrupts an allocator critical
+section. It cannot cover libc-internal allocator calls that bypass the
+interposed entry points, other allocator implementations, or every lock that
+libunwind might acquire; it is not a general async-signal-safety guarantee.
 
 **Opt-in blocked wall attribution.** Linux launch recordings can enable
 `--wall-threads blocked`. Registered threads publish cooperative wait contexts;

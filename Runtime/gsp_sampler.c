@@ -146,7 +146,10 @@ static void *
 thread_trampoline(void *p)
 {
   trampoline tr = *(trampoline *)p;
-  __libc_free(p);
+  {
+    GSP_ALLOCATOR_SCOPE;
+    __libc_free(p);
+  }
   gsp_thread_current();
   return tr.fn(tr.arg);
 }
@@ -161,14 +164,20 @@ pthread_create(pthread_t *thread, const pthread_attr_t *attr,
     gsp_real_pthread_create = dlsym(RTLD_NEXT, "pthread_create");
   if (!atomic_load(&gsp_recording) || gsp_is_internal)
     return gsp_real_pthread_create(thread, attr, fn, arg);
-  tr = __libc_malloc(sizeof(*tr));
+  {
+    GSP_ALLOCATOR_SCOPE;
+    tr = __libc_malloc(sizeof(*tr));
+  }
   if (tr == NULL)
     return gsp_real_pthread_create(thread, attr, fn, arg);
   tr->fn = fn;
   tr->arg = arg;
   int r = gsp_real_pthread_create(thread, attr, thread_trampoline, tr);
   if (r != 0)
-    __libc_free(tr);
+    {
+      GSP_ALLOCATOR_SCOPE;
+      __libc_free(tr);
+    }
   return r;
 }
 

@@ -14,6 +14,8 @@
 #include <string.h>
 #include <strings.h>
 
+GSP_TLS volatile sig_atomic_t gsp_allocator_depth;
+
 extern void *__libc_malloc(size_t);
 extern void *__libc_calloc(size_t, size_t);
 extern void *__libc_realloc(void *, size_t);
@@ -275,6 +277,7 @@ record_free(void *p)
 GSP_EXPORT void *
 malloc(size_t size)
 {
+  GSP_ALLOCATOR_SCOPE;
   void *p = __libc_malloc(size);
   if (p && should_track())
     record_alloc(p, size, NULL);
@@ -284,6 +287,7 @@ malloc(size_t size)
 GSP_EXPORT void *
 calloc(size_t n, size_t size)
 {
+  GSP_ALLOCATOR_SCOPE;
   void *p = __libc_calloc(n, size);
   if (p && should_track())
     record_alloc(p, n * size, NULL);
@@ -293,6 +297,7 @@ calloc(size_t n, size_t size)
 GSP_EXPORT void
 free(void *p)
 {
+  GSP_ALLOCATOR_SCOPE;
   if (p && should_track())
     record_free(p);
   else if (p && gsp_in_agent && live_enabled())
@@ -303,6 +308,7 @@ free(void *p)
 GSP_EXPORT void *
 realloc(void *old, size_t size)
 {
+  GSP_ALLOCATOR_SCOPE;
   void *p;
 
   if (old == NULL)
@@ -372,6 +378,7 @@ realloc(void *old, size_t size)
 GSP_EXPORT void *
 reallocarray(void *old, size_t n, size_t size)
 {
+  GSP_ALLOCATOR_SCOPE;
   size_t total;
   if (__builtin_mul_overflow(n, size, &total))
     {
@@ -384,6 +391,7 @@ reallocarray(void *old, size_t n, size_t size)
 GSP_EXPORT void *
 memalign(size_t align, size_t size)
 {
+  GSP_ALLOCATOR_SCOPE;
   void *p = __libc_memalign(align, size);
   if (p && should_track())
     record_alloc(p, size, NULL);
@@ -393,12 +401,14 @@ memalign(size_t align, size_t size)
 GSP_EXPORT void *
 aligned_alloc(size_t align, size_t size)
 {
+  GSP_ALLOCATOR_SCOPE;
   return memalign(align, size);
 }
 
 GSP_EXPORT int
 posix_memalign(void **out, size_t align, size_t size)
 {
+  GSP_ALLOCATOR_SCOPE;
   void *p;
 
   if (align < sizeof(void *) || (align & (align - 1)) != 0)
@@ -415,6 +425,7 @@ posix_memalign(void **out, size_t align, size_t size)
 GSP_EXPORT void *
 valloc(size_t size)
 {
+  GSP_ALLOCATOR_SCOPE;
   void *p = __libc_valloc(size);
   if (p && should_track())
     record_alloc(p, size, NULL);
@@ -424,6 +435,7 @@ valloc(size_t size)
 GSP_EXPORT void *
 pvalloc(size_t size)
 {
+  GSP_ALLOCATOR_SCOPE;
   void *p = __libc_pvalloc(size);
   if (p && should_track())
     record_alloc(p, size, NULL);

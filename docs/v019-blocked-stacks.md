@@ -154,3 +154,26 @@ thread's observation is downgraded to PARTIAL using the leaf from that same
 proc read. Its timestamp and elapsed weight are retained; no old caller chain
 is emitted. Diagnostic 5 counts these as `generation_downgraded`. Inactive
 thread slots remain omitted because the owner has exited.
+
+## Signal sampler allocator backstop
+
+The CPU and main-thread wall signal samplers use a separate initial-exec TLS
+allocator depth, independent of allocation recording being enabled. A sample
+interrupting any malloc-family wrapper or the agent's direct libc trampoline
+allocation uses frame pointers instead of entering libunwind. A normal writer
+finalization emits diagnostic 2 with the allocator fallback count; omitted
+frame pointers can reduce caller depth. This protects against our sampler
+re-entering malloc while the interrupted call holds an allocator lock. It
+does not certify libc-internal calls bypassing interposition, replacement
+allocators or all other libunwind locks. Blocked writer walks retain their
+existing behavior.
+
+`Tests/allocator-interrupt-checks.py` links a test-only allocator boundary
+fixture into a separate agent. It delivers a CPU or wall sample during a
+simulated allocator critical section and fails immediately on recursive
+allocation. Ten malloc-family entry points run with allocation recording on
+and off. Every boundary must complete, fallback counts must be present, and
+samples outside the allocator must still enter libunwind. Nested delegation
+and early-error paths check depth restoration. This is deterministic boundary
+coverage, not a reproduction of every application hang or proof that warmed
+libunwind is generally signal-safe.
