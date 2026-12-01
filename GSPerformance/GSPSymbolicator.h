@@ -21,7 +21,10 @@
 @property (nonatomic) uint64_t address;     /* the frame address */
 @property (nonatomic) uint64_t start;       /* function start, 0 if unknown */
 @property (nonatomic) BOOL isSystem;        /* in a system library */
-@property (nonatomic, copy) NSString *sourceLocation; /* present for line-grouped analysis frames */
+@property (nonatomic) BOOL isInline;
+@property (nonatomic) BOOL groupsBySourceLine;
+@property (nonatomic, readonly) NSString *displayName;
+@property (nonatomic, copy) NSString *sourceLocation; /* exact location for synthetic/line-grouped frames */
 @property (nonatomic) BOOL isUnknown;       /* no symbol found */
 @property (nonatomic, readonly) NSString *imageName;
 @property (nonatomic, readonly) NSString *key;  /* name + image, for merging */
@@ -42,6 +45,9 @@
    empty array for an empty stack and nil when only agent frames remain
    (time spent recording).  Cached. */
 - (NSArray *) symbolsForStack: (uint32_t)stack;
+/* Analysis view, leaf first: expand debug-info inline chains without changing
+   physical trace stacks. Synthetic frames retain the adjusted physical PC. */
+- (NSArray *) expandedSymbolsForStack: (uint32_t)stack;
 /* Like -symbolsForStack: but the frame addresses (NSNumber), aligned with
    it and already adjusted to point at the call (use index 0 with them). */
 - (NSArray *) addressesForStack: (uint32_t)stack;

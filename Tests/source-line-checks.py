@@ -39,7 +39,7 @@ def trace(path, image, addresses, repeats=1):
         data += record(7, struct.pack('<QQIIQ', i*0x10000, 40 if i == 1 else 60, i, 0, 0))
     for n in range(repeats):
         for i, pc in enumerate(addresses):
-            data += record(5, frames([pc], 3 if i == 0 else 7), 1, 1000000000+n*1000)
+            data += record(5, frames([pc], 3 if i == 0 else 7), 1, 1000000000+n*1000+i*1000000)
     data += record(18, time=1100000000)
     (path/'events-4242.bin').write_bytes(data)
     (path/'Info.plist').write_bytes(plistlib.dumps({'TargetPID':4242,'Instruments':['time-profiler','allocations']}))
@@ -65,6 +65,46 @@ assert '40 B' in text and '60 B' in text,text
 for args in [('logs','--lines'),('allocations','--lines'),('calltree','--by-line')]:
     p=subprocess.run([str(CLI),'report',str(path),*args],capture_output=True,text=True,timeout=10)
     assert p.returncode==2 and 'requires' in p.stderr or p.returncode==2 and 'applies' in p.stderr,(args,p.stderr)
+selected=run([CLI,'report',path,'top','--by-line','--range','0-0.0005'])
+assert '3.00 ms' in selected and 'line-fixture.c:102' in selected and 'line-fixture.c:202' not in selected,selected
+stripped=out/'stripped-work'
+run(['cp',image,stripped]);run(['strip','--strip-debug',stripped])
+unknown_trace=out/'unknown.gstrace'
+trace(unknown_trace,stripped,pcs)
+unknown=run([CLI,'report',unknown_trace,'top','--by-line'])
+assert '[source unavailable]' in unknown,unknown
+# Real nested inline DWARF from an optimized executable, with exact weights.
+inline_image=out/'inline-work'
+run(['cc','-O2','-g','-no-pie',ROOT/'Tests/fixtures/inline-frames.c','-o',inline_image])
+inline_names={row.split()[-1]:int(row.split()[0],16) for row in run(['nm','--defined-only',inline_image]).splitlines() if len(row.split())>=3}
+# -O2 may move an inline instruction across the assembly label. Select a
+# decoded line entry certified by the compiler's debug map for outer self.
+line_rows=run(['readelf','--debug-dump=decodedline',inline_image]).splitlines()
+outer_pcs=[int(row.split()[2],16) for row in line_rows if len(row.split())>=3
+           and row.split()[0]=='inline-fixture.c' and row.split()[1]=='503'
+           and row.split()[2].startswith('0x')]
+assert outer_pcs,line_rows
+outer_pc=next((pc for pc in outer_pcs if
+               run(['/usr/bin/addr2line','-i','-f','-C','-e',inline_image,hex(pc)]).splitlines()
+               == ['real_caller',str(ROOT/'inline-fixture.c')+':503']),None)
+assert outer_pc is not None,outer_pcs
+inline_pcs=[inline_names['pd_inline_leaf'],outer_pc]
+chain=run(['/usr/bin/addr2line','-i','-f','-C','-e',inline_image,hex(inline_pcs[0])])
+assert 'forced_inline_accessor' in chain and 'inline_middle' in chain and 'real_caller' in chain,chain
+inline_trace=out/'inline.gstrace'
+trace(inline_trace,inline_image,inline_pcs)
+text=run([CLI,'report',inline_trace,'top','--lines'])
+assert re.search(r'3\.00 ms\s+30\.0%.*forced_inline_accessor \[inline\]',text),text
+assert re.search(r'7\.00 ms\s+70\.0%.*real_caller',text),text
+assert 'inline_middle [inline]' in text,text
+assert 'forced_inline_accessor [inline]' in run([CLI,'report',inline_trace,'top'])
+text=run([CLI,'report',inline_trace,'calltree','--lines'])
+assert text.index('real_caller') < text.index('inline_middle [inline]') < text.index('forced_inline_accessor [inline]'),text
+text=run([CLI,'report',inline_trace,'allocations','--by-stack','--lines'])
+assert re.search(r'40 B(?:ytes)?\s+40\.0%\s+40 B(?:ytes)?.*forced_inline_accessor \[inline\]',text),text
+assert re.search(r'100 B(?:ytes)?\s+100\.0%\s+60 B(?:ytes)?.*real_caller',text),text
+text=run([CLI,'report',inline_trace,'top','--by-line'])
+assert 'inline-fixture.c:302' in text and 'inline-fixture.c:503' in text,text
 # Compile a small framework consumer for protocol lifetime and timing probes.
 flags=shlex.split(run(['gnustep-config','--objc-flags']))
 libs=shlex.split(run(['gnustep-config','--base-libs']))

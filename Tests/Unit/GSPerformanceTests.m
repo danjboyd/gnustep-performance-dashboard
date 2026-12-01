@@ -197,6 +197,33 @@ child(GSPCallTreeNode *n, NSString *name)
 }
 @end
 
+@interface InlineTestSymbols : LineTestSymbols
+@end
+@implementation InlineTestSymbols
+- (NSArray *) expandedSymbolsForStack: (uint32_t)stack
+{
+  NSMutableArray *frames = [NSMutableArray array];
+  for (NSString *name in (stack == 1 ? @[@"accessor", @"middle", @"caller"] : @[@"caller"]))
+    {
+      GSPSymbol *symbol = [GSPSymbol new];
+      symbol.name = name; symbol.imagePath = @"/fixture/app";
+      symbol.isInline = ![name isEqual: @"caller"];
+      symbol.address = stack == 1 ? 100 : 200;
+      symbol.sourceLocation = stack == 1 ? @"/fixture/work.c:10" : @"/fixture/work.c:20";
+      [frames addObject: symbol];
+    }
+  return frames;
+}
+@end
+@interface InlineTestProcess : GSPProcess
+@end
+@implementation InlineTestProcess
+- (GSPSymbolicator *) symbolicator
+{
+  return [[InlineTestSymbols alloc] initWithProcess: self];
+}
+@end
+
 @interface GSPerformanceTests : XCTestCase
 @end
 
@@ -635,6 +662,42 @@ child(GSPCallTreeNode *n, NSString *name)
   [focus buildFromStacks: in count: 4];
   XCTAssertNotNil(child(focus.root, @"-[Worker run]"));
   XCTAssertNil(child(focus.root, @"main"));
+}
+
+- (void) testRecursiveTopRetainsLeafSelfWeight
+{
+  TraceBuilder *builder = named_builder();
+  uint64_t frames[] = { A_RECURSE + 0x10, A_RECURSE + 0x20, A_MAIN + 0x10 };
+  [builder sampleAt: builder.start + MS tid: 4242 kind: GSP_SAMPLE_CPU weight: 9 frames: frames count: 3];
+  GSPTrace *trace = [self traceFrom: builder name: @"recursive-top-self" instruments: nil];
+  GSPCallTree *tree = [GSPCallTree cpuTreeForProcess: trace.targetProcess start: 0 end: 0
+    threads: nil options: GSPCallTreeTopFunctions];
+  XCTAssertEqual(child(tree.root, @"recurse").selfWeight, (uint64_t)9);
+  XCTAssertEqual(child(tree.root, @"recurse").totalWeight, (uint64_t)9);
+}
+
+- (void) testInlineChainsChargeSelfOnlyToInnermostFrame
+{
+  GSPCallTree *tree = [[GSPCallTree alloc] initWithProcess: [InlineTestProcess new]];
+  GSPWeightedStack input[] = { { 1, 1, 3 }, { 2, 1, 7 } };
+  [tree buildFromStacks: input count: 2];
+  GSPCallTreeNode *caller = child(tree.root, @"caller");
+  GSPCallTreeNode *middle = child(caller, @"middle [inline]");
+  GSPCallTreeNode *accessor = child(middle, @"accessor [inline]");
+  XCTAssertEqual(caller.totalWeight, (uint64_t)10);
+  XCTAssertEqual(caller.selfWeight, (uint64_t)7);
+  XCTAssertEqual(middle.selfWeight, (uint64_t)0);
+  XCTAssertEqual(accessor.selfWeight, (uint64_t)3);
+  XCTAssertTrue(accessor.symbol.isInline);
+  tree.options = GSPCallTreeTopFunctions;
+  [tree rebuild];
+  XCTAssertEqual(child(tree.root, @"accessor [inline]").selfWeight, (uint64_t)3);
+  XCTAssertEqual(child(tree.root, @"caller").selfWeight, (uint64_t)7);
+  tree.options |= GSPCallTreeBySourceLine;
+  [tree rebuild];
+  uint64_t selfTotal = 0;
+  for (GSPCallTreeNode *node in tree.root.children) selfTotal += node.selfWeight;
+  XCTAssertEqual(selfTotal, tree.totalWeight);
 }
 
 - (void) testPerLineSelfAttributionPreservesWeights

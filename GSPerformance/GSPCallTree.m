@@ -132,7 +132,7 @@
     return frames;
 
   GSPSymbolicator *sym = _process.symbolicator;
-  NSArray *leafFirst = [sym symbolsForStack: stack];
+  NSArray *leafFirst = [sym expandedSymbolsForStack: stack];
   if (leafFirst && (_options & GSPCallTreeBySourceLine))
     {
       NSMutableArray *located = [NSMutableArray arrayWithCapacity: leafFirst.count];
@@ -142,7 +142,8 @@
           s.name = source.name; s.imagePath = source.imagePath;
           s.address = source.address; s.start = source.start;
           s.isSystem = source.isSystem; s.isUnknown = source.isUnknown;
-          s.sourceLocation = [sym sourceLocationForFrame: s.address index: 0] ?: @"[source unavailable]";
+          s.isInline = source.isInline; s.groupsBySourceLine = YES;
+          s.sourceLocation = source.sourceLocation ?: [sym sourceLocationForFrame: s.address index: 0] ?: @"[source unavailable]";
           [located addObject: s];
         }
       leafFirst = located;
@@ -385,12 +386,14 @@ heavier(const stack_group *g, GSPCallTreeNode *node)
                 continue;
               [seen addObject: s.key];
               GSPCallTreeNode *c = [node childFor: s.key];
-              c.name = s.name;
+              c.name = s.displayName;
               c.imageName = s.imageName;
               c.symbol = s;
               c.totalWeight += w;
               c.sampleCount += g->count;
-              if (k == nf - 1)
+              /* A recursive leaf may already have appeared earlier. Charge
+                 its bucket once even when that earlier appearance won. */
+              if ([s.key isEqual: [(GSPSymbol *)frames.lastObject key]])
                 c.selfWeight += w;
               if (g->maxWeight > c.heaviestStackWeight
                   || (c.heaviestStack != 0 && g->maxWeight == c.heaviestStackWeight
@@ -409,7 +412,7 @@ heavier(const stack_group *g, GSPCallTreeNode *node)
         {
           GSPSymbol *s = [frames objectAtIndex: invert ? nf - 1 - k : k];
           node = [node childFor: s.key];
-          node.name = s.name;
+          node.name = s.displayName;
           node.imageName = s.imageName;
           node.symbol = s;
           node.totalWeight += w;

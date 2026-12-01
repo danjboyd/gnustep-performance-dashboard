@@ -185,3 +185,22 @@ identity, verified local debug-file identity and offset. Helpers have bounded
 response size and read time; missing tools/debug information or broken helpers
 leave source locations unavailable. Process image updates invalidate these
 caches. This changes analysis only; trace records remain unchanged.
+
+Inline DWARF chains expand into synthetic frames labelled `[inline]` in
+call trees, top functions and displayed allocation stacks. The outer frame
+remains the real function. Self time or bytes belong to the innermost inline
+frame and its source line; outer inline/physical frames receive inclusive
+weight. Per-line mode retains each chain entry's own location, including the
+call site for outer frames. This happens at analysis time; saved stacks,
+addresses, trace format and physical-stack exporters are unchanged. Missing
+or invalid debug information keeps the physical frame rather than inventing
+inline attribution. Inline annotations require the matching local debug file
+and are not part of the portable name-only embedded symbol snapshot.
+
+A local synthetic benchmark with 300,000 samples and 3,000 distinct optimized
+addresses resolved every address in three fresh-process runs per version.
+Median source-lookup time was 62.707 seconds with per-address subprocesses and
+0.617 seconds with persistent sessions (101.7 times faster). These numbers
+exclude trace parsing and fixture build time and do not predict whole-app
+speed. `Tests/source-line-benchmark.py --baseline-framework PATH` reproduces
+that comparison using a separately built baseline framework.

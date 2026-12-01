@@ -450,14 +450,14 @@ static NSString *
 stack_text(GSPProcess *p, uint32_t stack, NSString *indent, BOOL lines)
 {
   NSMutableString *s = [NSMutableString string];
-  NSArray *syms = [p.symbolicator symbolsForStack: stack];
-  NSArray *addrs = [p.symbolicator addressesForStack: stack];
+  NSArray *syms = [p.symbolicator expandedSymbolsForStack: stack];
   for (NSUInteger i = 0; i < [syms count]; i++)
     {
       GSPSymbol *sym = [syms objectAtIndex: i];
-      NSString *loc = lines ? ([p.symbolicator sourceLocationForFrame:
-        [[addrs objectAtIndex: i] unsignedLongLongValue] index: 0] ?: @"[source unavailable]") : nil;
-      [s appendFormat: @"%@%@  (%@)%@\n", indent, sym.name, sym.imageName ?: @"?",
+      NSString *loc = sym.sourceLocation;
+      if (!loc && lines)
+        loc = [p.symbolicator sourceLocationForFrame: sym.address index: 0] ?: @"[source unavailable]";
+      [s appendFormat: @"%@%@  (%@)%@\n", indent, sym.displayName, sym.imageName ?: @"?",
         loc ? [NSString stringWithFormat: @"  %@", loc] : @""];
     }
   if ([syms count] == 0)

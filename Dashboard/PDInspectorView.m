@@ -149,12 +149,12 @@
   [_lines removeAllObjects];
   if (stack != 0 && process != nil)
     {
-      NSArray *syms = [process.symbolicator symbolsForStack: stack];
-      NSArray *addrs = [process.symbolicator addressesForStack: stack];
+      NSArray *syms = [process.symbolicator expandedSymbolsForStack: stack];
       for (NSUInteger i = 0; i < [syms count]; i++)
         {
-          [_symbols addObject: [syms objectAtIndex: i]];
-          [_addresses addObject: [addrs objectAtIndex: i]];
+          GSPSymbol *symbol = [syms objectAtIndex: i];
+          [_symbols addObject: symbol];
+          [_addresses addObject: @(symbol.address)];
           [_lines addObject: [NSNull null]];
         }
       if (PDIsOn(_sourceLines))
@@ -167,7 +167,8 @@
 {
   for (NSUInteger i = 0; i < [_addresses count]; i++)
     {
-      NSString *loc = [_process.symbolicator sourceLocationForFrame:
+      GSPSymbol *symbol = _symbols[i];
+      NSString *loc = symbol.sourceLocation ?: [_process.symbolicator sourceLocationForFrame:
         [[_addresses objectAtIndex: i] unsignedLongLongValue] index: 0];
       [_lines replaceObjectAtIndex: i withObject: loc ? (id)loc : (id)[NSNull null]];
     }
@@ -177,7 +178,8 @@
 {
   NSInteger row = [_frames clickedRow];
   if (row < 0 || row >= (NSInteger)_addresses.count) return;
-  NSString *location = [_process.symbolicator sourceLocationForFrame:
+  GSPSymbol *symbol = _symbols[row];
+  NSString *location = symbol.sourceLocation ?: [_process.symbolicator sourceLocationForFrame:
     [_addresses[row] unsignedLongLongValue] index: 0];
   if (![GSPSymbolicator sourceFileAndLine: location mappings: @{}])
     {
@@ -210,8 +212,8 @@
   if ([ident isEqual: @"library"])
     return s.imageName ?: @"";
   if ([ident isEqual: @"source"])
-    return line == [NSNull null] ? @"" : line;
-  return s.name;
+    return line == [NSNull null] ? @"" : [line lastPathComponent];
+  return s.displayName;
 }
 
 - (void) tableView: (NSTableView *)tv willDisplayCell: (id)cell

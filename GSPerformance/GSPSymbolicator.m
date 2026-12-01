@@ -618,10 +618,16 @@ file_stamp(NSString *path)
   return [_imagePath lastPathComponent];
 }
 
+- (NSString *) displayName
+{
+  return _isInline ? [_name stringByAppendingString: @" [inline]"] : _name;
+}
+
 - (NSString *) key
 {
-  return [NSString stringWithFormat: @"%@\t%@%@", _name, _imagePath ?: @"",
-    _sourceLocation ? [@"\t" stringByAppendingString: _sourceLocation] : @""];
+  return [NSString stringWithFormat: @"%@\t%@%@%@", _name, _imagePath ?: @"",
+    _isInline ? @"\tinline" : @"",
+    _groupsBySourceLine && _sourceLocation ? [@"\t" stringByAppendingString: _sourceLocation] : @""];
 }
 
 @end
@@ -1093,6 +1099,39 @@ is_agent(GSPSymbol *s)
       v = [_stackSymbols objectForKey: key];
     }
   return v == [NSNull null] ? nil : v;
+}
+
+- (NSArray *) expandedSymbolsForStack: (uint32_t)stack
+{
+  NSArray *physical = [self symbolsForStack: stack];
+  if (!physical) return nil;
+  NSMutableArray *expanded = [NSMutableArray array];
+  for (GSPSymbol *symbol in physical)
+    {
+      NSArray *chain = [self sourceFramesForFrame: symbol.address index: 0];
+      if (chain.count <= 1)
+        { [expanded addObject: symbol]; continue; }
+      BOOL valid = YES;
+      for (NSDictionary *frame in chain)
+        if (![frame[@"function"] length] || [frame[@"function"] isEqual: @"??"])
+          { valid = NO; break; }
+      if (!valid) { [expanded addObject: symbol]; continue; }
+      for (NSUInteger i = 0; i < chain.count; i++)
+        {
+          GSPSymbol *frame = [GSPSymbol new];
+          frame.isInline = i + 1 < chain.count;
+          frame.name = frame.isInline ? chain[i][@"function"] : symbol.name;
+          frame.imagePath = symbol.imagePath;
+          frame.isSystem = symbol.isSystem;
+          frame.isUnknown = frame.isInline ? NO : symbol.isUnknown;
+          frame.address = symbol.address;
+          frame.start = symbol.start;
+          NSDictionary *location = [GSPSymbolicator sourceFileAndLine: chain[i][@"location"] mappings: nil];
+          if (location) frame.sourceLocation = [NSString stringWithFormat: @"%@:%@", location[@"path"], location[@"line"]];
+          [expanded addObject: frame];
+        }
+    }
+  return expanded;
 }
 
 - (NSArray *) addressesForStack: (uint32_t)stack
