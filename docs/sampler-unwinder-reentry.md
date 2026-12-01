@@ -147,3 +147,12 @@ a public allocator function:
 
 Replacement allocators and other locks inside libunwind are also outside the
 guard.
+
+Threads created through another `pthread_create` interposer (sanitizers,
+`RTLD_NEXT` callers) can deadlock on first allocation inside
+`pthread_getattr_np` when Allocations is recorded. glibc holds the thread's
+internal lock while `pthread_getattr_np` calls `realloc`; if the agent has not
+registered the thread yet, its allocation hook registers it and calls
+`pthread_getattr_np` again on the same lock. Threads created through the
+ordinary `pthread_create` are registered by the agent's trampoline before they
+run, so they are not affected. This is planned for v0.1.10.
