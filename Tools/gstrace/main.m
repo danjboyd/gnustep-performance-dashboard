@@ -61,8 +61,9 @@ usage(void)
 #endif
       @"    --sample-interval <dur>  Time Profiler interval (default 1ms)\n"
       @"    --leak-interval <secs>   seconds between leak checks (default 10)\n"
-      @"    --force                 replace only an existing marked gstrace bundle\n"
       @"    --force                  replace an existing marked gstrace bundle\n"
+      @"                            (bundles recorded before v0.1.10 have no marker;\n"
+      @"                            remove those by hand)\n"
       @"    --inherit-stderr         give the target gstrace's stderr (a TTY stays a TTY);\n"
       @"                            the start-failure stderr tail is then unavailable\n"
       @"    --follow-children        also record processes the target launches\n"

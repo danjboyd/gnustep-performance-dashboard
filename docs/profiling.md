@@ -419,5 +419,5 @@ Use `gstrace record -o existing.gstrace --force --launch ./MyApp` to replace
 an existing recording. Replacement requires a directory with a regular
 `Info.plist`, `FormatVersion = 1`, and the Performance Dashboard
 `TraceBundleKind` marker. Symlinks, arbitrary directories, and older bundles
-without that marker are refused. Rename or remove an older bundle yourself
-if you intend to reuse its path.
+without that marker are refused. Bundles recorded before v0.1.10 have no
+marker and must be removed by hand if you intend to reuse their path.
