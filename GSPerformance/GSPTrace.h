@@ -178,6 +178,7 @@ typedef struct GSPIOEvent
 
 @property (nonatomic, readonly) NSDictionary *threads;   /* NSNumber tid -> GSPThreadInfo */
 @property (nonatomic, readonly) NSArray *images;         /* GSPImage, by start */
+@property (nonatomic, readonly) NSArray *unmatchedSignpostEnds; /* end markers with no begin */
 @property (nonatomic, readonly) NSArray *signposts;      /* GSPSignpost, by begin */
 @property (nonatomic, readonly) NSArray *logMessages;
 @property (nonatomic, readonly) NSArray *leakSnapshots;  /* GSPLeakSnapshot */

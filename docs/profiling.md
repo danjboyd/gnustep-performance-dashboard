@@ -220,3 +220,94 @@ requests for the same image are serialized independently. CLI and existing
 background analysis workers use synchronous lookup. Stale worker results are
 discarded after image invalidation, and failed queries do not create an
 automatic GUI retry loop. Windows pipe I/O still requires native validation.
+
+## Measure phases with signposts
+
+Give phases stable names so recordings can be compared across builds. A
+Trellis-style render pass can mark a containing `Frame` and its `Style`,
+`Layout` and `Draw` phases:
+
+```objc
+os_log_t phases = os_log_create("com.example.renderer", "Phases");
+os_signpost_id_t frame = os_signpost_id_generate(phases);
+os_signpost_interval_begin(phases, frame, "Frame", "");
+os_signpost_id_t style = os_signpost_id_generate(phases);
+os_signpost_interval_begin(phases, style, "Style", "");
+updateStyles();
+os_signpost_interval_end(phases, style, "Style", "");
+os_signpost_id_t layout = os_signpost_id_generate(phases);
+os_signpost_interval_begin(phases, layout, "Layout", "");
+layoutTree();
+os_signpost_interval_end(phases, layout, "Layout", "");
+os_signpost_id_t draw = os_signpost_id_generate(phases);
+os_signpost_interval_begin(phases, draw, "Draw", "");
+drawTree();
+os_signpost_interval_end(phases, draw, "Draw", "");
+os_signpost_interval_end(phases, frame, "Frame", "");
+```
+
+Record Points of Interest together with Time Profiler and Allocations to
+correlate phases with CPU and allocation events:
+
+```sh
+gstrace record --instrument points-of-interest --instrument time-profiler \
+  --instrument allocations --launch ./renderer
+gstrace report run.gstrace signposts --rollup --sort p95
+gstrace report run.gstrace signposts --rollup --exclusive --thread main --range 1.0-2.0
+gstrace export run.gstrace --format csv --table signpost-rollup -o phases.csv
+gstrace diff before.gstrace after.gstrace --kind signposts --fail-above 10
+```
+
+Each `(subsystem, category, name)` row contains interval count, total, mean,
+p50, p95, maximum and minimum duration. Percentiles use nearest rank:
+`ceil(count * percentile / 100)`, counting from one. For small groups p95
+can therefore equal the maximum. Zero-duration intervals remain in the
+count and distribution. `--sort` accepts `total` (default), `p95`, `max`
+and `count`. `--limit` limits displayed rows.
+
+Intervals use half-open windows `[begin, end)`. An allocation, CPU sample or
+event exactly at the begin belongs to the interval; one exactly at the end
+does not. The recording's final zero-duration intervals are still counted.
+`--range` clips overlapping intervals before duration statistics and work
+metrics are calculated, and reports the number clipped. `--thread` selects
+intervals by their begin thread; the own-thread CPU column uses that thread.
+The all-thread column continues to include other recorded threads in the
+selected intervals. Cross-thread begin/end pairs keep the begin thread as
+their owner.
+
+CPU columns are sampled milliseconds: CPU sample weights multiplied by the
+recorded CPU interval. Wall samples are excluded. Weights belong to their
+sample timestamps and are not prorated at range edges. Parallel CPU time can
+exceed wall duration. Allocation count and bytes count allocation events,
+including reallocations at their new size; they are not live-heap growth,
+and frees do not subtract from them. CPU and allocation fields are marked
+unavailable when the recording cannot establish that they were captured.
+Known recorded zero work is shown as zero.
+
+Inclusive rollups count nested work in each containing interval.
+`--exclusive` subtracts the union of strictly contained intervals on the
+same begin thread from duration, CPU, allocations and event counts. Two
+levels of nesting are subtracted once, and overlapping child windows are
+merged. Equal-boundary intervals are peers; partially crossing spans are
+not parent/child. Named signpost events from all threads are counted in
+the remaining windows. All-thread CPU, allocations and events are temporal
+correlations, so unrelated concurrent work can appear in a phase.
+
+Unmatched end markers are retained and reported, including rows with no
+matched interval. Unmatched begins are truncated at the process's last
+recorded timestamp and counted as truncated intervals. Their observed
+durations enter the distribution; their true duration remains unknown.
+The rollup header and CSV include clipped, unmatched-begin, unmatched-end
+and truncated counts. The CSV table exports whole-process inclusive
+rollups, integer duration nanoseconds, sampled CPU milliseconds, recorded
+capability flags, allocation fields and an `events_json` name/count object.
+
+`diff --kind signposts` now compares **per-name p95**, replacing its earlier
+mean-duration comparison. Count and total duration appear alongside p95.
+`--fail-above` checks every name's p95 even when `--limit` hides a row; a
+new name with positive p95 also fails a finite threshold. A count or total
+increase alone does not fail this gate. The framework's whole-trace
+signpost comparison value is the pooled interval p95, not a sum of phase
+percentiles. Phase rollups do not change the trace format or the recording
+agent. The optional in-app rollup table is deferred; existing Points of
+Interest views remain available.

@@ -5,7 +5,7 @@
    chrome     Chrome Trace Event JSON: opens in Perfetto UI and chrome://tracing
    speedscope speedscope.app sampled profiles, one per thread
    collapsed  folded stacks for flamegraph.pl / inferno
-   csv        one table (samples, allocations, signposts, hangs, leaks) */
+   csv        one table (samples, allocations, signposts, signpost-rollup, hangs, leaks) */
 
 #import <Foundation/Foundation.h>
 

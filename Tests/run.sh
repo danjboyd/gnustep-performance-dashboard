@@ -114,6 +114,13 @@ if [ "$(uname -s)" = Linux ]; then
     fail "task launch descriptor handoff"
   fi
 
+  echo "== Signpost phase rollups and p95 comparison"
+  if python3 "$ROOT/Tests/signpost-rollup-checks.py" >"$OUT/signpost-rollup.log" 2>&1; then
+    pass "signpost rollups: exact nested metrics, clipping, diagnostics, CSV and p95 gates"
+  else
+    cat "$OUT/signpost-rollup.log"
+    fail "signpost rollups"
+  fi
   echo "== Source-line reports and persistent symbolication"
   if python3 "$ROOT/Tests/source-line-checks.py" >"$OUT/source-lines.log" 2>&1; then
     pass "source lines: reports, per-line self attribution and persistent helper failure paths"

@@ -66,6 +66,7 @@ NSString * const GSPTraceErrorDomain = @"GSPTraceErrorDomain";
 /* Raw signpost record kept until intervals are matched. */
 typedef struct raw_signpost
 {
+  uint64_t ordinal; /* stable stream order for equal timestamps */
   GSPTime time;
   uint64_t spid;
   uint32_t tid;
@@ -115,6 +116,7 @@ typedef struct pending_ref
   NSMutableDictionary *_strings;   /* NSNumber -> NSString */
   NSMutableDictionary *_methods;
   NSMutableArray *_signposts;
+  NSMutableArray *_unmatchedSignpostEnds;
   NSMutableArray *_logs;
   NSMutableArray *_snapshots;
   NSMutableArray *_zombies;
@@ -176,6 +178,7 @@ typedef struct pending_ref
       _strings = [NSMutableDictionary dictionary];
       _methods = [NSMutableDictionary dictionary];
       _signposts = [NSMutableArray array];
+      _unmatchedSignpostEnds = [NSMutableArray array];
       _logs = [NSMutableArray array];
       _snapshots = [NSMutableArray array];
       _diagnostics = [NSMutableArray array];
@@ -228,6 +231,7 @@ typedef struct pending_ref
 - (NSDictionary *) threads { return _threads; }
 - (NSArray *) images { return _images; }
 - (NSArray *) signposts { return _signposts; }
+- (NSArray *) unmatchedSignpostEnds { return _unmatchedSignpostEnds; }
 - (NSArray *) logMessages { return _logs; }
 - (NSArray *) leakSnapshots { return _snapshots; }
 - (NSArray *) zombies { return _zombies; }
@@ -592,6 +596,7 @@ payload_string(const uint8_t *p, size_t max)
             {
               GROW(_rawSignposts, _rawCount, _rawCap, raw_signpost);
               raw_signpost *rs = &_rawSignposts[_rawCount++];
+              rs->ordinal = _rawCount;
               rs->time = r->time;
               rs->spid = sp->signpost_id;
               rs->tid = r->tid;
@@ -959,14 +964,15 @@ compare_raw_signposts(const void *a, const void *b)
   const raw_signpost *x = a, *y = b;
   if (x->time != y->time)
     return x->time < y->time ? -1 : 1;
-  /* at equal times, ends before begins so zero-length nesting works */
-  return (int)y->kind - (int)x->kind;
+  /* Preserve file order: a zero-duration begin/end pair must still match. */
+  return x->ordinal < y->ordinal ? -1 : x->ordinal > y->ordinal;
 }
 
 - (void) matchSignposts
 {
   NSMutableDictionary *open = [NSMutableDictionary dictionary];
   NSMutableArray *result = [NSMutableArray array];
+  [_unmatchedSignpostEnds removeAllObjects];
 
   if (_rawCount > 1)
     qsort(_rawSignposts, _rawCount, sizeof(raw_signpost), compare_raw_signposts);
@@ -1006,7 +1012,13 @@ compare_raw_signposts(const void *a, const void *b)
           NSMutableArray *stack = [open objectForKey: key];
           GSPSignpost *s = [stack lastObject];
           if (s == nil)
-            continue;   /* end without begin (recording started late) */
+            {
+              GSPSignpost *unmatched = [self signpostFrom: r];
+              unmatched.endTime = r->time;
+              unmatched.endMessage = msg;
+              [_unmatchedSignpostEnds addObject: unmatched];
+              continue;
+            }
           [stack removeLastObject];
           s.endTime = r->time;
           s.endMessage = msg;

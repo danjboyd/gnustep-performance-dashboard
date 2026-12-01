@@ -164,6 +164,30 @@ typedef struct GSPAllocationRecord
 @property (nonatomic) BOOL isEvent;
 @end
 
+/* Durations stay in integer ns; p50/p95 use nearest-rank percentiles.
+   CPU values are weighted sampled ms, not scheduled elapsed time. */
+@interface GSPSignpostRollup : NSObject
+@property (nonatomic, copy) NSString *subsystem, *category, *name;
+@property (nonatomic) uint64_t count, totalNS, minNS, maxNS, p50NS, p95NS;
+@property (nonatomic, readonly) double meanNS;
+@property (nonatomic) uint64_t clippedCount, truncatedCount, unmatchedEndCount;
+@property (nonatomic) double cpuAllMilliseconds, cpuOwnMilliseconds;
+@property (nonatomic) uint64_t allocationCount, allocationBytes;
+@property (nonatomic, copy) NSDictionary *eventCounts;
+@property (nonatomic, readonly) NSArray *identity;
+@end
+
+@interface GSPSignpostRollupAnalysis : NSObject
+- (instancetype) initWithTrace: (GSPTrace *)trace process: (GSPProcess *)process
+                         start: (GSPTime)start end: (GSPTime)end
+                       threads: (NSSet *)threads exclusive: (BOOL)exclusive;
+@property (nonatomic, readonly) NSArray *rows; /* default total descending */
+@property (nonatomic, readonly) BOOL allocationsRecorded, cpuRecorded;
+@property (nonatomic, readonly) uint64_t clippedCount, truncatedCount, unmatchedEndCount;
+@property (nonatomic, readonly) uint64_t overallP95NS;
+- (NSArray *) rowsSortedBy: (NSString *)sort; /* total, count, p95, max */
+@end
+
 @interface GSPSignpostAnalysis : NSObject
 + (NSArray *) summariesForSignposts: (NSArray *)signposts;  /* GSPSignpostSummary */
 + (NSArray *) signposts: (NSArray *)signposts from: (GSPTime)start to: (GSPTime)end;

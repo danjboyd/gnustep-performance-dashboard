@@ -13,6 +13,7 @@ libGSPerformance_OBJC_FILES = \
   GSPSourceResolver.m \
   GSPCallTree.m \
   GSPAnalysis.m \
+  GSPSignpostRollup.m \
   GSPInstruments.m \
   GSPRecorder.m \
   GSPChildTask.m \
