@@ -10,7 +10,12 @@ CLI=ROOT/'Tools/gstrace/obj/gstrace'
 FIXTURE=Path(os.environ.get('PD_DISPLAY_FIXTURE',ROOT/'Tests/out/display-cycle-fixture'))
 
 def run(*args):
-    p=subprocess.run([str(x) for x in args],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+    # Bounded like the L6 welcome checks: a GUI fixture must never block the suite.
+    try:
+        p=subprocess.run([str(x) for x in args],text=True,stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT,timeout=90)
+    except subprocess.TimeoutExpired as e:
+        raise AssertionError((args,'timed out after 90 s',e.stdout))
     if p.returncode: raise AssertionError((args,p.returncode,p.stdout))
     return p.stdout
 

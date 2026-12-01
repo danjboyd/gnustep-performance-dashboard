@@ -151,11 +151,18 @@ int main(int argc, char **argv)
       printf("storm fast=4 slow=1 invalidations=35 wall_ns=%llu begin_ns=%llu end_ns=%llu\n", (unsigned long long)wall, (unsigned long long)t, (unsigned long long)(t + wall));
       [controller storm: nil]; [window displayIfNeeded];
       if (fast_draws - fast0 != 8 || slow_draws - slow0 != 2) return 13;
-      if (argc > 1)
+      /* The screenshot is evidence only; counts and timings do not depend on
+         it. Check the tool first: a failed NSTask launch raises, and an
+         uncaught exception opens a modal panel nothing dismisses on Xvfb. */
+      if (argc > 1 && ![[NSFileManager defaultManager] isExecutableFileAtPath: @"/usr/bin/import"])
+        printf("screenshot skipped: /usr/bin/import (ImageMagick) not installed\n");
+      else if (argc > 1)
         {
           NSTask *shot = [NSTask new]; shot.launchPath = @"/usr/bin/import";
           shot.arguments = @[@"-window", @"root", [NSString stringWithUTF8String: argv[1]]];
-          [shot launch]; [shot waitUntilExit]; if (shot.terminationStatus) return 14;
+          @try { [shot launch]; [shot waitUntilExit]; }
+          @catch (NSException *e) { fprintf(stderr, "screenshot launch failed: %s\n", e.reason.UTF8String); return 14; }
+          if (shot.terminationStatus) return 14;
         }
       NSWindow *recovery = [[NSWindow alloc] initWithContentRect: NSMakeRect(680,60,160,160)
         styleMask: NSTitledWindowMask backing: NSBackingStoreBuffered defer: NO];

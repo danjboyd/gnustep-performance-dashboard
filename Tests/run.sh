@@ -393,7 +393,8 @@ if [ "${SKIP_GUI:-0}" != 1 ] && command -v Xvfb >/dev/null 2>&1; then
     fi
   fi
   if [ "$(uname -s)" = Linux ]; then
-    if DISPLAY="$DISP" PD_OWNED_XVFB_PID="$xvfb_pid" bash "$ROOT/Tests/display-cycle-checks.sh" >"$OUT/display-cycle.log" 2>&1; then
+    if DISPLAY="$DISP" PD_OWNED_XVFB_PID="$xvfb_pid" timeout --signal=TERM --kill-after=5s 180s \
+        bash "$ROOT/Tests/display-cycle-checks.sh" >"$OUT/display-cycle.log" 2>&1; then
       cat "$OUT/display-cycle.log"
       pass "Display Cycle: exact storm, event-to-paint, disabled hooks and overhead in both themes"
     else

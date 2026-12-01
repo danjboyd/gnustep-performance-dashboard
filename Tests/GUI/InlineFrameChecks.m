@@ -49,10 +49,14 @@ int main(int argc, char **argv)
           if (event) [NSApp sendEvent: event];
         }
       [NSApp updateWindows];
+      /* A failed NSTask launch raises; uncaught, it opens a modal panel. */
+      if (![[NSFileManager defaultManager] isExecutableFileAtPath: @"/usr/bin/import"])
+        { fprintf(stderr, "inline GUI screenshot requires /usr/bin/import (ImageMagick)\n"); return 6; }
       NSTask *shot = [NSTask new];
       shot.launchPath = @"/usr/bin/import";
       shot.arguments = @[@"-window", @"root", [NSString stringWithUTF8String: argv[2]]];
-      [shot launch]; [shot waitUntilExit];
+      @try { [shot launch]; [shot waitUntilExit]; }
+      @catch (NSException *e) { return 6; }
       if (shot.terminationStatus) return 6;
       GSPTrace *freshTrace = [GSPTrace traceWithPath: [NSString stringWithUTF8String: argv[1]] error: NULL];
       PDDetailController *detail = [[PDDetailController alloc] initWithFrame: NSMakeRect(0, 0, 760, 500) inspector: inspector];

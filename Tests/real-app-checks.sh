@@ -5,6 +5,7 @@ set -euo pipefail
 screenshot_app=$(realpath "$1")
 lindirstat_app=$(realpath "$2")
 [ -x "$screenshot_app" ] && [ -x "$lindirstat_app" ]
+command -v import >/dev/null || { echo "real-app checks require import (ImageMagick)" >&2; exit 1; }
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out=${GSP_TEST_OUTPUT:-$root/Tests/out/real-apps}
 mkdir -p "$out/defaults" "$out/tree"
