@@ -402,6 +402,14 @@ subclasses or filter message dispatch. Attach, 32-bit recording and Windows
 recording are unsupported; existing display traces can still be analyzed.
 Caller-stack sampling and a dedicated GUI track are deferred.
 
+A GNUstep theme can replace one of the hooked methods when it activates
+(Adwaita overrides `-[NSApplication sendEvent:]`). The agent checks the hooks
+on every writer poll (at most 20 ms apart) and reinstalls a replaced one in
+front of the theme's implementation, recording a `hooks-reinstalled`
+diagnostic; events in that short window are not recorded. A theme override
+that calls the hook it replaced is forwarded to the original implementation,
+so each event is still recorded once.
+
 If launch recording fails before the agent creates a process stream,
 `gstrace record` reports the target's exit code or signal and repeats up to
 20 stderr lines (at most 16 KiB). Stderr still appears live; this diagnostic

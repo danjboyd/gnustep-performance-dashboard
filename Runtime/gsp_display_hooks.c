@@ -43,6 +43,32 @@ static atomic_int ready;
 static atomic_uint_fast64_t sequence;
 static GSP_TLS unsigned invalidation_depth;
 static GSP_TLS unsigned pass_depth;
+/* Hooked methods, in install order: view display, window display pass,
+   setNeedsDisplay:, setNeedsDisplayInRect:, sendEvent:. Another component
+   can swap the same Method's IMP after we install (GSTheme -activate does,
+   for a theme's _override<Class>Method_ methods). The writer reconciles:
+   the foreign IMP becomes the forward target and the hook is reinstalled.
+   If that foreign IMP had saved our hook as its "original", it calls back
+   into the hook for the same receiver; such a re-entry goes straight to the
+   original IMP from first install, so the chain neither loops nor counts
+   twice. */
+enum { HOOK_VIEW, HOOK_WINDOW, HOOK_FLAG, HOOK_RECT, HOOK_EVENT, HOOK_COUNT };
+static method hooked[HOOK_COUNT];
+static implementation hook_imps[HOOK_COUNT], first_original[HOOK_COUNT];
+static const char *hook_names[HOOK_COUNT];
+static GSP_TLS object active_receiver[HOOK_COUNT];
+#define FORWARD(variable) __atomic_load_n(&(variable), __ATOMIC_ACQUIRE)
+
+typedef struct reentry_scope { unsigned index; object previous; } reentry_scope;
+static void
+reentry_leave(reentry_scope *scope)
+{
+  active_receiver[scope->index] = scope->previous;
+}
+/* Enter a hook for a receiver; the scope restores the previous receiver. */
+#define REENTRY_ENTER(index, self) \
+  reentry_scope reentry __attribute__((cleanup(reentry_leave))) = { index, active_receiver[index] }; \
+  active_receiver[index] = (self)
 /* Thread-local cache avoids interning (and its lock) on warm view paths. */
 static GSP_TLS struct { object cls; uint32_t name; } class_cache[64];
 
@@ -101,57 +127,128 @@ depth_leave(unsigned **depth)
 static void
 hook_view(object self, selector cmd, display_rect rect, object context)
 {
-  uint64_t ident = atomic_fetch_add_explicit(&sequence, 1, memory_order_relaxed) + 1;
-  uint32_t name = name_for(self);
-  char message[71];
-  rect_message(rect, message);
-  emit(GSP_SIGNPOST_BEGIN, ident, 0, name, message, 70);
-  display_scope scope __attribute__((cleanup(end_scope))) = { ident, 0, name };
-  view_display(self, cmd, rect, context);
+  if (active_receiver[HOOK_VIEW] == self)
+    {
+      /* A wrapper that saved this hook as its original: go straight to
+         the IMP from first install, once, without a second interval. */
+      ((void (*)(object, selector, display_rect, object))first_original[HOOK_VIEW])(self, cmd, rect, context);
+      return;
+    }
+  REENTRY_ENTER(HOOK_VIEW, self);
+  {
+    uint64_t ident = atomic_fetch_add_explicit(&sequence, 1, memory_order_relaxed) + 1;
+    uint32_t name = name_for(self);
+    char message[71];
+    rect_message(rect, message);
+    emit(GSP_SIGNPOST_BEGIN, ident, 0, name, message, 70);
+    display_scope scope __attribute__((cleanup(end_scope))) = { ident, 0, name };
+    FORWARD(view_display)(self, cmd, rect, context);
+  }
 }
 
 static void
 hook_window(object self, selector cmd)
 {
-  /* Nested superclass forwarding is part of the outer pass. */
-  unsigned *depth __attribute__((cleanup(depth_leave))) = &pass_depth;
-  if (pass_depth++) { window_display(self, cmd); return; }
-  uint64_t ident = atomic_fetch_add_explicit(&sequence, 1, memory_order_relaxed) + 1;
-  uint32_t name = name_for(self);
-  emit(GSP_SIGNPOST_BEGIN, ident, 1, name, "", 0);
-  display_scope scope __attribute__((cleanup(end_scope))) = { ident, 1, name };
-  window_display(self, cmd);
+  if (active_receiver[HOOK_WINDOW] == self)
+    {
+      /* A wrapper that saved this hook as its original: go straight to
+         the IMP from first install, once, without a second interval. */
+      ((void (*)(object, selector))first_original[HOOK_WINDOW])(self, cmd);
+      return;
+    }
+  REENTRY_ENTER(HOOK_WINDOW, self);
+  {
+    /* Nested superclass forwarding is part of the outer pass. */
+    unsigned *depth __attribute__((cleanup(depth_leave))) = &pass_depth;
+    if (pass_depth++) { FORWARD(window_display)(self, cmd); return; }
+    uint64_t ident = atomic_fetch_add_explicit(&sequence, 1, memory_order_relaxed) + 1;
+    uint32_t name = name_for(self);
+    emit(GSP_SIGNPOST_BEGIN, ident, 1, name, "", 0);
+    display_scope scope __attribute__((cleanup(end_scope))) = { ident, 1, name };
+    FORWARD(window_display)(self, cmd);
+  }
 }
 
 static void
 hook_flag(object self, selector cmd, unsigned char flag)
 {
-  unsigned *depth __attribute__((cleanup(depth_leave))) = &invalidation_depth;
-  if (!invalidation_depth++ && flag)
-    emit(GSP_SIGNPOST_EVENT, 0, 2, name_for(self), "", 0);
-  invalidate_flag(self, cmd, flag);
-
+  if (active_receiver[HOOK_FLAG] == self)
+    {
+      /* A wrapper that saved this hook as its original: go straight to
+         the IMP from first install, once, without a second interval. */
+      ((void (*)(object, selector, unsigned char))first_original[HOOK_FLAG])(self, cmd, flag);
+      return;
+    }
+  REENTRY_ENTER(HOOK_FLAG, self);
+  {
+    unsigned *depth __attribute__((cleanup(depth_leave))) = &invalidation_depth;
+    if (!invalidation_depth++ && flag)
+      emit(GSP_SIGNPOST_EVENT, 0, 2, name_for(self), "", 0);
+    FORWARD(invalidate_flag)(self, cmd, flag);
+  }
 }
+
 static void
 hook_rect(object self, selector cmd, display_rect rect)
 {
-  unsigned *depth __attribute__((cleanup(depth_leave))) = &invalidation_depth;
-  if (!invalidation_depth++)
-    emit(GSP_SIGNPOST_EVENT, 0, 2, name_for(self), "", 0);
-  invalidate_rect(self, cmd, rect);
-
+  if (active_receiver[HOOK_RECT] == self)
+    {
+      /* A wrapper that saved this hook as its original: go straight to
+         the IMP from first install, once, without a second interval. */
+      ((void (*)(object, selector, display_rect))first_original[HOOK_RECT])(self, cmd, rect);
+      return;
+    }
+  REENTRY_ENTER(HOOK_RECT, self);
+  {
+    unsigned *depth __attribute__((cleanup(depth_leave))) = &invalidation_depth;
+    if (!invalidation_depth++)
+      emit(GSP_SIGNPOST_EVENT, 0, 2, name_for(self), "", 0);
+    FORWARD(invalidate_rect)(self, cmd, rect);
+  }
 }
+
 static void
 hook_event(object self, selector cmd, object event)
 {
-  uint64_t ident = atomic_fetch_add_explicit(&sequence, 1, memory_order_relaxed) + 1;
-  char message[32];
-  unsigned long type = event ? event_type(event, type_selector) : 0;
-  int length = snprintf(message, sizeof(message), "v1 type=%lu", type);
-  uint32_t name = name_for(self);
-  emit(GSP_SIGNPOST_BEGIN, ident, 3, name, message, length);
-  display_scope scope __attribute__((cleanup(end_scope))) = { ident, 3, name };
-  send_event(self, cmd, event);
+  if (active_receiver[HOOK_EVENT] == self)
+    {
+      /* A wrapper that saved this hook as its original: go straight to
+         the IMP from first install, once, without a second interval. */
+      ((void (*)(object, selector, object))first_original[HOOK_EVENT])(self, cmd, event);
+      return;
+    }
+  REENTRY_ENTER(HOOK_EVENT, self);
+  {
+    uint64_t ident = atomic_fetch_add_explicit(&sequence, 1, memory_order_relaxed) + 1;
+    char message[32];
+    unsigned long type = event ? event_type(event, type_selector) : 0;
+    int length = snprintf(message, sizeof(message), "v1 type=%lu", type);
+    uint32_t name = name_for(self);
+    emit(GSP_SIGNPOST_BEGIN, ident, 3, name, message, length);
+    display_scope scope __attribute__((cleanup(end_scope))) = { ident, 3, name };
+    FORWARD(send_event)(self, cmd, event);
+  }
+}
+
+/* Writer thread, after install: restore any hook another component replaced
+   (the replacement becomes the forward target), at most once per poll. */
+GSP_EXPORT void
+gsp_display_reconcile(void)
+{
+  if (!atomic_load_explicit(&ready, memory_order_acquire)) return;
+  implementation *forwards[HOOK_COUNT] = { (implementation *)&view_display,
+    (implementation *)&window_display, (implementation *)&invalidate_flag,
+    (implementation *)&invalidate_rect, (implementation *)&send_event };
+  for (unsigned i = 0; i < HOOK_COUNT; i++)
+    {
+      implementation current = get_imp(hooked[i]);
+      if (!current || current == hook_imps[i]) continue;
+      __atomic_store_n(forwards[i], current, __ATOMIC_RELEASE);
+      set_imp(hooked[i], hook_imps[i]);
+      char message[96];
+      snprintf(message, sizeof(message), "v1 selector=%s", hook_names[i]);
+      api.diagnostic(subsystem, categories[4], api.intern("hooks-reinstalled"), message);
+    }
 }
 
 /* Called only by the writer after dynamic class registration. */
@@ -221,11 +318,17 @@ gsp_display_install(const gsp_display_api *callbacks)
         }
       free(loaded);
     }
-  set_imp(methods[0], (implementation)hook_view);
-  set_imp(methods[1], (implementation)hook_window);
-  set_imp(methods[2], (implementation)hook_flag);
-  set_imp(methods[3], (implementation)hook_rect);
-  set_imp(methods[4], (implementation)hook_event);
+  implementation hooks[HOOK_COUNT] = { (implementation)hook_view, (implementation)hook_window,
+    (implementation)hook_flag, (implementation)hook_rect, (implementation)hook_event };
+  for (unsigned i = 0; i < HOOK_COUNT; i++)
+    {
+      hooked[i] = methods[i];
+      hook_imps[i] = hooks[i];
+      hook_names[i] = names[i];
+      first_original[i] = get_imp(methods[i]);
+    }
+  for (unsigned i = 0; i < HOOK_COUNT; i++)
+    set_imp(methods[i], hooks[i]);
   char message[96];
   int length = snprintf(message, sizeof(message), "v1 overrides=%u", overrides);
   (void)length;

@@ -52,6 +52,19 @@ def parse_line(line):
 def report(path,*args):
     return run(CLI,'report',path,'display',*args)
 
+# A theme activating after install replaces the hooked sendEvent: IMP. The
+# writer must reinstall the hook; a wrapper that saved the hook as its
+# original must not loop or count twice. Exactly one interval per event.
+path,log=capture('theme-race',True,'--theme-race')
+assert 'theme-race a_calls=3 b_calls=3' in log,log
+names,rows,dropped=records(path)
+assert not dropped,dropped
+markers=[r for r in rows if r[2]==1 and names.get(r[5])=='event-handling' and r[7]=='v1 type=15']
+assert len(markers)==6,(len(markers),log)
+reinstalled=[r for r in rows if names.get(r[6])=='hooks-reinstalled']
+assert len(reinstalled)>=2,reinstalled
+print('theme race: hook reinstalled after replacement; 6 marker events, one interval each',flush=True)
+
 for theme in ['Adwaita','Sombre']:
     path,log=capture(theme,True,OUT/(theme+'.png'),theme=theme)
     names,rows,dropped=records(path)

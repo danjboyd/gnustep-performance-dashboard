@@ -9,6 +9,7 @@
 static atomic_int ready;
 static void *companion;
 static int (*install)(const gsp_display_api *);
+static void (*reconcile)(void);
 static bool failed;
 
 static void
@@ -42,7 +43,9 @@ gsp_agent_display_ready(void)
 void
 gsp_display_poll(void)
 {
-  if (!gsp_cfg.display || atomic_load(&ready) || failed) return;
+  if (!gsp_cfg.display || failed) return;
+  /* A theme can replace a hooked IMP after install; restore it each poll. */
+  if (atomic_load(&ready)) { if (reconcile) reconcile(); return; }
   if (!companion)
     {
       Dl_info info;
@@ -54,6 +57,7 @@ gsp_display_poll(void)
       snprintf(slash + 1, sizeof(path) - (size_t)(slash + 1 - path), "libgsperf-display.so");
       companion = dlopen(path, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
       if (companion) install = dlsym(companion, "gsp_display_install");
+      if (companion) reconcile = dlsym(companion, "gsp_display_reconcile");
       if (!install)
         {
           failed = true;

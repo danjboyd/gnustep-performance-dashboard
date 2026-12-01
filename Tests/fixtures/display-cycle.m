@@ -98,6 +98,42 @@ static void benchmark(BOOL enabled)
     enabled, count, display_ns / count, invalidation_ns / count);
 }
 
+/* Theme-style IMP replacement after the hooks are installed (GSTheme
+   -activate uses method_setImplementation on the hooked Method). */
+static unsigned theme_a_calls, theme_b_calls;
+static IMP theme_b_saved;
+static void theme_a_send_event(id self, SEL cmd, NSEvent *event) { theme_a_calls++; }
+static void theme_b_send_event(id self, SEL cmd, NSEvent *event)
+{
+  theme_b_calls++;
+  ((void (*)(id, SEL, NSEvent *))theme_b_saved)(self, cmd, event);
+}
+static void run_for(double seconds)
+{
+  [[NSRunLoop currentRunLoop] runUntilDate: [NSDate dateWithTimeIntervalSinceNow: seconds]];
+}
+static void send_marker_events(unsigned count)
+{
+  for (unsigned i = 0; i < count; i++)
+    [NSApp sendEvent: [NSEvent otherEventWithType: NSApplicationDefined location: NSZeroPoint
+      modifierFlags: 0 timestamp: 0 windowNumber: 0 context: nil subtype: 7 data1: 0 data2: 0]];
+}
+static int theme_race(void)
+{
+  Method m = class_getInstanceMethod([NSApplication class], @selector(sendEvent:));
+  /* A: the replacement drops the hook and never calls it. */
+  method_setImplementation(m, (IMP)theme_a_send_event);
+  run_for(0.2);   /* The writer reconciles at least every 20 ms. */
+  send_marker_events(3);
+  /* B: the replacement saved the (reinstalled) hook as its original. */
+  theme_b_saved = method_getImplementation(m);
+  method_setImplementation(m, (IMP)theme_b_send_event);
+  run_for(0.2);
+  send_marker_events(3);
+  printf("theme-race a_calls=%u b_calls=%u\n", theme_a_calls, theme_b_calls);
+  return theme_a_calls == 3 && theme_b_calls == 3 ? 0 : 16;
+}
+
 int main(int argc, char **argv)
 {
   @autoreleasepool
@@ -114,6 +150,7 @@ int main(int argc, char **argv)
       if (agentIMP != enabled) return 11;
       if (!enabled && dlopen("libgsperf-display.so", RTLD_NOLOAD | RTLD_NOW)) return 15;
       if (argc > 1 && !strcmp(argv[1], "benchmark")) { benchmark(enabled); return 0; }
+      if (argc > 1 && !strcmp(argv[1], "--theme-race")) return theme_race();
       PDStormWindow *window = [[PDStormWindow alloc] initWithContentRect: NSMakeRect(60,60,560,360)
         styleMask: NSTitledWindowMask | NSClosableWindowMask backing: NSBackingStoreBuffered defer: NO];
       window.title = @"Display Cycle deterministic storm";
