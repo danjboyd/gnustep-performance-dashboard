@@ -9,6 +9,30 @@
   checks, and combined artifact validation. Windows binary release acceptance
   remains in progress; see [the v0.1.1 plan](docs/v0.1.1-plan.md).
 
+## 0.1.9 (in preparation)
+
+- Add opt-in Linux blocked-thread stacks with `--wall-threads blocked`,
+  separate FULL/PARTIAL attribution, and a bounded rotating unwind budget.
+  Deeper waits after `siglongjmp` can retain stale FULL attribution; deeper
+  raw-syscall recursion remains uncertified.
+- Add Linux thread-state poll observations and thread selectors. Attribute
+  sampled running and observed blocked work to server threads; retain the
+  existing main-thread Hangs semantics.
+- Resolve authoritative DT_DEBUG loader state in affected non-PIE targets
+  and avoid sampler allocator/live-mutex deadlocks with counted fallbacks.
+- Support the Linux aarch64 CLI and recording agent. No aarch64 AppImage is
+  included in this release's Linux x86_64 asset set.
+- Verify hosted inventories and feeds against explicit architecture, platform,
+  hashes and payload identities; retain the seven-file x86_64 release set.
+- Avoid sampler re-entry into allocator and live-mutex critical sections with
+  counted frame-pointer fallbacks. See the release notes for remaining limits.
+- Known limit: With Allocations recorded, threads created through another
+  pthread_create interposer (e.g. sanitizers) can deadlock on their first
+  allocation; fixed in v0.1.10.
+
+See [the v0.1.9 release notes](docs/releases/v0.1.9.md) for scope, limitations
+and planned assets. Release integration does not authorize publication.
+
 ## 0.1.0
 
 The first binary release supports Debian 13 amd64. Windows code and CI are

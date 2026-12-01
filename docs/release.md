@@ -20,6 +20,14 @@ recording prerequisites, including host libunwind and binutils.
 
 ## Local gates and packaging
 
+The v0.1.9 integration derives its product identity from the package manifest
+and retains the v0.1.8 application review binding: the SDK patch set and
+applied staging source are unchanged. Its release inventory remains the
+seven-file Linux x86_64 set. Linux aarch64 CLI/agent support and a verifier
+that understands multiple architectures do not imply an aarch64 AppImage.
+See [the v0.1.9 draft notes](releases/v0.1.9.md) for the recording scope and
+known limitations.
+
 The v0.1.8 welcome-window work adds the pinned `gnustep-trellis` checkout from
 `packaging/release-inputs.json`. `package-build.sh` builds it separately with
 ARC and `hot_reload=no`, and writes a receipt for both shared libraries.
