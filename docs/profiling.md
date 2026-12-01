@@ -311,3 +311,80 @@ signpost comparison value is the pooled interval p95, not a sum of phase
 percentiles. Phase rollups do not change the trace format or the recording
 agent. The optional in-app rollup table is deferred; existing Points of
 Interest views remain available.
+
+### Inspect event-to-paint latency and redraw storms
+
+On 64-bit GNUstep/Linux, launch with the **Display Cycle** template or add
+`--instrument display`. For example:
+
+```sh
+gstrace record --template 'Display Cycle' --output ui.gstrace --launch ./MyApp
+gstrace report ui.gstrace display --limit 20
+gstrace report ui.gstrace signposts --rollup --exclusive
+```
+
+The headline latency runs from main-thread `NSApplication sendEvent:` entry
+through the end of the first `NSWindow displayIfNeeded` pass whose entry
+follows that event handler's return. Each pending event gets that next pass;
+several events may share one pass. A synchronous paint inside an event
+handler is included in event handling time, but does not consume the next
+pass. A pass can be an inexpensive no-op. These are application display
+boundaries, not compositor presentation or proof that a pixel changed.
+Events without a subsequent complete pass are counted separately and do not
+enter latency percentiles. Main-thread passes without a pending completed
+event have separate unattributed-pass statistics. No idle wait is called a
+stall, and no backend wait or run-loop observer is interposed.
+
+Invalidations count outermost `setNeedsDisplay:YES` and
+`setNeedsDisplayInRect:` requests on each thread. Calls with `NO` are not
+redraw requests; forwarding and ancestor propagation inside another request
+are suppressed. The optional companion closes intervals and restores its
+recursion state even when a draw throws an Objective-C exception.
+
+The report lists worst latencies with event type, event handling and display
+time, view display calls, invalidations and requested area. Per-class totals
+include inclusive and exclusive display time; passes show their redraw work.
+These are **view display calls**, a proxy for draw work, not exact isolated
+`drawRect:` calls. The hooked base method is
+`NSView displayRectIgnoringOpacity:inContext:`: its duration includes focus,
+drawing, and traversal of descendants. Exclusive time subtracts nested view
+display intervals on the same thread. Empty rectangles or views that cannot
+draw may still enter the method. Requested area is the supplied positive
+width times height, before internal clipping; overlapping and repeated areas
+are counted again. It is not a count of unique painted pixels.
+
+Invalidations count outermost `setNeedsDisplay:YES` and
+`setNeedsDisplayInRect:` calls by receiver class. Calls to clear the flag are
+ignored; propagation and forwarding nested inside an invalidation are
+suppressed, so one caller request counts once. Zero/empty rect requests are
+still requests. View totals include selected threads; event-to-paint metrics
+use only the process main thread. `--thread` restricts the selection and
+`--range` includes only complete intervals fully contained in the half-open
+selection, without clipping their durations. Percentiles use nearest rank.
+
+Records reuse ordinary signposts in subsystem `gsperf.display`, categories
+`event-handling`, `display-pass`, `view-display`, `invalidation`, and
+`diagnostic`. Interval names are receiver classes. Rect messages contain
+`v1 ` followed by four fixed-width hexadecimal IEEE754 binary64 bit patterns
+(x, y, width, height), separated by commas; event messages contain
+`v1 type=N`. No trace-format addition is required. Existing signpost rollups
+also work; their exclusive mode subtracts all contained signpost intervals,
+whereas the display report subtracts only descendant view display work.
+
+When disabled, no display IMP is replaced and the optional display companion
+is not loaded. When enabled, the writer installs base-method hooks once GUI
+classes are registered; the `hooks-installed` diagnostic marks the start of
+coverage. Early startup work before that marker is not covered. The preload
+agent stays libc-only; the optional `libgsperf-display.so` uses the platform
+unwind runtime to close scopes and restore nesting after exceptions. Both
+libraries must be installed together. Failure to load the companion is shown
+as `hooks-unavailable` / `hook_status=unavailable` in the report.
+
+Subclasses overriding the base display method can bypass its hook (unless
+they call `super`). Loaded direct overrides are counted once at installation,
+without replacing them; later dynamic classes and later method replacements
+are not rescanned. The same base-hook limitation applies to overrides of the
+other hooked selectors. The instrument does not enumerate and swizzle view
+subclasses or filter message dispatch. Attach, 32-bit recording and Windows
+recording are unsupported; existing display traces can still be analyzed.
+Caller-stack sampling and a dedicated GUI track are deferred.

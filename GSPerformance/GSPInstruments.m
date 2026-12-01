@@ -10,6 +10,7 @@ NSString * const GSPInstrumentLeaks = @"leaks";
 NSString * const GSPInstrumentZombies = @"zombies";
 NSString * const GSPInstrumentSystemProfiler = @"system-time-profiler";
 NSString * const GSPInstrumentFileActivity = @"file-activity";
+NSString * const GSPInstrumentDisplay = @"display";
 NSString * const GSPInstrumentNetwork = @"network";
 
 static GSPInstrument *
@@ -56,6 +57,9 @@ make_instrument(NSString *ident, NSString *name, NSString *summary,
         NO, YES, NO),
       make_instrument(GSPInstrumentFileActivity, @"File Activity",
         @"Records file opens, reads, writes and syncs with their durations and call stacks.",
+        NO, YES, NO),
+      make_instrument(GSPInstrumentDisplay, @"Display Cycle",
+        @"GNUstep event-to-paint latency, view display intervals and invalidations (Linux).",
         NO, YES, NO),
       make_instrument(GSPInstrumentNetwork, @"Network",
         @"Records connections and bytes sent and received per peer, with call stacks.",
@@ -119,6 +123,9 @@ make_template(NSString *name, NSString *summary, NSArray *ids)
       make_template(@"Network",
         @"Connections and traffic per peer, with the code that sent and received it.",
         [NSArray arrayWithObjects: GSPInstrumentNetwork, GSPInstrumentPointsOfInterest, nil]),
+      make_template(@"Display Cycle",
+        @"Event-to-paint latency, view display work and invalidation storms (GNUstep Linux).",
+        @[GSPInstrumentDisplay, GSPInstrumentPointsOfInterest]),
       make_template(@"Logging",
         @"Signposts and os_log messages.",
         [NSArray arrayWithObjects: GSPInstrumentPointsOfInterest, GSPInstrumentLogging, nil]),
@@ -149,10 +156,12 @@ GSPAgentEnvironmentForInstruments(NSArray *ids, unsigned sampleIntervalUs,
                                   unsigned leakIntervalSeconds)
 {
   NSMutableDictionary *env = [NSMutableDictionary dictionary];
+  BOOL display = [ids containsObject: GSPInstrumentDisplay];
+  [env setObject: display ? @"1" : @"0" forKey: @"GSP_DISPLAY"];
   BOOL cpu = [ids containsObject: GSPInstrumentTimeProfiler];
   BOOL hangs = [ids containsObject: GSPInstrumentHangs];
   BOOL signposts = [ids containsObject: GSPInstrumentPointsOfInterest]
-    || [ids containsObject: GSPInstrumentLogging];
+    || [ids containsObject: GSPInstrumentLogging] || display;
   BOOL allocs = [ids containsObject: GSPInstrumentAllocations];
   BOOL leaks = [ids containsObject: GSPInstrumentLeaks];
   BOOL zombies = [ids containsObject: GSPInstrumentZombies];

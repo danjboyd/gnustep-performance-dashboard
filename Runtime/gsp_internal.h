@@ -57,6 +57,7 @@ typedef struct gsp_config
   bool refcounts;
   bool leaks;
   bool signposts;
+  bool display;                /* opt-in GNUstep base display hooks */
   bool zombies;
   bool file_io;               /* File Activity */
   bool network;               /* Network */
@@ -256,6 +257,7 @@ GSP_HIDDEN void gsp_objc_dump_methods(void); /* writer: method table */
 GSP_HIDDEN void gsp_leaks_init(void);
 GSP_HIDDEN void gsp_leaks_snapshot(void);    /* writer thread */
 GSP_HIDDEN void gsp_signpost_init(void);
+GSP_HIDDEN void gsp_display_poll(void);
 GSP_HIDDEN void gsp_io_resolve(void);
 GSP_HIDDEN void gsp_io_init(void);
 GSP_HIDDEN void gsp_io_stop(void);

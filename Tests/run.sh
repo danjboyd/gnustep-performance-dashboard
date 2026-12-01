@@ -350,6 +350,15 @@ if [ "${SKIP_GUI:-0}" != 1 ] && command -v Xvfb >/dev/null 2>&1; then
       fail "native welcome controller checks"
     fi
   fi
+  if [ "$(uname -s)" = Linux ]; then
+    if DISPLAY="$DISP" PD_OWNED_XVFB_PID="$xvfb_pid" bash "$ROOT/Tests/display-cycle-checks.sh" >"$OUT/display-cycle.log" 2>&1; then
+      cat "$OUT/display-cycle.log"
+      pass "Display Cycle: exact storm, event-to-paint, disabled hooks and overhead in both themes"
+    else
+      cat "$OUT/display-cycle.log"
+      fail "Display Cycle checks"
+    fi
+  fi
   # Exercise packaged environment cleanup while connecting a real GUI target
   # to a private display: the leading colon in DISPLAY must survive.
   APPDIR=/tmp/pd-test-appimage-mount DISPLAY=$DISP XAUTHORITY= record hang --template "Time Profiler" --launch "$OUT/hangapp"

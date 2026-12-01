@@ -243,3 +243,24 @@ NSArray *GSPZombieHistory(GSPProcess *process, GSPZombieEvent *zombie);
 
 /* Formatting helpers shared by the CLI and the app. */
 NSString *GSPFormatDuration(double seconds);
+
+/* GNUstep base display-method measurements, not isolated drawRect timing.
+   Only complete intervals fully inside [start,end) are summarized. Latencies
+   pair each main-thread event with its next pass starting after event handling.
+   Dictionary rows contain exact nanoseconds and requested rectangle area. */
+/* Zero end selects the whole process. Only complete intervals fully in
+   [start,end) contribute; diagnostics describe the whole process. Arrays
+   contain dictionaries with raw ns, call counts and requested rect area. */
+@interface GSPDisplayAnalysis : NSObject
+@property (nonatomic, readonly) NSArray *latencies;
+@property (nonatomic, readonly) NSArray *passes;
+@property (nonatomic, readonly) NSArray *viewClasses;
+@property (nonatomic, readonly) NSDictionary *latencyStatistics;
+@property (nonatomic, readonly) NSDictionary *unattributedStatistics;
+@property (nonatomic, readonly) NSUInteger eventsWithoutPaint;
+@property (nonatomic, readonly) NSUInteger incompleteIntervals;
+@property (nonatomic, readonly) NSUInteger overrideCount;
+@property (nonatomic, readonly) NSString *hookStatus;
+- (instancetype) initWithProcess: (GSPProcess *)process from: (GSPTime)start
+                             to: (GSPTime)end threads: (NSSet *)threads;
+@end

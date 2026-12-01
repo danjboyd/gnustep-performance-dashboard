@@ -13,6 +13,7 @@ extern NSString * const GSPInstrumentLeaks;              /* "leaks" */
 extern NSString * const GSPInstrumentZombies;            /* "zombies" */
 extern NSString * const GSPInstrumentSystemProfiler;     /* "system-time-profiler" */
 extern NSString * const GSPInstrumentFileActivity;       /* "file-activity" */
+extern NSString * const GSPInstrumentDisplay;            /* "display", GNUstep Linux */
 extern NSString * const GSPInstrumentNetwork;            /* "network" */
 
 @interface GSPInstrument : NSObject

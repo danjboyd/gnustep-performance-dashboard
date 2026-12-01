@@ -519,6 +519,19 @@ under(NSString *value, NSString *root)
 
 - (BOOL) prepareBundle: (NSError **)error
 {
+  if ([_options.instrumentIdentifiers containsObject: GSPInstrumentDisplay])
+    {
+#if !defined(__linux__) || !defined(__LP64__)
+      if (error) *error = make_error(1, @"Display Cycle recording requires 64-bit GNUstep on Linux.");
+      return NO;
+#else
+      if (_options.attachPID)
+        {
+          if (error) *error = make_error(1, @"Display Cycle requires launching the target with the recording agent.");
+          return NO;
+        }
+#endif
+    }
   NSFileManager *fm = [NSFileManager defaultManager];
 
   /* A relative target path would be looked up in the target's working

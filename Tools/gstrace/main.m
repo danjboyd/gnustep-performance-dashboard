@@ -68,7 +68,7 @@ usage(void)
       @"\n"
       @"Analysis\n"
       @"  info <trace>\n"
-      @"  report <trace> <calltree|top|hangs|allocations|leaks|signposts|logs|zombies|threads|files|network>\n"
+      @"  report <trace> <calltree|top|hangs|allocations|leaks|signposts|display|logs|zombies|threads|files|network>\n"
       @"    --pid <pid>  --thread <tid|name|all>  --kind <cpu|wall|wall-blocked|wall-running>\n"
       @"    --range <start-end seconds>\n"
       @"    --invert  --separate-threads  --hide-system  --flatten-recursion\n"
@@ -963,6 +963,53 @@ report_signposts(GSPTrace *t, GSPProcess *p, report_opts *o)
 }
 
 static int
+report_display(GSPTrace *trace, GSPProcess *process, report_opts *options)
+{
+  GSPTime start, end;
+  range_for(trace, options, &start, &end);
+  GSPDisplayAnalysis *analysis = [[GSPDisplayAnalysis alloc] initWithProcess: process
+    from: start to: end threads: options->threads];
+  out(@"Display Cycle: event-to-paint = sendEvent begin through the first subsequent main-thread display pass end.\n");
+  out(@"View display calls include focus/draw/subview traversal; exclusive time subtracts nested view intervals. Requested area may overlap and precedes clipping.\n");
+  out(@"Only complete intervals fully inside the selection are included; events without a subsequent completed pass are excluded from percentiles.\n");
+  for (NSArray *entry in @[@[@"event_to_paint", analysis.latencyStatistics],
+                            @[@"unattributed_display_passes", analysis.unattributedStatistics]])
+    {
+      NSDictionary *stats = entry[1];
+      out([NSString stringWithFormat: @"%@ count=%@ p50_ns=%@ p95_ns=%@ max_ns=%@\n",
+        entry[0], stats[@"count"], stats[@"p50_ns"], stats[@"p95_ns"], stats[@"max_ns"]]);
+    }
+  out([NSString stringWithFormat: @"events_without_paint=%lu incomplete_intervals=%lu loaded_view_display_overrides=%lu\n",
+    (unsigned long)analysis.eventsWithoutPaint, (unsigned long)analysis.incompleteIntervals, (unsigned long)analysis.overrideCount]);
+  out([NSString stringWithFormat: @"hook_status=%@\n", analysis.hookStatus]);
+  out(@"\nWorst event-to-paint latencies (ns; view display calls are a draw-work proxy):\n");
+  NSUInteger limit = options->limit ?: NSUIntegerMax;
+  for (NSDictionary *row in analysis.latencies)
+    {
+      if (!limit--) break;
+      out([NSString stringWithFormat: @"latency begin_ns=%@ duration_ns=%@ event_ns=%@ display_ns=%@ view_display_calls=%@ invalidations=%@ requested_area=%@ event={%@}\n",
+        row[@"begin_ns"], row[@"duration_ns"], row[@"event_ns"], row[@"display_ns"], row[@"view_display_calls"], row[@"invalidations"], row[@"requested_area"], row[@"event"]]);
+    }
+  out(@"\nView classes (all selected threads, ordered by exclusive display time):\n");
+  limit = options->limit ?: NSUIntegerMax;
+  for (NSDictionary *row in analysis.viewClasses)
+    {
+      if (!limit--) break;
+      out([NSString stringWithFormat: @"view class=%@ display_calls=%@ inclusive_ns=%@ exclusive_ns=%@ requested_area=%@ invalidations=%@\n",
+        row[@"class"], row[@"display_calls"], row[@"inclusive_ns"], row[@"exclusive_ns"], row[@"requested_area"], row[@"invalidations"]]);
+    }
+  out(@"\nDisplay passes / redraw work (ns; unattributed means no preceding completed event handler):\n");
+  limit = options->limit ?: NSUIntegerMax;
+  for (NSDictionary *row in analysis.passes)
+    {
+      if (!limit--) break;
+      out([NSString stringWithFormat: @"pass begin_ns=%@ duration_ns=%@ tid=%@ attributed=%@ view_display_calls=%@ invalidations=%@ requested_area=%@\n",
+        row[@"begin_ns"], row[@"duration_ns"], row[@"tid"], row[@"attributed"], row[@"view_display_calls"], row[@"invalidations"], row[@"requested_area"]]);
+    }
+  return 0;
+}
+
+static int
 report_logs(GSPTrace *t, GSPProcess *p, report_opts *o)
 {
   NSUInteger limit = o->limit ? o->limit : NSUIntegerMax;
@@ -1173,7 +1220,7 @@ cmd_report(NSArray *args)
     { err(@"--rollup, --exclusive and --sort require signposts --rollup"); return 2; }
   if (o.rollupSort && ![@[@"total", @"p95", @"max", @"count"] containsObject: o.rollupSort])
     { err(@"--sort must be total, p95, max or count"); return 2; }
-  if (o.rollup && o.haveRange && (!isfinite(o.rangeStart) || !isfinite(o.rangeEnd)
+  if ((o.rollup || [kind isEqual: @"display"]) && o.haveRange && (!isfinite(o.rangeStart) || !isfinite(o.rangeEnd)
       || o.rangeStart < 0 || o.rangeEnd < o.rangeStart))
     { err(@"--range must have finite, nonnegative, increasing endpoints"); return 2; }
   if (o.byLine)
@@ -1232,6 +1279,8 @@ cmd_report(NSArray *args)
     return report_leaks(t, p, &o);
   if ([kind isEqual: @"signposts"])
     return report_signposts(t, p, &o);
+  if ([kind isEqual: @"display"])
+    return report_display(t, p, &o);
   if ([kind isEqual: @"logs"])
     return report_logs(t, p, &o);
   if ([kind isEqual: @"zombies"])

@@ -68,6 +68,7 @@
         "app/PerformanceDashboard.app/PerformanceDashboard",
         "app/PerformanceDashboard.app/Resources/Info-gnustep.plist",
         "app/PerformanceDashboard.app/Resources/libgsperf-agent.so",
+        "app/PerformanceDashboard.app/Resources/libgsperf-display.so",
         "app/PerformanceDashboard.app/Resources/gsp-launch",
         "app/PerformanceDashboard.app/Resources/gstrace-helper",
         "app/PerformanceDashboard.app/Resources/org.gnustep.performancedashboard.policy",
@@ -82,6 +83,7 @@
         "runtime/lib/libGSPerformance.so.0",
         "runtime/lib/gsp-launch",
         "runtime/lib/libgsperf.so.0",
+        "runtime/lib/libgsperf-display.so",
         "runtime/lib/libgnustep-gui.so.0.32",
         "runtime/System/Library/Bundles/libgnustep-back-032.bundle/libgnustep-back-032",
         "runtime/System/Library/Themes/Adwaita.theme/Adwaita",
@@ -126,7 +128,9 @@
         "usr/metadata/icons/PerformanceDashboard.png",
         "usr/runtime/etc/GNUstep/GlobalDefaults.plist",
         "usr/app/PerformanceDashboard.app/Resources/libgsperf-agent.so",
+        "usr/app/PerformanceDashboard.app/Resources/libgsperf-display.so",
         "usr/runtime/lib/libgsperf.so.0",
+        "usr/runtime/lib/libgsperf-display.so",
         "usr/runtime/bin/gstrace-bin"
       ]
     }

@@ -242,6 +242,7 @@ read_config(void)
   gsp_cfg.allocations = env_flag("GSP_ALLOCATIONS", false);
   gsp_cfg.leaks = env_flag("GSP_LEAKS", false);
   gsp_cfg.refcounts = env_flag("GSP_REFCOUNTS", false);
+  gsp_cfg.display = env_flag("GSP_DISPLAY", false);
   gsp_cfg.signposts = env_flag("GSP_SIGNPOSTS", true);
   gsp_cfg.zombies = env_flag("GSP_ZOMBIES", false);
   gsp_cfg.file_io = env_flag("GSP_FILE_IO", false);
@@ -1014,6 +1015,7 @@ writer_main(void *arg)
       if (output_state.error)
         break;
       gsp_objc_poll();
+      if (gsp_cfg.display) gsp_display_poll();
       now = gsp_now();
       if (gsp_cfg.thread_states && now >= next_states)
         {

@@ -18,7 +18,7 @@ ALL_CFLAGS = $(CFLAGS) -std=gnu11 -fPIC -fvisibility=hidden \
   -D_GNU_SOURCE -Iinclude
 
 AGENT_SRCS = gsp_runtime.c gsp_unwind.c gsp_sampler.c gsp_alloc.c \
-  gsp_objc.c gsp_leaks.c gsp_signpost_agent.c gsp_io.c gsp_blocked.c gsp_remote_unwind.c
+  gsp_objc.c gsp_display.c gsp_leaks.c gsp_signpost_agent.c gsp_io.c gsp_blocked.c gsp_remote_unwind.c
 AGENT_OBJS = $(AGENT_SRCS:%.c=$(OBJDIR)/%.o)
 API_OBJS = $(OBJDIR)/gsp_signpost_api.o
 
@@ -55,7 +55,7 @@ install: all
 	install -m 644 include/GSPerformance/*.h $(DESTDIR)$(HEADER_PREFIX)/GSPerformance/
 	install -m 644 include/os/*.h $(DESTDIR)$(HEADER_PREFIX)/os/
 else
-all: $(OBJDIR)/libgsperf-agent.so $(OBJDIR)/libgsperf.so $(OBJDIR)/gsp-launch
+all: $(OBJDIR)/libgsperf-agent.so $(OBJDIR)/libgsperf-display.so $(OBJDIR)/libgsperf.so $(OBJDIR)/gsp-launch
 
 $(OBJDIR)/gsp-launch: gsp_launch.c gsp_launch_protocol.h | $(OBJDIR)
 	$(CC) $(ALL_CFLAGS) -o $@ gsp_launch.c
@@ -66,6 +66,13 @@ $(OBJDIR)/%.o: %.c gsp_internal.h gsp_arch.h gsp_thread_states.h include/GSPerfo
 	$(CC) $(ALL_CFLAGS) -c $< -o $@
 
 $(OBJDIR)/gsp_sampler.o: gsp_build_id.h
+
+$(OBJDIR)/gsp_display.o $(OBJDIR)/gsp_display_hooks.o: gsp_display_api.h
+
+$(OBJDIR)/gsp_display_hooks.o: ALL_CFLAGS += -fexceptions
+
+$(OBJDIR)/libgsperf-display.so: $(OBJDIR)/gsp_display_hooks.o
+	$(CC) -shared -o $@ $< -Wl,-soname,libgsperf-display.so -ldl
 
 $(OBJDIR)/libgsperf-agent.so: $(AGENT_OBJS)
 	$(CC) -shared -o $@ $(AGENT_OBJS) -Wl,-soname,libgsperf-agent.so \
@@ -80,7 +87,7 @@ $(OBJDIR)/libgsperf.so: $(OBJDIR)/libgsperf.so.0
 install: all
 	install -d $(DESTDIR)$(PREFIX) $(DESTDIR)$(HEADER_PREFIX)/GSPerformance \
 	  $(DESTDIR)$(HEADER_PREFIX)/os
-	install -m 755 $(OBJDIR)/libgsperf-agent.so $(OBJDIR)/gsp-launch $(DESTDIR)$(PREFIX)/
+	install -m 755 $(OBJDIR)/libgsperf-agent.so $(OBJDIR)/libgsperf-display.so $(OBJDIR)/gsp-launch $(DESTDIR)$(PREFIX)/
 	install -m 755 $(OBJDIR)/libgsperf.so.0 $(DESTDIR)$(PREFIX)/
 	ln -sf libgsperf.so.0 $(DESTDIR)$(PREFIX)/libgsperf.so
 	install -m 644 include/GSPerformance/*.h \

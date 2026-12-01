@@ -188,6 +188,24 @@ child(GSPCallTreeNode *n, NSString *name)
   return address == 100 ? @"/fixture/work.c:10" : @"/fixture/work.c:20";
 }
 @end
+@interface DisplayTestProcess : GSPProcess
+@property (nonatomic, copy) NSArray *displayPosts;
+@property (nonatomic, strong) GSPThreadInfo *displayMain;
+@end
+@implementation DisplayTestProcess
+- (NSArray *) signposts { return _displayPosts; }
+- (GSPThreadInfo *) mainThread { return _displayMain; }
+@end
+static GSPSignpost *display_post(NSString *category, NSString *name, uint64_t begin, uint64_t end)
+{
+  GSPSignpost *post = [GSPSignpost new];
+  post.subsystem = @"gsperf.display"; post.category = category; post.name = name;
+  post.tid = 1; post.beginTime = begin; post.endTime = end;
+  post.isEvent = [category isEqual: @"invalidation"] || [category isEqual: @"diagnostic"];
+  post.beginMessage = @"v1 0000000000000000,0000000000000000,4020000000000000,4020000000000000";
+  return post;
+}
+
 @interface LineTestProcess : GSPProcess
 @end
 @implementation LineTestProcess
@@ -785,6 +803,52 @@ child(GSPCallTreeNode *n, NSString *name)
   GSPCallTreeNode *rec = child(child(flat.root, @"main"), @"recurse");
   XCTAssertEqual(rec.selfWeight, (uint64_t)2);
   XCTAssertEqual([rec.children count], (NSUInteger)0);
+}
+
+- (void) testDisplayAnalysisCorrelatesEventsAndSeparatesNestedViewWork
+{
+  DisplayTestProcess *process = [DisplayTestProcess new];
+  process.displayMain = [GSPThreadInfo new]; process.displayMain.tid = 1;
+  GSPSignpost *open = display_post(@"view-display", @"Open", 70, 100); open.isOpen = YES;
+  GSPSignpost *worker = display_post(@"display-pass", @"Worker", 50, 60); worker.tid = 2;
+  GSPSignpost *diagnostic = display_post(@"diagnostic", @"hooks-installed", 0, 0);
+  diagnostic.beginMessage = @"v1 overrides=2";
+  process.displayPosts = @[diagnostic, display_post(@"event-handling", @"Event", 1, 3),
+    display_post(@"event-handling", @"Event", 2, 4), display_post(@"invalidation", @"Parent", 5, 5),
+    display_post(@"display-pass", @"Window", 10, 30), display_post(@"view-display", @"Parent", 12, 28),
+    display_post(@"view-display", @"Child", 15, 20), display_post(@"display-pass", @"Window", 35, 38),
+    display_post(@"view-display", @"Parent", 36, 37), display_post(@"event-handling", @"Event", 40, 41), worker, open];
+  GSPDisplayAnalysis *analysis = [[GSPDisplayAnalysis alloc] initWithProcess: process from: 0 to: 100 threads: nil];
+  GSPDisplayAnalysis *whole = [[GSPDisplayAnalysis alloc] initWithProcess: process from: 0 to: 0 threads: nil];
+  XCTAssertEqual(whole.latencies.count, analysis.latencies.count);
+  XCTAssertEqualObjects(analysis.hookStatus, @"installed");
+  GSPDisplayAnalysis *workerOnly = [[GSPDisplayAnalysis alloc] initWithProcess: process from: 0 to: 100 threads: [NSSet setWithObject: @2]];
+  XCTAssertEqual(workerOnly.passes.count, (NSUInteger)1);
+  XCTAssertEqual(workerOnly.latencies.count, (NSUInteger)0);
+  XCTAssertEqual(analysis.latencies.count, (NSUInteger)2);
+  XCTAssertEqual([analysis.latencyStatistics[@"p50_ns"] unsignedLongLongValue], (uint64_t)28);
+  XCTAssertEqual([analysis.latencyStatistics[@"p95_ns"] unsignedLongLongValue], (uint64_t)29);
+  XCTAssertEqual([analysis.unattributedStatistics[@"count"] unsignedLongLongValue], (uint64_t)1);
+  XCTAssertEqual(analysis.eventsWithoutPaint, (NSUInteger)1);
+  XCTAssertEqual(analysis.incompleteIntervals, (NSUInteger)1);
+  XCTAssertEqual(analysis.overrideCount, (NSUInteger)2);
+  NSDictionary *parent = analysis.viewClasses.firstObject;
+  XCTAssertEqualObjects(parent[@"class"], @"Parent");
+  XCTAssertEqual([parent[@"inclusive_ns"] unsignedLongLongValue], (uint64_t)17);
+  XCTAssertEqual([parent[@"exclusive_ns"] unsignedLongLongValue], (uint64_t)12);
+  XCTAssertEqual([parent[@"display_calls"] unsignedLongLongValue], (uint64_t)2);
+  XCTAssertEqualWithAccuracy([parent[@"requested_area"] doubleValue], 128, .001);
+  XCTAssertEqual([analysis.latencies[0][@"invalidations"] unsignedLongLongValue], (uint64_t)1);
+  XCTAssertEqual([analysis.latencies[0][@"view_display_calls"] unsignedLongLongValue], (uint64_t)2);
+  XCTAssertEqual([analysis.passes[0][@"view_display_calls"] unsignedLongLongValue], (uint64_t)2);
+  GSPDisplayAnalysis *workerOnly = [[GSPDisplayAnalysis alloc] initWithProcess: process from: 0 to: 100 threads: [NSSet setWithObject: @2]];
+  XCTAssertEqual(workerOnly.latencies.count, (NSUInteger)0);
+  XCTAssertEqual(workerOnly.passes.count, (NSUInteger)1);
+  GSPDisplayAnalysis *selection = [[GSPDisplayAnalysis alloc] initWithProcess: process from: 11 to: 25 threads: nil];
+  XCTAssertEqual(selection.latencies.count, (NSUInteger)0);
+  XCTAssertEqual(selection.passes.count, (NSUInteger)0);
+  XCTAssertEqual(selection.incompleteIntervals, (NSUInteger)1);
+  XCTAssertEqualObjects(selection.viewClasses[0][@"class"], @"Child");
 }
 
 - (void) testSignpostRollupsIncludeNestedWorkAndExclusiveSelf
