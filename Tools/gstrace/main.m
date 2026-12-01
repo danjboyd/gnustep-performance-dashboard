@@ -63,6 +63,8 @@ usage(void)
       @"    --leak-interval <secs>   seconds between leak checks (default 10)\n"
       @"    --force                 replace only an existing marked gstrace bundle\n"
       @"    --force                  replace an existing marked gstrace bundle\n"
+      @"    --inherit-stderr         give the target gstrace's stderr (a TTY stays a TTY);\n"
+      @"                            the start-failure stderr tail is then unavailable\n"
       @"    --follow-children        also record processes the target launches\n"
       @"    --env <NAME=VALUE>       set an environment variable in the target\n"
       @"    --cwd <directory>        working directory for the target\n"
@@ -179,6 +181,7 @@ cmd_record(NSArray *args)
 {
   GSPRecordingOptions *opts = [GSPRecordingOptions new];
   NSMutableArray *instruments = [NSMutableArray array];
+  BOOL inheritStderr = NO;
   NSMutableDictionary *env = [NSMutableDictionary dictionary];
   NSString *templateName = @"Time Profiler";
   BOOL explicitTemplate = NO;
@@ -210,6 +213,7 @@ cmd_record(NSArray *args)
         }
       else if ([a isEqual: @"--instrument"]) { NEED_VALUE(); [instruments addObject: v]; }
       else if ([a isEqual: @"--force"]) opts.overwriteExistingTrace = YES;
+      else if ([a isEqual: @"--inherit-stderr"]) inheritStderr = YES;
       else if ([a isEqual: @"--output"] || [a isEqual: @"-o"]) { NEED_VALUE(); opts.outputPath = v; }
       else if ([a isEqual: @"--time-limit"])
         {
@@ -329,7 +333,9 @@ cmd_record(NSArray *args)
   opts.instrumentIdentifiers = instruments;
   opts.environment = env;
 #if defined(__linux__)
-  opts.captureStderrDiagnostics = !opts.attachPID;
+  opts.captureStderrDiagnostics = !opts.attachPID && !inheritStderr;
+#else
+  (void)inheritStderr;
 #endif
 
   GSPRecorder *rec = [[GSPRecorder alloc] initWithOptions: opts];

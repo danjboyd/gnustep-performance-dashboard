@@ -64,6 +64,12 @@ if [ "$(uname -s)" = Linux ]; then
     cat "$OUT/start-failures.log"
     fail "startup diagnostics / --force"
   fi
+  if timeout 300 python3 "$ROOT/Tests/stderr-capture-checks.py" >"$OUT/stderr-capture.log" 2>&1; then
+    pass "target stderr: continuous drain, full tee, --inherit-stderr keeps a TTY"
+  else
+    cat "$OUT/stderr-capture.log"
+    fail "target stderr capture"
+  fi
 fi
 if python3 "$ROOT/Tests/private-display-checks.py"; then
   pass "private display configuration and reserved display refusal"

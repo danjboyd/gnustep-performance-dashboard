@@ -74,6 +74,13 @@ make_error(NSInteger code, NSString *message)
 #endif
 @end
 
+#if defined(__linux__)
+#include <pthread.h>
+#include <stdatomic.h>
+struct stderr_tee;
+static void stderr_tee_release(struct stderr_tee *tee);
+#endif
+
 @implementation GSPRecorder
 {
   GSPRecordingOptions *_options;
@@ -99,11 +106,19 @@ make_error(NSInteger code, NSString *message)
   int _waitErrno;
   int _statusFD;
   int _stderrReadFD;
-  NSMutableData *_stderrBytes;
+  struct stderr_tee *_stderrTee;
   NSMutableDictionary *_completedStreams;
 #endif
   void *_process;   /* Windows process handle */
 }
+
+#if defined(__linux__)
+- (void) dealloc
+{
+  stderr_tee_release(_stderrTee);
+  if (_stderrReadFD >= 0) close(_stderrReadFD);
+}
+#endif
 
 - (instancetype) initWithOptions: (GSPRecordingOptions *)options
 {
@@ -889,39 +904,124 @@ bundle_bytes(int fd, unsigned depth, uint64_t *total)
 #endif
 
 #if defined(__linux__)
-- (NSString *) stderrTail
+/* The target's stderr pipe is drained by a dedicated blocking reader, so a
+   chatty target never waits on a full pipe. It tees to gstrace's stderr and
+   keeps the last 16 KiB. The state is shared with the thread by reference
+   count: a descendant can keep the pipe open after the recorder is gone. */
+struct stderr_tee
 {
-  NSString *text = [[NSString alloc] initWithData: _stderrBytes ?: [NSData data] encoding: NSUTF8StringEncoding];
-  if (!text) text = [[NSString alloc] initWithData: _stderrBytes encoding: NSISOLatin1StringEncoding];
-  NSMutableArray *lines = [[text componentsSeparatedByString: @"\n"] mutableCopy];
-  if ([lines.lastObject isEqual: @""]) [lines removeLastObject];
-  if (lines.count > 20) [lines removeObjectsInRange: NSMakeRange(0, lines.count - 20)];
-  return [lines componentsJoinedByString: @"\n"] ?: @"";
+  int fd;
+  atomic_int refs;
+  atomic_int finished;
+  pthread_mutex_t lock;
+  size_t length;
+  char tail[16384];
+};
+
+static void
+stderr_tee_release(struct stderr_tee *tee)
+{
+  if (tee && atomic_fetch_sub(&tee->refs, 1) == 1)
+    {
+      pthread_mutex_destroy(&tee->lock);
+      free(tee);
+    }
 }
 
-- (void) drainDiagnosticStderr
+static void *
+stderr_tee_main(void *arg)
 {
-  if (_stderrReadFD < 0) return;
-  char buffer[4096];
-  for (unsigned batch = 0; batch < 64; batch++)
+  struct stderr_tee *tee = arg;
+  char buffer[65536];
+  for (;;)
     {
-      ssize_t count = read(_stderrReadFD, buffer, sizeof(buffer));
-      if (count < 0 && errno == EINTR) { batch--; continue; }
+      ssize_t count = read(tee->fd, buffer, sizeof(buffer));
+      if (count < 0 && errno == EINTR) continue;
       if (count <= 0) break;
-      if (!_stderrBytes) _stderrBytes = [NSMutableData data];
-      [_stderrBytes appendBytes: buffer length: count];
-      if (_stderrBytes.length > 16384)
-        [_stderrBytes replaceBytesInRange: NSMakeRange(0, _stderrBytes.length - 16384) withBytes: NULL length: 0];
-      ssize_t sent = 0;
-      while (sent < count)
+      for (ssize_t sent = 0; sent < count; )
         {
           ssize_t n = write(STDERR_FILENO, buffer + sent, count - sent);
           if (n < 0 && errno == EINTR) continue;
           if (n <= 0) break;
           sent += n;
         }
+      pthread_mutex_lock(&tee->lock);
+      size_t keep = (size_t)count >= sizeof(tee->tail) ? 0
+        : MIN(tee->length, sizeof(tee->tail) - (size_t)count);
+      memmove(tee->tail, tee->tail + tee->length - keep, keep);
+      size_t take = MIN((size_t)count, sizeof(tee->tail));
+      memcpy(tee->tail + keep, buffer + count - take, take);
+      tee->length = keep + take;
+      pthread_mutex_unlock(&tee->lock);
+    }
+  close(tee->fd);
+  atomic_store(&tee->finished, 1);
+  stderr_tee_release(tee);
+  return NULL;
+}
+
+- (BOOL) startStderrTee
+{
+  if (_stderrReadFD < 0) return YES;
+  struct stderr_tee *tee = calloc(1, sizeof(*tee));
+  if (!tee) return NO;
+  tee->fd = _stderrReadFD;
+  atomic_init(&tee->refs, 2);
+  pthread_mutex_init(&tee->lock, NULL);
+  pthread_t thread;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  int rc = pthread_create(&thread, &attr, stderr_tee_main, tee);
+  pthread_attr_destroy(&attr);
+  if (rc != 0)
+    {
+      pthread_mutex_destroy(&tee->lock);
+      free(tee);
+      return NO;
+    }
+  _stderrReadFD = -1;   /* The thread owns and closes it. */
+  _stderrTee = tee;
+  return YES;
+}
+
+/* Wait briefly for EOF after the target exits; a surviving descendant may
+   hold the pipe open, and then the detached reader keeps teeing alone. */
+- (void) finishStderrTee
+{
+  if (!_stderrTee) return;
+  double deadline = 0;
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  deadline = now.tv_sec + now.tv_nsec / 1e9 + 0.5;
+  while (!atomic_load(&_stderrTee->finished))
+    {
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      if (now.tv_sec + now.tv_nsec / 1e9 >= deadline) break;
+      usleep(2000);
     }
 }
+
+- (NSData *) stderrTailBytes
+{
+  if (!_stderrTee) return [NSData data];
+  pthread_mutex_lock(&_stderrTee->lock);
+  NSData *bytes = [NSData dataWithBytes: _stderrTee->tail length: _stderrTee->length];
+  pthread_mutex_unlock(&_stderrTee->lock);
+  return bytes;
+}
+
+- (NSString *) stderrTail
+{
+  NSData *bytes = [self stderrTailBytes];
+  NSString *text = [[NSString alloc] initWithData: bytes encoding: NSUTF8StringEncoding];
+  if (!text) text = [[NSString alloc] initWithData: bytes encoding: NSISOLatin1StringEncoding];
+  NSMutableArray *lines = [[text componentsSeparatedByString: @"\n"] mutableCopy];
+  if ([lines.lastObject isEqual: @""]) [lines removeLastObject];
+  if (lines.count > 20) [lines removeObjectsInRange: NSMakeRange(0, lines.count - 20)];
+  return [lines componentsJoinedByString: @"\n"] ?: @"";
+}
+
 #endif
 
 - (BOOL) launchDirect: (NSError **)error
@@ -1018,7 +1118,6 @@ bundle_bytes(int fd, unsigned depth, uint64_t *total)
           int saved = errno;
           close(pair[0]); close(pair[1]);
           if (_stderrReadFD < 0 || diagnosticWrite < 0) statusActionError = saved;
-          else if (fcntl(_stderrReadFD, F_SETFL, O_NONBLOCK) < 0) statusActionError = errno;
           else if (!statusActionError)
             {
               statusActionError = posix_spawn_file_actions_adddup2(&actions, diagnosticWrite, 2);
@@ -1067,6 +1166,13 @@ bundle_bytes(int fd, unsigned depth, uint64_t *total)
                                 _options.executablePath, strerror(rc)]);
       return NO;
     }
+#if defined(__linux__)
+  /* Closing the read end would kill the target with SIGPIPE; without a
+     reader thread the pipe is left open (only the failure tail is lost). */
+  if (![self startStderrTee])
+    fprintf(stderr, "gstrace: warning: cannot start the stderr reader; "
+            "a target writing more than 64 KiB to stderr may block\n");
+#endif
   return YES;
 }
 
@@ -1319,7 +1425,6 @@ send_control(int pid, int request)
 #if defined(__linux__)
           if (!_options.attachPID)
             {
-              [self drainDiagnosticStderr];
               [self readWriterStatus];
               if (_recordingError) [self setStopTriggerOnce: @"error"];
             }
@@ -1449,8 +1554,7 @@ send_control(int pid, int request)
           [self validateCompletedStreams];
           close(_statusFD);
           _statusFD = -1;
-          [self drainDiagnosticStderr];
-          if (_stderrReadFD >= 0) { close(_stderrReadFD); _stderrReadFD = -1; }
+          [self finishStderrTee];
           _childTask = nil;
         }
 #endif

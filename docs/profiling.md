@@ -408,6 +408,13 @@ If launch recording fails before the agent creates a process stream,
 tail stays in memory and is not saved in the trace. Recognized loader,
 missing-executable and permission failures include a likely cause.
 
+To keep that tail, a launched target's stderr is a pipe under `gstrace`, so
+`isatty(2)` is false in the target (color and progress output may change).
+A dedicated reader drains it continuously and copies it to `gstrace`'s own
+stderr, so a chatty target does not stall on a full pipe. Pass
+`--inherit-stderr` when the target needs the real terminal: its stderr is then
+`gstrace`'s own, and the start-failure tail is unavailable.
+
 Use `gstrace record -o existing.gstrace --force --launch ./MyApp` to replace
 an existing recording. Replacement requires a directory with a regular
 `Info.plist`, `FormatVersion = 1`, and the Performance Dashboard
