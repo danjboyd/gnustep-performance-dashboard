@@ -24,6 +24,14 @@ Keep debug information (`-g`) alongside your optimized build (`-O2`).
 Install the host libunwind runtime (`libunwind8` on Debian/Ubuntu) so launch
 recordings can unwind code without frame pointers. Attach uses kernel
 frame-pointer chains: use `-fno-omit-frame-pointer` for useful callers there.
+A sample that lands while the thread is inside `malloc`, `free` or another
+allocator entry point is unwound with frame pointers instead of libunwind,
+because libunwind can allocate while the interrupted allocator holds its lock.
+`gstrace info` shows the total as a warning,
+`Allocator-interrupted signal frame-pointer fallbacks: N`. For CPU-bound code
+it is usually zero; for allocation-heavy code it is roughly the share of time
+spent in the allocator. Those samples keep full callers only where code is
+built with `-fno-omit-frame-pointer`.
 `addr2line` from binutils enables source-line lookup. Stripped binaries can
 still expose Objective-C method names, but that is not a replacement for
 keeping the matching executable and debug files.

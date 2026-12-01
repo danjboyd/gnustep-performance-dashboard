@@ -277,16 +277,19 @@ gsp_unwind_signal(gsp_thread *t, void *ucontext, uint64_t *frames,
 
   if (max == 0)
     return 0;
-  /* A signal may interrupt malloc while its arena lock is held. Libunwind
-     can allocate even after cache warmup, so it must not run in that case.
-     Do not use gsp_in_agent: the sampler itself has already raised it. */
-  if (gsp_allocator_depth)
-    {
-      atomic_fetch_add_explicit(&allocator_fallbacks, 1, memory_order_relaxed);
-      return walk_frame_pointers(t, pc, fp, sp, frames, max);
-    }
   if (have_libunwind && !t->in_unwind && !gsp_loader_busy())
     {
+      /* A signal may interrupt malloc while its arena lock is held. Libunwind
+         can allocate even after cache warmup, so it must not run in that
+         case. Do not use gsp_in_agent: the sampler itself has already raised
+         it. Count only samples that would otherwise have used libunwind, so
+         frame-pointer-only recordings do not report spurious fallbacks. */
+      if (gsp_allocator_depth)
+        {
+          atomic_fetch_add_explicit(&allocator_fallbacks, 1,
+                                    memory_order_relaxed);
+          return walk_frame_pointers(t, pc, fp, sp, frames, max);
+        }
       unw_cursor_buf cursor;
       unsigned n = 0;
       bool invalid_ip = false;

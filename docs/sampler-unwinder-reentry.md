@@ -105,3 +105,43 @@ status. Abnormal-target-exit reporting is a separate backlog issue and is not
 changed by these fixes. Long-term application growth, poll caching comparisons
 and upstream library changes are also outside their scope. Application timings
 were collected under substantial host load and are not reliable benchmarks.
+
+## Sampling inside the allocator
+
+The `gsp_in_agent` guard above stops recursive allocation *recording*. It does
+not stop the signal unwinder from allocating. A CPU or wall sample can
+interrupt a thread inside libc `malloc` while it holds an arena lock. If the
+handler then enters libunwind, which can allocate, the allocation goes through
+the interposer back into the allocator and waits on the lock its own
+interrupted frame owns:
+`sample_handler → gsp_unwind_signal → _ULx86_64_init_local2 → malloc →
+__libc_malloc → __lll_lock_wait_private` (reports #48120/#48133).
+
+`gsp_allocator_depth` is an initial-exec TLS counter. `GSP_ALLOCATOR_SCOPE`
+raises it for the whole of every malloc-family wrapper, including the agent's
+recording bookkeeping and nested delegation, and for the thread-trampoline
+allocation. A `cleanup` attribute restores it on every return path. While it is
+nonzero, `gsp_unwind_signal` walks frame pointers instead of initializing
+libunwind and counts the sample. The count is emitted as an `aux=2` diagnostic
+and shown by `gstrace info`. Because the scope also covers the agent's
+bookkeeping, a handler-context `free` cannot re-enter `live_mutex` while
+`record_alloc` or `record_free` holds it. The architecture notes give the full
+design; `Tests/allocator-interrupt-checks.py` is the regression.
+
+### Known limits
+
+The guard covers allocator activity that reaches the interposer. On glibc 2.41
+(Debian 13) that includes libc's own internal allocation: a probe that
+interposed `malloc`/`calloc` saw `fopen`, `dlopen` and `getaddrinfo` allocate
+through the public symbols. glibc can still hold malloc locks without entering
+a public allocator function:
+
+- `fork()`'s atfork arena locks.
+- `malloc_trim`, `malloc_info`, `malloc_stats` and `mallinfo`/`mallinfo2`.
+- Thread-exit arena release.
+
+Replacement allocators and other locks inside libunwind are also outside the
+guard. `live_mutex` is also taken outside allocator scope, in `gsp_alloc_tag`
+(the Objective-C allocation hook) and during the leak scan. With Leaks
+recording, a handler-context `free` from libunwind could still contend for it
+there.

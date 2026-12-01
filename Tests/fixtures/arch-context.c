@@ -14,6 +14,8 @@
 static char last_diagnostic[160];
 static unsigned fake_init_calls;
 gsp_config gsp_cfg;
+/* The signal unwinder reads the allocator guard; gsp_alloc.c defines it. */
+GSP_TLS volatile sig_atomic_t gsp_allocator_depth;
 uintptr_t gsp_agent_text_lo, gsp_agent_text_hi;
 void
 gsp_writer_emit(uint16_t type, uint32_t aux, uint64_t time, uint32_t tid,
