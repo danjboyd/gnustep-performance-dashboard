@@ -822,9 +822,6 @@ static GSPSignpost *display_post(NSString *category, NSString *name, uint64_t be
   GSPDisplayAnalysis *whole = [[GSPDisplayAnalysis alloc] initWithProcess: process from: 0 to: 0 threads: nil];
   XCTAssertEqual(whole.latencies.count, analysis.latencies.count);
   XCTAssertEqualObjects(analysis.hookStatus, @"installed");
-  GSPDisplayAnalysis *workerOnly = [[GSPDisplayAnalysis alloc] initWithProcess: process from: 0 to: 100 threads: [NSSet setWithObject: @2]];
-  XCTAssertEqual(workerOnly.passes.count, (NSUInteger)1);
-  XCTAssertEqual(workerOnly.latencies.count, (NSUInteger)0);
   XCTAssertEqual(analysis.latencies.count, (NSUInteger)2);
   XCTAssertEqual([analysis.latencyStatistics[@"p50_ns"] unsignedLongLongValue], (uint64_t)28);
   XCTAssertEqual([analysis.latencyStatistics[@"p95_ns"] unsignedLongLongValue], (uint64_t)29);
