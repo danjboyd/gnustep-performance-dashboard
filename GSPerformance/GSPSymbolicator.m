@@ -14,6 +14,7 @@
 #  include <dlfcn.h>
 #endif
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
 
 /* ------------------------------------------------------------------ */
@@ -632,12 +633,20 @@ file_stamp(NSString *path)
 
 @end
 
+NSString * const GSPSymbolicatorSourceLocationsDidChangeNotification = @"GSPSymbolicatorSourceLocationsDidChange";
+static atomic_bool asynchronousMainSourceLookup;
+
 @implementation GSPSymbolicator
 {
   __weak GSPProcess *_process;
   NSMutableDictionary *_cache;     /* NSNumber -> GSPSymbol */
   NSMutableDictionary *_lines;
   NSMutableDictionary *_sourceSessions;
+  NSMutableDictionary *_sourceImages; /* verified image/debug-file stamps */
+  NSMutableSet *_sourcePending;
+  NSOperationQueue *_sourceQueue;
+  NSUInteger _sourceGeneration;
+  BOOL _sourceNotificationPending;
   uint64_t *_imps;
   NSUInteger _impCount;
   NSArray *_impNames;
@@ -708,6 +717,10 @@ static char *(*cxa_demangle)(const char *, char *, size_t *, int *);
       _cache = [NSMutableDictionary dictionary];
       _lines = [NSMutableDictionary dictionary];
       _sourceSessions = [NSMutableDictionary dictionary];
+      _sourceImages = [NSMutableDictionary dictionary];
+      _sourcePending = [NSMutableSet set];
+      _sourceQueue = [NSOperationQueue new];
+      _sourceQueue.maxConcurrentOperationCount = 2;
       NSString *dir = [process.streamPath stringByDeletingLastPathComponent];
       NSString *embedded = [dir stringByAppendingPathComponent:
         [NSString stringWithFormat: @"symbols-%d.plist", process.pid]];
@@ -729,12 +742,18 @@ static char *(*cxa_demangle)(const char *, char *, size_t *, int *);
 
 - (void) invalidate
 {
+  NSDictionary *oldSessions;
   @synchronized (self)
     {
       [_lines removeAllObjects];
-      for (id session in [_sourceSessions allValues])
-        if (session != [NSNull null]) [session close];
-      [_sourceSessions removeAllObjects];
+      _sourceGeneration++;
+      [_sourcePending removeAllObjects];
+      [_sourceImages removeAllObjects];
+      /* Running operations retain their own managers. Never wait for their
+         I/O while holding this map lock (or from GUI invalidation). */
+      [_sourceQueue cancelAllOperations];
+      oldSessions = _sourceSessions;
+      _sourceSessions = [NSMutableDictionary dictionary];
       [_cache removeAllObjects];
       [_stackSymbols removeAllObjects];
       [_stackAddresses removeAllObjects];
@@ -743,6 +762,7 @@ static char *(*cxa_demangle)(const char *, char *, size_t *, int *);
       _impCount = 0;
       _impNames = nil;
     }
+  [_sourceQueue addOperationWithBlock: ^{ (void)oldSessions.count; }];
 }
 
 - (void) buildMethodIndex
@@ -1204,45 +1224,141 @@ is_agent(GSPSymbol *s)
   return path;
 }
 
-/* Cached by recorded image identity, verified local file stamp and offset.
-   Replacing an image/debug file cannot reuse an earlier helper's mappings. */
++ (void) setResolvesSourcesAsynchronouslyOnMainThread: (BOOL)enabled
+{
+  atomic_store(&asynchronousMainSourceLookup, enabled);
+}
+
+- (void) scheduleSourceNotification
+{
+  if (_sourceNotificationPending) return;
+  _sourceNotificationPending = YES;
+  [self performSelector: @selector(announceSourceLocations) withObject: nil afterDelay: 0.05];
+}
+
+- (void) announceSourceLocations
+{
+  _sourceNotificationPending = NO;
+  [[NSNotificationCenter defaultCenter] postNotificationName:
+    GSPSymbolicatorSourceLocationsDidChangeNotification object: self];
+}
+
+/* This helper never reads the live process. File verification, ELF parsing,
+   process startup and protocol I/O all run outside the symbolicator map lock. */
+- (NSArray *) resolveSourceImage: (GSPImage *)image address: (uint64_t)address generation: (NSUInteger)generation
+{
+  id identity = image_identity(image);
+  NSString *tool = [[self class] addr2linePath];
+  if (!tool || image.buildIDInvalid || image.identityAmbiguous) return nil;
+  NSDictionary *known;
+  @synchronized (self)
+    {
+      if (generation != _sourceGeneration) return nil;
+      known = _sourceImages[identity];
+    }
+  NSArray *imageStamp = file_stamp(image.path);
+  NSArray *debugStamp = known ? file_stamp(known[@"path"]) : nil;
+  if (!known || ![known[@"imageStamp"] isEqual: imageStamp]
+      || ![known[@"debugStamp"] isEqual: debugStamp])
+    {
+      GSPELFFile *file = [GSPELFFile fileAtPath: image.path expectedBuildID: image.buildID];
+      if (!file || !imageStamp) return nil;
+      debugStamp = file_stamp(file->symbolPath);
+      if (!debugStamp || (!file->isPE && file->buildID.length
+          && ![[[self class] buildIDForImageAtPath: file->symbolPath] isEqual: file->buildID])) return nil;
+      if (![imageStamp isEqual: file_stamp(image.path)]
+          || ![debugStamp isEqual: file_stamp(file->symbolPath)]) return nil;
+      known = @{ @"path": file->symbolPath, @"imageStamp": imageStamp,
+        @"debugStamp": debugStamp, @"preferredBase": @(file->isPE ? file->imageBase : 0) };
+    }
+  NSArray *key = @[identity, known[@"path"], known[@"imageStamp"], known[@"debugStamp"]];
+  NSNumber *offset = @(address - image.base + [known[@"preferredBase"] unsignedLongLongValue]);
+  GSPImageSourceResolver *session;
+  @synchronized (self)
+    {
+      if (generation != _sourceGeneration) return nil;
+      _sourceImages[identity] = known;
+      NSMutableDictionary *cache = _lines[key];
+      if (cache[offset]) return cache[offset];
+      if (!cache) { cache = [NSMutableDictionary dictionary]; _lines[key] = cache; }
+      session = _sourceSessions[key];
+      if (!session)
+        {
+          session = [[GSPImageSourceResolver alloc] initWithTool: tool image: known[@"path"]];
+          _sourceSessions[key] = session;
+        }
+    }
+  NSArray *frames = [session framesAtOffset: offset.unsignedLongLongValue];
+  BOOL fresh = [known[@"imageStamp"] isEqual: file_stamp(image.path)]
+    && [known[@"debugStamp"] isEqual: file_stamp(known[@"path"])];
+  @synchronized (self)
+    {
+      if (generation != _sourceGeneration || !fresh) return nil;
+      if (frames) _lines[key][offset] = frames;
+    }
+  return frames; /* Nil failures are deliberately not negative cache entries. */
+}
+
 - (NSArray *) sourceFramesForFrame: (uint64_t)address index: (NSUInteger)index
 {
   if (index > 0 && address > 0) address--;
+  GSPImage *snapshot;
+  NSDictionary *known;
+  NSUInteger generation;
   @synchronized (self)
     {
       GSPImage *image = [self imageFor: address];
-      NSString *tool = [[self class] addr2linePath];
-      if (!image || !tool || image.buildIDInvalid || image.identityAmbiguous) return @[];
-      GSPELFFile *file = [GSPELFFile fileAtPath: image.path expectedBuildID: image.buildID];
-      if (!file || (!file->isPE && file->buildID.length
-          && ![[GSPSymbolicator buildIDForImageAtPath: file->symbolPath] isEqual: file->buildID])) return @[];
-      NSArray *stamp = file_stamp(file->symbolPath);
-      if (!stamp) return @[];
-      NSArray *key = @[image_identity(image), file->symbolPath, stamp];
-      uint64_t offset = address - image.base + (file->isPE ? file->imageBase : 0);
-      NSMutableDictionary *cache = _lines[key];
-      if (!cache) { cache = [NSMutableDictionary dictionary]; _lines[key] = cache; }
-      if (cache[@(offset)]) return cache[@(offset)];
-      id session = _sourceSessions[key];
-      if (!session)
-        {
-          /* Bound live subprocesses; cached answers survive helper eviction. */
-          if (_sourceSessions.count >= 32)
-            {
-              id victim = [_sourceSessions allKeys][0];
-              id previous = _sourceSessions[victim];
-              if (previous != [NSNull null]) [previous close];
-              [_sourceSessions removeObjectForKey: victim];
-            }
-          session = [[GSPSourceResolver alloc] initWithTool: tool image: file->symbolPath];
-          _sourceSessions[key] = session ?: [NSNull null];
-        }
-      NSArray *frames = session == [NSNull null] ? @[] : [session framesAtOffset: offset];
-      if (![stamp isEqual: file_stamp(file->symbolPath)]) frames = @[];
-      cache[@(offset)] = frames;
-      return frames;
+      if (!image || image.buildIDInvalid || image.identityAmbiguous) return @[];
+      /* Capture immutable query metadata on the owning thread. A worker must
+         not traverse image arrays while a live process reloads them. */
+      snapshot = [GSPImage new];
+      snapshot.path = image.path; snapshot.base = image.base;
+      snapshot.start = image.start; snapshot.end = image.end;
+      snapshot.buildID = image.buildID;
+      known = _sourceImages[image_identity(snapshot)];
+      generation = _sourceGeneration;
     }
+  if (!atomic_load(&asynchronousMainSourceLookup) || ![NSThread isMainThread])
+    return [self resolveSourceImage: snapshot address: address generation: generation] ?: @[];
+
+  id identity = image_identity(snapshot);
+  /* The main-thread hit path does only stamp checks and dictionary lookups.
+     Cold verification/ELF work is scheduled with the subprocess query. */
+  BOOL current = known && [known[@"imageStamp"] isEqual: file_stamp(snapshot.path)]
+    && [known[@"debugStamp"] isEqual: file_stamp(known[@"path"])];
+  @synchronized (self)
+    {
+      if (generation != _sourceGeneration) return @[];
+      if (current)
+        {
+          NSArray *key = @[identity, known[@"path"], known[@"imageStamp"], known[@"debugStamp"]];
+          NSNumber *offset = @(address - snapshot.base + [known[@"preferredBase"] unsignedLongLongValue]);
+          if (_lines[key][offset]) return _lines[key][offset];
+        }
+      NSArray *token = @[identity, @(address)];
+      if ([_sourcePending containsObject: token]) return @[];
+      [_sourcePending addObject: token];
+      __weak GSPSymbolicator *weakSelf = self;
+      [_sourceQueue addOperationWithBlock: ^{
+        @autoreleasepool
+          {
+            GSPSymbolicator *owner = weakSelf;
+            if (!owner) return;
+            @synchronized (owner) { if (generation != owner->_sourceGeneration) return; }
+            NSArray *frames = [owner resolveSourceImage: snapshot address: address generation: generation];
+            @synchronized (owner)
+              {
+                if (generation != owner->_sourceGeneration) return;
+                [owner->_sourcePending removeObject: token];
+              }
+            /* Failures leave the physical display intact, without creating an
+               automatic retry loop. A later user request is allowed to retry. */
+            if (frames) [owner performSelectorOnMainThread: @selector(scheduleSourceNotification)
+              withObject: nil waitUntilDone: NO];
+          }
+      }];
+    }
+  return @[];
 }
 
 - (NSString *) sourceLocationForFrame: (uint64_t)address index: (NSUInteger)index

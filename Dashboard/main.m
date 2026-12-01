@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #import <AppKit/AppKit.h>
 #import "PDAppController.h"
+#import <GSPerformance/GSPerformance.h>
 #import "PDWelcomeArguments.h"
 
 /* Built without ARC (GNUmakefile) so that the outermost pool is an
@@ -16,6 +17,7 @@ main(int argc, const char **argv)
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
   PDAppController *controller;
 
+  [GSPSymbolicator setResolvesSourcesAsynchronouslyOnMainThread: YES];
   [NSApplication sharedApplication];
   controller = [PDAppController new];
   [NSApp setDelegate: controller];

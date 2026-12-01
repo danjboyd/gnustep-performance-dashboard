@@ -17,6 +17,7 @@
   NSScrollView *_framesScroll;
   NSButton *_sourceLines;
   GSPProcess *_process;
+  uint32_t _stack;
   NSMutableArray *_symbols;     /* GSPSymbol */
   NSMutableArray *_addresses;   /* NSNumber */
   NSMutableArray *_lines;       /* NSString or NSNull */
@@ -26,6 +27,8 @@
 {
   if ((self = [super initWithFrame: frame]) != nil)
     {
+      [[NSNotificationCenter defaultCenter] addObserver: self selector: @selector(sourceLocationsChanged:)
+        name: GSPSymbolicatorSourceLocationsDidChangeNotification object: nil];
       CGFloat w = frame.size.width, h = frame.size.height;
 
       _title = [[NSTextField alloc] initWithFrame: NSMakeRect(6, h - 26, w - 12, 20)];
@@ -97,6 +100,17 @@
   return self;
 }
 
+- (void) dealloc
+{
+  [[NSNotificationCenter defaultCenter] removeObserver: self];
+}
+
+- (void) sourceLocationsChanged: (NSNotification *)notification
+{
+  if (_stack && notification.object == _process.symbolicator)
+    [self showTitle: [_title.stringValue copy] text: [_text.string copy] stack: _stack process: _process];
+}
+
 - (void) layoutStackColumns
 {
   if (!_frames) return;
@@ -130,6 +144,7 @@
 
 - (void) clear
 {
+  _stack = 0;
   [_title setStringValue: @"Extended Detail"];
   [_text setString: @""];
   [_symbols removeAllObjects];
@@ -142,6 +157,7 @@
            process: (GSPProcess *)process
 {
   _process = process;
+  _stack = stack;
   [_title setStringValue: title ?: @"Extended Detail"];
   [_text setString: text ?: @""];
   [_symbols removeAllObjects];

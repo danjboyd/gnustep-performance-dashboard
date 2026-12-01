@@ -180,7 +180,7 @@ no source line is guessed from a nearby symbol. Optimized builds can move or
 combine instructions, so line attribution follows their DWARF mappings.
 
 Source lookup uses a persistent `addr2line -a -i -f -C` session per image,
-with at most 32 simultaneous helpers, and caches answers by recorded image
+with at most 32 persistent helpers, and caches answers by recorded image
 identity, verified local debug-file identity and offset. Helpers have bounded
 response size and read time; missing tools/debug information or broken helpers
 leave source locations unavailable. Process image updates invalidate these
@@ -204,3 +204,19 @@ Median source-lookup time was 62.707 seconds with per-address subprocesses and
 exclude trace parsing and fixture build time and do not predict whole-app
 speed. `Tests/source-line-benchmark.py --baseline-framework PATH` reproduces
 that comparison using a separately built baseline framework.
+
+Persistent helpers allow 30 seconds for their first DWARF query and 3 seconds
+for subsequent queries. A failed process is evicted and respawned once for
+that image; after a second failure, bounded one-shot queries use address
+markers to delimit their result. Failed lookups are not cached. Images beyond
+the persistent helper limit also use one-shot queries. A verified image/debug
+file stamp pair bypasses repeated ELF/build-ID checks on cache hits; a changed
+stamp forces verification again.
+
+The app resolves source/inline cache misses in the background. Its inspector
+and call trees initially keep physical frames, then refresh after a coalesced
+main-thread notification. No symbolicator map lock spans subprocess I/O;
+requests for the same image are serialized independently. CLI and existing
+background analysis workers use synchronous lookup. Stale worker results are
+discarded after image invalidation, and failed queries do not create an
+automatic GUI retry loop. Windows pipe I/O still requires native validation.

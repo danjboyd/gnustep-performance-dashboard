@@ -14,6 +14,8 @@
 #import <Foundation/Foundation.h>
 
 @class GSPProcess;
+FOUNDATION_EXPORT NSString * const GSPSymbolicatorSourceLocationsDidChangeNotification;
+FOUNDATION_EXPORT NSString * const GSPSymbolicatorSourceLocationsDidChangeNotification;
 
 @interface GSPSymbol : NSObject
 @property (nonatomic, copy) NSString *name;
@@ -32,8 +34,11 @@
 
 @interface GSPSymbolicator : NSObject
 
-- (instancetype) initWithProcess: (GSPProcess *)process;
+/* GUI clients enable nonblocking main-thread misses and observe the above
+   coalesced notification. CLI/background callers retain synchronous lookup. */
++ (void) setResolvesSourcesAsynchronouslyOnMainThread: (BOOL)enabled;
 
+- (instancetype) initWithProcess: (GSPProcess *)process;
 /* `index` is the frame's position in its stack: return addresses (index
    > 0) are looked up at address - 1.  */
 - (GSPSymbol *) symbolForFrame: (uint64_t)address index: (NSUInteger)index;

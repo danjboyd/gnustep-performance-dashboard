@@ -5,9 +5,11 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 trace=${1:?Supply the inline.gstrace from source-line-checks.py}
 out=${PD_INLINE_GUI_OUTPUT:-"$root/Tests/out/inline-gui"}
 mkdir -p "$out"
-clang $(gnustep-config --objc-flags) -fobjc-arc -I"$root" -I"$root/Runtime/include" \
+clang $(gnustep-config --objc-flags) -fobjc-arc -Wno-protocol -I"$root" -I"$root/Runtime/include" \
   "$root/Tests/GUI/InlineFrameChecks.m" "$root/Dashboard/PDInspectorView.m" \
   "$root/Dashboard/PDSourceWindowController.m" "$root/Dashboard/PDTheme.m" \
+  "$root/Dashboard/PDDetailController.m" "$root/Dashboard/PDTrackRenderer.m" \
+  "$root/Dashboard/PDTimelineView.m" "$root/Dashboard/PDInvestigationWindowController.m" \
   -L"$root/GSPerformance/obj" -lGSPerformance $(gnustep-config --gui-libs) \
   -Wl,-rpath,"$root/GSPerformance/obj" -o "$out/checks"
 source "$root/scripts/private-xvfb.sh"

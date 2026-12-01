@@ -113,24 +113,61 @@ run(['clang',*flags,'-fobjc-arc','-I'+str(ROOT),'-I'+str(ROOT/'Runtime/include')
      ROOT/'Tests/fixtures/source-lookup.m','-o',harness,'-L'+str(ROOT/'GSPerformance/obj'),
      '-lGSPerformance','-Wl,-rpath,'+str(ROOT/'GSPerformance/obj'),*libs])
 # Tool startup, protocol framing, Windows drive colons, and unexpected exit.
-for mode in ['normal','dead','malformed','stalled']:
+for mode in ['normal','dead','malformed','stalled','slow-first','slow-later']:
     tool=out/('tool-'+mode)
     count=out/('launches-'+mode)
     body='''#!/usr/bin/python3
 import sys,time
+request=0
 with open(%r,'a') as f:f.write('launch\\n')
 for s in sys.stdin:
  a=int(s,16)
  if a == 0xffffffffffffffff:
   print('0xffffffffffffffff\\n??\\n??:0',flush=True)
  else:
+  request+=1
+  SLEEP_HOOK
   print(hex(a)+'\\ninner\\n/src/inner.cc:12 (discriminator 2)\\nouter\\nC:/src/caller.cc:42',flush=True)
 ''' % str(count)
+    body=body.replace('SLEEP_HOOK', 'time.sleep(3.3) if request==1 else None' if mode=='slow-first' else 'time.sleep(3.3) if request==2 else None' if mode=='slow-later' else 'pass')
     if mode=='dead': body=body[:body.index('for s')]+"sys.exit(1)\n"
     if mode=='malformed': body=body[:body.index('for s')]+"print('malformed',flush=True)\n"
-    if mode=='stalled': body=body[:body.index('for s')]+"time.sleep(20)\n"
+    if mode=='stalled': body=body[:body.index('for s')]+"time.sleep(60)\n"
     tool.write_text(body);tool.chmod(0o700)
-    run([harness,'session',tool,'ok' if mode=='normal' else 'fail'])
+    run([harness,'session',tool,'ok' if mode in ['normal','slow-first'] else 'stall' if mode=='stalled' else 'later' if mode=='slow-later' else 'fail'])
     assert count.read_text().splitlines()==['launch'],mode
+    print('PASS helper mode:',mode,flush=True)
+# Two persistent process failures must select the bounded one-shot path.
+for mode in ['retry','one-shot','recover','async','async-invalidate']:
+    tool=out/('image-tool-'+mode);count=out/('image-launches-'+mode)
+    body='''#!/usr/bin/python3
+import sys,time,pathlib
+p=pathlib.Path(%r)
+n=len(p.read_text().splitlines()) if p.exists() else 0
+with p.open('a') as f:f.write('launch\\n')
+MODE=%r
+if not sys.argv[-1].startswith('0x'):
+ if MODE in ['one-shot','recover'] or (MODE=='retry' and n==0):sys.exit(1)
+ request=0
+ for s in sys.stdin:
+  a=int(s,16)
+  if a==0xffffffffffffffff:print('0xffffffffffffffff\\n??\\n??:0',flush=True)
+  else:
+   request+=1
+   if MODE.startswith('async') and request==1:
+    pathlib.Path(str(p)+'.ready').write_text('ready')
+    time.sleep(3.3)
+   print(hex(a)+'\\ninner\\n/src/inner.cc:12\\nouter\\nC:/src/caller.cc:42',flush=True)
+else:
+ if MODE=='recover' and n==2:sys.exit(1)
+ print(sys.argv[-2]+'\\ninner\\n/src/inner.cc:12\\nouter\\nC:/src/caller.cc:42\\n0xffffffffffffffff\\n??\\n??:0',flush=True)
+''' % (str(count),mode)
+    tool.write_text(body);tool.chmod(0o700)
+    if mode=='recover':run([harness,'cache-session',tool,path])
+    elif mode.startswith('async'):print(run([harness,'async-invalidate' if mode=='async-invalidate' else 'async-session',tool,path]),end='')
+    else:run([harness,'image-session',tool,'ok'])
+    expected={'retry':2,'one-shot':4,'recover':4,'async':1,'async-invalidate':2}[mode]
+    assert len(count.read_text().splitlines())==expected,(mode,count.read_text())
+    print('PASS image mode:',mode,'launches=',expected,flush=True)
 print('PASS source reports, line self-time/bytes, persistent helper and bounded failure paths.',flush=True)
 print(json.dumps({'harness':str(harness),'trace':str(path),'out':str(out)}))

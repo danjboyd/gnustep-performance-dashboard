@@ -2,6 +2,8 @@
 #import <AppKit/AppKit.h>
 #import <GSPerformance/GSPerformance.h>
 #import "Dashboard/PDInspectorView.h"
+#import "Dashboard/PDDetailController.h"
+#import "Dashboard/PDTrackRenderer.h"
 
 int main(int argc, char **argv)
 {
@@ -9,6 +11,7 @@ int main(int argc, char **argv)
     {
       if (argc < 3) return 2;
       [NSApplication sharedApplication];
+      [GSPSymbolicator setResolvesSourcesAsynchronouslyOnMainThread: YES];
       GSPTrace *trace = [GSPTrace traceWithPath: [NSString stringWithUTF8String: argv[1]] error: NULL];
       GSPProcess *process = trace.targetProcess;
       if (!process.sampleCount) return 3;
@@ -24,6 +27,10 @@ int main(int argc, char **argv)
       lines.state = NSOnState;
       [lines performClick: nil]; [lines performClick: nil];
       NSTableView *table = [inspector valueForKey: @"frames"];
+      NSDate *ready = [NSDate dateWithTimeIntervalSinceNow: 8];
+      while (table.numberOfRows != 3 && ready.timeIntervalSinceNow > 0)
+        [[NSRunLoop currentRunLoop] runMode: NSDefaultRunLoopMode
+          beforeDate: [NSDate dateWithTimeIntervalSinceNow: 0.01]];
       if (table.numberOfRows != 3) return 4;
       NSArray *names = @[@"forced_inline_accessor [inline]", @"inline_middle [inline]", @"real_caller"];
       NSArray *locations = @[@":302", @":401", @":501"];
@@ -47,6 +54,25 @@ int main(int argc, char **argv)
       shot.arguments = @[@"-window", @"root", [NSString stringWithUTF8String: argv[2]]];
       [shot launch]; [shot waitUntilExit];
       if (shot.terminationStatus) return 6;
+      GSPTrace *freshTrace = [GSPTrace traceWithPath: [NSString stringWithUTF8String: argv[1]] error: NULL];
+      PDDetailController *detail = [[PDDetailController alloc] initWithFrame: NSMakeRect(0, 0, 760, 500) inspector: inspector];
+      detail.renderer = [[PDTrackRenderer alloc] initWithTrace: freshTrace];
+      [detail showInstrument: GSPInstrumentTimeProfiler];
+      NSOutlineView *outline = [detail valueForKey: @"outline"];
+      NSDate *treeReady = [NSDate dateWithTimeIntervalSinceNow: 8];
+      BOOL foundInline = NO;
+      while (!foundInline && treeReady.timeIntervalSinceNow > 0)
+        {
+          [[NSRunLoop currentRunLoop] runMode: NSDefaultRunLoopMode
+            beforeDate: [NSDate dateWithTimeIntervalSinceNow: 0.01]];
+          for (NSInteger row = 0; row < outline.numberOfRows; row++)
+            {
+              GSPCallTreeNode *node = [outline itemAtRow: row];
+              if ([node.name isEqual: @"forced_inline_accessor [inline]"])
+                foundInline = node.selfWeight == 3;
+            }
+        }
+      if (!foundInline) return 7;
       [window close];
       puts("PASS: three inspector frames, inline labels, distinct call-site source locations and screenshot.");
     }

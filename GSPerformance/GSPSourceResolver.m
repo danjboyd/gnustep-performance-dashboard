@@ -25,24 +25,46 @@ resolver_clock(void)
 #endif
 }
 
+@interface GSPSourceResolver ()
+- (instancetype) initWithTool: (NSString *)tool image: (NSString *)image
+                firstTimeout: (NSTimeInterval)first laterTimeout: (NSTimeInterval)later offset: (NSNumber *)offset;
+@end
+
 @implementation GSPSourceResolver
 {
   NSTask *_task;
   NSFileHandle *_input, *_output;
   NSMutableData *_buffer;
-  BOOL _failed;
+  BOOL _failed, _hasRequest, _oneShot;
+  NSTimeInterval _firstTimeout, _laterTimeout;
 }
 
 - (instancetype) initWithTool: (NSString *)tool image: (NSString *)image
 {
+  return [self initWithTool: tool image: image firstTimeout: 30 laterTimeout: 3];
+}
+
+- (instancetype) initWithTool: (NSString *)tool image: (NSString *)image
+                firstTimeout: (NSTimeInterval)first laterTimeout: (NSTimeInterval)later
+{
+  return [self initWithTool: tool image: image firstTimeout: first laterTimeout: later offset: nil];
+}
+
+- (instancetype) initWithTool: (NSString *)tool image: (NSString *)image
+                firstTimeout: (NSTimeInterval)first laterTimeout: (NSTimeInterval)later offset: (NSNumber *)offset
+{
   if ((self = [super init]))
     {
       _buffer = [NSMutableData data];
+      _firstTimeout = first; _laterTimeout = later; _oneShot = offset != nil;
       NSPipe *input = [NSPipe pipe], *output = [NSPipe pipe];
       _task = [NSTask new];
       _task.launchPath = tool;
       /* Address markers delimit the variable-length inline chains. */
-      _task.arguments = @[@"-a", @"-i", @"-f", @"-C", @"-e", image];
+      _task.arguments = offset
+        ? @[@"-a", @"-i", @"-f", @"-C", @"-e", image,
+            [NSString stringWithFormat: @"0x%llx", offset.unsignedLongLongValue], @"0xffffffffffffffff"]
+        : @[@"-a", @"-i", @"-f", @"-C", @"-e", image];
       _task.standardInput = input;
       _task.standardOutput = output;
       _task.standardError = [NSFileHandle fileHandleWithNullDevice];
@@ -51,10 +73,11 @@ resolver_clock(void)
       @try
         {
           [_task launch];
+          if (_oneShot) [_input closeFile];
 #if !defined(_WIN32)
-          int fd = _input.fileDescriptor;
-          int flags = fcntl(fd, F_GETFL);
-          if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
+          int fd = _oneShot ? -1 : _input.fileDescriptor;
+          int flags = _oneShot ? 0 : fcntl(fd, F_GETFL);
+          if (!_oneShot && (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0))
             [self close];
 #endif
         }
@@ -119,7 +142,7 @@ resolver_clock(void)
   for (;;)
     {
       const char *bytes = _buffer.bytes;
-      const char *newline = memchr(bytes, '\n', _buffer.length);
+      const char *newline = _buffer.length ? memchr(bytes, '\n', _buffer.length) : NULL;
       if (newline)
         {
           NSUInteger n = newline - bytes;
@@ -156,16 +179,17 @@ resolver_clock(void)
 {
   @synchronized (self)
     {
-      if (_failed || offset == UINT64_MAX) return @[];
+      if (_failed || offset == UINT64_MAX) return nil;
       NSString *request = [NSString stringWithFormat: @"0x%llx\n0xffffffffffffffff\n", (unsigned long long)offset];
-      if (![self writeRequest: [request dataUsingEncoding: NSUTF8StringEncoding]])
-        { [self close]; return @[]; }
-      double deadline = resolver_clock() + 3;
+      if (!_oneShot && ![self writeRequest: [request dataUsingEncoding: NSUTF8StringEncoding]])
+        { [self close]; return nil; }
+      double deadline = resolver_clock() + (_hasRequest ? _laterTimeout : _firstTimeout);
+      _hasRequest = YES;
       NSString *marker = [self readLineBefore: deadline];
       unsigned long long address = 0;
       NSScanner *scanner = [NSScanner scannerWithString: marker ?: @""];
       if (![scanner scanHexLongLong: &address] || !scanner.isAtEnd || address != offset)
-        { [self close]; return @[]; }
+        { [self close]; return nil; }
       NSMutableArray *frames = [NSMutableArray array];
       for (NSUInteger i = 0; i < 128; i++)
         {
@@ -175,7 +199,15 @@ resolver_clock(void)
               NSString *unknownFunction = [self readLineBefore: deadline];
               NSString *unknownLine = [self readLineBefore: deadline];
               if (![unknownFunction isEqual: @"??"] || ![unknownLine hasPrefix: @"??:"])
-                { [self close]; return @[]; }
+                { [self close]; return nil; }
+              if (_oneShot)
+                {
+                  while ([_task isRunning] && resolver_clock() < deadline)
+                    [NSThread sleepForTimeInterval: 0.005];
+                  BOOL success = ![_task isRunning] && _task.terminationStatus == 0;
+                  [self close];
+                  return success ? frames : nil;
+                }
               return frames;
             }
           NSString *location = function ? [self readLineBefore: deadline] : nil;
@@ -186,7 +218,62 @@ resolver_clock(void)
           [frames addObject: @{ @"function": function, @"location": location }];
         }
       [self close];
-      return @[];
+      return nil;
+    }
+}
+@end
+
+@implementation GSPImageSourceResolver
+{
+  NSString *_tool, *_image;
+  GSPSourceResolver *_session;
+  NSUInteger _failures;
+  BOOL _ownsSlot;
+}
+static NSUInteger persistentSourceProcesses;
+
+- (void) releaseSession
+{
+  [_session close];
+  _session = nil;
+  if (_ownsSlot)
+    {
+      @synchronized ([GSPImageSourceResolver class]) { persistentSourceProcesses--; }
+      _ownsSlot = NO;
+    }
+}
+- (void) dealloc { [self releaseSession]; }
+- (instancetype) initWithTool: (NSString *)tool image: (NSString *)image
+{
+  if ((self = [super init])) { _tool = [tool copy]; _image = [image copy]; }
+  return self;
+}
+- (NSArray *) framesAtOffset: (uint64_t)offset
+{
+  @synchronized (self)
+    {
+      while (_failures < 2)
+        {
+          if (!_session)
+            {
+              @synchronized ([GSPImageSourceResolver class])
+                {
+                  if (persistentSourceProcesses < 32)
+                    { persistentSourceProcesses++; _ownsSlot = YES; }
+                }
+              if (!_ownsSlot) break; /* Use a bounded one-shot when slots are full. */
+              _session = [[GSPSourceResolver alloc] initWithTool: _tool image: _image];
+            }
+          NSArray *frames = [_session framesAtOffset: offset];
+          if (frames) return frames;
+          [self releaseSession]; /* Evict a failed process before its one respawn. */
+          _failures++;
+        }
+      GSPSourceResolver *once = [[GSPSourceResolver alloc] initWithTool: _tool image: _image
+        firstTimeout: 30 laterTimeout: 3 offset: @(offset)];
+      NSArray *frames = [once framesAtOffset: offset];
+      [once close];
+      return frames;
     }
 }
 @end

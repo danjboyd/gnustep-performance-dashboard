@@ -59,6 +59,8 @@ button(NSView *view, NSString *title, NSRect rect, id target, SEL action)
     backing: NSBackingStoreBuffered defer: NO];
   if ((self = [super initWithWindow: w]))
     {
+      [[NSNotificationCenter defaultCenter] addObserver: self selector: @selector(sourceLocationsChanged:)
+        name: GSPSymbolicatorSourceLocationsDidChangeNotification object: nil];
       _trace = trace; _process = process; _generations = generations;
       _rows = [NSMutableArray array]; _marks = [NSMutableArray array];
       [w setReleasedWhenClosed: NO]; [w setMinSize: NSMakeSize(1000, 500)];
@@ -269,6 +271,21 @@ button(NSView *view, NSString *title, NSRect rect, id target, SEL action)
 - (void) windowDidResize: (NSNotification *)notification
 {
   [self layoutColumns];
+}
+
+- (void) dealloc
+{
+  [[NSNotificationCenter defaultCenter] removeObserver: self];
+}
+
+- (void) sourceLocationsChanged: (NSNotification *)notification
+{
+  if (!self.window.isVisible || (notification.object != _process.symbolicator
+      && notification.object != _baseline.targetProcess.symbolicator)) return;
+  NSInteger row = _table.selectedRow;
+  [self refresh: nil];
+  if (row >= 0 && row < _table.numberOfRows)
+    [_table selectRowIndexes: [NSIndexSet indexSetWithIndex: row] byExtendingSelection: NO];
 }
 
 - (void) refresh: (id)sender
