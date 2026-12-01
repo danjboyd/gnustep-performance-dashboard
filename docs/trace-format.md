@@ -127,6 +127,9 @@ weights and multi-frame partial stacks. Diagnostic `aux=4` reports unavailable
 full blocked stacks (including errno); readable proc entries can still supply
 partial leaves. Diagnostic `aux=5` records the configured per-pass new-walk
 limit and cumulative attempted/skipped counts; skipped observations are partial.
+Diagnostic `aux=6` (v0.1.10) means a sanitizer runtime (AddressSanitizer,
+HWAddressSanitizer, MemorySanitizer or ThreadSanitizer) was loaded: the agent
+recorded no ALLOC, FREE, leak or zombie records, and the text names the runtime.
 The main-wall Hangs interpretation is unchanged. See
 [blocked stack design](v019-blocked-stacks.md) for cache/lifetime constraints.
 

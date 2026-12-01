@@ -44,6 +44,12 @@ the call tree and Extended Detail. Hangs identify main-thread stalls.
 Start a separate Allocations or Leaks recording for memory questions:
 allocation instrumentation and stop-the-world scanning change timing.
 
+Sanitizer-built programs (AddressSanitizer, ThreadSanitizer, MemorySanitizer,
+HWAddressSanitizer) own the allocator. With one loaded, the agent forwards every
+allocation call to the sanitizer and turns off Allocations, Leaks and Zombies;
+the target prints a `gsperf: warning:` line and `gstrace info` shows the same
+warning. Time Profiler, hangs and blocked-thread sampling still record.
+
 Use the same inputs and interaction before and after a change. Warm up both
 runs consistently, avoid competing workloads, and repeat runs rather than
 treating one difference as conclusive.

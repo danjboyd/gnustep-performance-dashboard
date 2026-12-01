@@ -23,6 +23,7 @@
 gsp_config gsp_cfg;
 atomic_int gsp_recording;
 atomic_int gsp_alloc_on;
+static bool sanitizer_disabled;   /* sanitizer runtime turned instruments off */
 uintptr_t gsp_agent_text_lo, gsp_agent_text_hi;
 uintptr_t gsp_writer_stack_lo, gsp_writer_stack_hi;
 
@@ -269,6 +270,12 @@ read_config(void)
     gsp_cfg.allocations = true;
   if (gsp_cfg.refcounts)
     gsp_cfg.allocations = true;
+  /* A sanitizer owns the allocator: the interposer only forwards to it. */
+  sanitizer_disabled = gsp_sanitizer_runtime() != NULL
+    && (gsp_cfg.allocations || gsp_cfg.zombies);
+  if (gsp_sanitizer_runtime() != NULL)
+    gsp_cfg.allocations = gsp_cfg.leaks = gsp_cfg.refcounts
+      = gsp_cfg.zombies = false;
 }
 
 /* Keep injection settings across exec in the recorded process. A wrapper
@@ -1405,6 +1412,18 @@ gsp_init(void)
   gsp_emit_normal(main_thread, GSP_REC_MARK, GSP_MARK_START, 0, start_ns,
                   NULL, 0, NULL, 0);
   gsp_images_emit_new(main_thread);
+  if (sanitizer_disabled)
+    {
+      char message[200];
+      snprintf(message, sizeof(message),
+               "%s runtime detected: Allocations, Leaks and Zombies are disabled "
+               "and allocation calls go to the sanitizer; CPU, wall and blocked "
+               "sampling continue.", gsp_sanitizer_runtime());
+      gsp_emit_normal(main_thread, GSP_REC_DIAGNOSTIC,
+                      GSP_DIAGNOSTIC_SANITIZER_RUNTIME, 0, gsp_now(),
+                      message, strlen(message) + 1, NULL, 0);
+      fprintf(stderr, "gsperf: warning: %s\n", message);
+    }
 
   atomic_store(&writer_running, 1);
   int thread_error = gsp_real_pthread_create(&writer_thread, NULL, writer_main, NULL);

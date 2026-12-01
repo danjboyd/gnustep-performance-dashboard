@@ -9,6 +9,7 @@
 
 #include "gsp_internal.h"
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +24,118 @@ extern void __libc_free(void *);
 extern void *__libc_memalign(size_t, size_t);
 extern void *__libc_valloc(size_t);
 extern void *__libc_pvalloc(size_t);
+
+/* ------------------------------------------------------------------ */
+/* sanitizer runtimes                                                  */
+
+/* A sanitizer replaces the allocator, and libasan also exports
+   __libc_memalign: mixing its heap with glibc's through these wrappers
+   aborts in free. When one is present the wrappers only forward, to the
+   sanitizer's allocator once it is resolved and to glibc before that, and
+   every free goes to whichever heap owns the block. Weak references are
+   resolved by the loader, so detection works from the first allocation. */
+extern void __asan_init(void) __attribute__((weak));
+extern void __hwasan_init(void) __attribute__((weak));
+extern void __msan_init(void) __attribute__((weak));
+extern void __tsan_init(void) __attribute__((weak));
+extern int __sanitizer_get_ownership(const volatile void *) __attribute__((weak));
+
+const char *
+gsp_sanitizer_runtime(void)
+{
+  if (&__asan_init != NULL) return "AddressSanitizer";
+  if (&__hwasan_init != NULL) return "HWAddressSanitizer";
+  if (&__msan_init != NULL) return "MemorySanitizer";
+  if (&__tsan_init != NULL) return "ThreadSanitizer";
+  return NULL;
+}
+
+static int sanitizer_state = -1;
+
+static inline bool
+sanitizer_mode(void)
+{
+  if (__builtin_expect(sanitizer_state < 0, 0))
+    sanitizer_state = gsp_sanitizer_runtime() != NULL;
+  return sanitizer_state > 0;
+}
+
+static void *(*next_malloc)(size_t);
+static void *(*next_calloc)(size_t, size_t);
+static void *(*next_realloc)(void *, size_t);
+static void (*next_free)(void *);
+static void *(*next_memalign)(size_t, size_t);
+static void *(*next_aligned_alloc)(size_t, size_t);
+static int (*next_posix_memalign)(void **, size_t, size_t);
+static void *(*next_valloc)(size_t);
+static void *(*next_pvalloc)(size_t);
+
+#define NEXT_OR(fn, fallback) \
+  (__atomic_load_n(&next_##fn, __ATOMIC_ACQUIRE) ? next_##fn : (fallback))
+
+static inline bool
+sanitizer_owns(void *p)
+{
+  return __sanitizer_get_ownership != NULL && __sanitizer_get_ownership(p);
+}
+
+void
+gsp_alloc_resolve_sanitizer(void)
+{
+  if (!sanitizer_mode())
+    return;
+  /* dlsym allocates; those calls take the glibc fallbacks. free comes first,
+     so a sanitizer-owned block is never handed to glibc, and a glibc block
+     is never handed to the sanitizer (frees check ownership). */
+#define RESOLVE(fn) \
+  __atomic_store_n(&next_##fn, (__typeof__(next_##fn))dlsym(RTLD_NEXT, #fn), \
+                   __ATOMIC_RELEASE)
+  RESOLVE(free);
+  RESOLVE(realloc);
+  RESOLVE(calloc);
+  RESOLVE(memalign);
+  RESOLVE(aligned_alloc);
+  RESOLVE(posix_memalign);
+  RESOLVE(valloc);
+  RESOLVE(pvalloc);
+  RESOLVE(malloc);
+#undef RESOLVE
+}
+
+static void
+sanitizer_free(void *p)
+{
+  if (p == NULL)
+    return;
+  if (sanitizer_owns(p) && __atomic_load_n(&next_free, __ATOMIC_ACQUIRE))
+    next_free(p);
+  else
+    __libc_free(p);
+}
+
+static void *
+sanitizer_realloc(void *old, size_t size)
+{
+  if (old == NULL)
+    return NEXT_OR(malloc, __libc_malloc)(size);
+  if (sanitizer_owns(old) && __atomic_load_n(&next_realloc, __ATOMIC_ACQUIRE))
+    return next_realloc(old, size);
+  return __libc_realloc(old, size);   /* a glibc block stays in glibc's heap */
+}
+
+static int
+sanitizer_posix_memalign(void **out, size_t align, size_t size)
+{
+  if (__atomic_load_n(&next_posix_memalign, __ATOMIC_ACQUIRE))
+    return next_posix_memalign(out, align, size);
+  if (align < sizeof(void *) || (align & (align - 1)) != 0)
+    return EINVAL;
+  void *p = __libc_memalign(align, size);
+  if (p == NULL)
+    return ENOMEM;
+  *out = p;
+  return 0;
+}
 
 /* ------------------------------------------------------------------ */
 /* live block table: linear probing, backward-shift deletion           */
@@ -187,6 +300,7 @@ gsp_alloc_init(void)
 {
   /* Resolve the early lazy decision from the validated recording settings. */
   live_state = gsp_cfg.leaks ? 1 : 0;
+  gsp_alloc_resolve_sanitizer();
 }
 
 /* ------------------------------------------------------------------ */
@@ -204,7 +318,7 @@ live_enabled(void)
     {
       const char *out = getenv("GSP_OUTPUT");
       const char *leaks = getenv("GSP_LEAKS");
-      live_state = out && *out && leaks
+      live_state = !sanitizer_mode() && out && *out && leaks
         && (leaks[0] == '1' || strcasecmp(leaks, "yes") == 0
             || strcasecmp(leaks, "true") == 0);
     }
@@ -289,6 +403,8 @@ GSP_EXPORT void *
 malloc(size_t size)
 {
   GSP_ALLOCATOR_SCOPE;
+  if (sanitizer_mode())
+    return NEXT_OR(malloc, __libc_malloc)(size);
   void *p = __libc_malloc(size);
   if (p && should_track())
     record_alloc(p, size, NULL);
@@ -299,6 +415,8 @@ GSP_EXPORT void *
 calloc(size_t n, size_t size)
 {
   GSP_ALLOCATOR_SCOPE;
+  if (sanitizer_mode())
+    return NEXT_OR(calloc, __libc_calloc)(n, size);
   void *p = __libc_calloc(n, size);
   if (p && should_track())
     record_alloc(p, n * size, NULL);
@@ -309,6 +427,11 @@ GSP_EXPORT void
 free(void *p)
 {
   GSP_ALLOCATOR_SCOPE;
+  if (sanitizer_mode())
+    {
+      sanitizer_free(p);
+      return;
+    }
   if (p && should_track())
     record_free(p);
   else if (p && gsp_in_agent && live_enabled())
@@ -322,6 +445,8 @@ realloc(void *old, size_t size)
   GSP_ALLOCATOR_SCOPE;
   void *p;
 
+  if (sanitizer_mode())
+    return sanitizer_realloc(old, size);
   if (old == NULL)
     return malloc(size);
   if (!should_track())
@@ -403,6 +528,8 @@ GSP_EXPORT void *
 memalign(size_t align, size_t size)
 {
   GSP_ALLOCATOR_SCOPE;
+  if (sanitizer_mode())
+    return NEXT_OR(memalign, __libc_memalign)(align, size);
   void *p = __libc_memalign(align, size);
   if (p && should_track())
     record_alloc(p, size, NULL);
@@ -413,6 +540,8 @@ GSP_EXPORT void *
 aligned_alloc(size_t align, size_t size)
 {
   GSP_ALLOCATOR_SCOPE;
+  if (sanitizer_mode())
+    return NEXT_OR(aligned_alloc, __libc_memalign)(align, size);
   return memalign(align, size);
 }
 
@@ -422,6 +551,8 @@ posix_memalign(void **out, size_t align, size_t size)
   GSP_ALLOCATOR_SCOPE;
   void *p;
 
+  if (sanitizer_mode())
+    return sanitizer_posix_memalign(out, align, size);
   if (align < sizeof(void *) || (align & (align - 1)) != 0)
     return EINVAL;
   p = __libc_memalign(align, size);
@@ -437,6 +568,8 @@ GSP_EXPORT void *
 valloc(size_t size)
 {
   GSP_ALLOCATOR_SCOPE;
+  if (sanitizer_mode())
+    return NEXT_OR(valloc, __libc_valloc)(size);
   void *p = __libc_valloc(size);
   if (p && should_track())
     record_alloc(p, size, NULL);
@@ -447,6 +580,8 @@ GSP_EXPORT void *
 pvalloc(size_t size)
 {
   GSP_ALLOCATOR_SCOPE;
+  if (sanitizer_mode())
+    return NEXT_OR(pvalloc, __libc_pvalloc)(size);
   void *p = __libc_pvalloc(size);
   if (p && should_track())
     record_alloc(p, size, NULL);

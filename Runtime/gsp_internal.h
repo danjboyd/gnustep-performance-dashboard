@@ -163,6 +163,8 @@ gsp_allocator_leave(int *scope)
 GSP_HIDDEN extern GSP_TLS int gsp_is_internal;
 
 GSP_HIDDEN gsp_thread *gsp_thread_current(void); /* registers lazily */
+GSP_HIDDEN const char *gsp_sanitizer_runtime(void); /* NULL when none */
+GSP_HIDDEN void gsp_alloc_resolve_sanitizer(void);
 GSP_HIDDEN void gsp_thread_start_timers(gsp_thread *t);
 GSP_HIDDEN void gsp_thread_finish(gsp_thread *t);
 

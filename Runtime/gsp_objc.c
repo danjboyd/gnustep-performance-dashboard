@@ -244,7 +244,7 @@ GSP_EXPORT void
 GSLogZombie(id obj, SEL sel)
 {
   NEXT(void, "GSLogZombie", (id, SEL));
-  if (atomic_load(&gsp_recording) && !gsp_in_agent)
+  if (atomic_load(&gsp_recording) && !gsp_in_agent && gsp_sanitizer_runtime() == NULL)
     {
       gsp_in_agent++;
       gsp_thread *t = gsp_thread_current();

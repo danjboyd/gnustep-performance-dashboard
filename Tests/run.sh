@@ -180,6 +180,13 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
     cat "$OUT/foreign-thread.log"
     fail "foreign-thread registration"
   fi
+  echo "== Sanitizer-built targets: allocation handed to the sanitizer"
+  if python3 "$ROOT/Tests/sanitizer-checks.py" >"$OUT/sanitizer.log" 2>&1; then
+    pass "sanitizer targets: allocation instruments disabled with a warning; sampling continues"
+  else
+    cat "$OUT/sanitizer.log"
+    fail "sanitizer-built targets"
+  fi
   echo "== Sampler safety: allocation re-entry and overflowing frame pointers"
   if python3 "$ROOT/Tests/sampler-reentry-check.py" >"$OUT/sampler-reentry.log" 2>&1; then
     pass "signal unwinder: four allocation modes and two invalid-frame-pointer modes"
