@@ -1362,7 +1362,7 @@ gsp_init(void)
   hdr.start_realtime_ns = (uint64_t)rt.tv_sec * 1000000000ull
     + (uint64_t)rt.tv_nsec;
   hdr.pointer_size = sizeof(void *);
-  hdr.flags = GSP_STREAM_FROM_AGENT
+  hdr.flags = GSP_STREAM_FROM_AGENT | GSP_STREAM_ALLOCATOR_FALLBACK
     | (gsp_cfg.wall_threads_blocked ? GSP_STREAM_BLOCKED_STACKS | GSP_STREAM_BLOCKED_BUDGET : 0);
   hdr.sample_interval_us = gsp_cfg.cpu_sampling ? gsp_cfg.sample_interval_us : 0;
   hdr.thread_state_interval_us = gsp_cfg.thread_states ? 10000 : 0;

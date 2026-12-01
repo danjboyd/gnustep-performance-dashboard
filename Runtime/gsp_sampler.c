@@ -49,7 +49,8 @@ sample_handler(int sig, siginfo_t *info, void *uc)
   }
   gsp_emit_signal(t, GSP_REC_SAMPLE,
                   sig == GSP_SIG_CPU ? GSP_SAMPLE_CPU : GSP_SAMPLE_WALL,
-                  n >= gsp_cfg.max_frames ? GSP_FRAMES_TRUNCATED : 0,
+                  (n >= gsp_cfg.max_frames ? GSP_FRAMES_TRUNCATED : 0)
+                  | (gsp_unwind_alloc_fallback ? GSP_FRAMES_FP_FALLBACK : 0),
                   gsp_now(), buf, sizeof(*fp) + n * 8, NULL, 0);
   gsp_in_agent--;
   errno = saved;

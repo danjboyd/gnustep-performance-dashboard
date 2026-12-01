@@ -28,7 +28,9 @@ A sample that lands while the thread is inside `malloc`, `free` or another
 allocator entry point is unwound with frame pointers instead of libunwind,
 because libunwind can allocate while the interrupted allocator holds its lock.
 `gstrace info` shows the total as a warning,
-`Allocator-interrupted signal frame-pointer fallbacks: N`. For CPU-bound code
+`Allocator-interrupted signal frame-pointer fallbacks: N`, and (from v0.1.10)
+always prints `allocator frame-pointer fallbacks: N of M signal samples`,
+including when N is 0; each such sample is flagged in the trace. For CPU-bound code
 it is usually zero; for allocation-heavy code it is roughly the share of time
 spent in the allocator. Those samples keep full callers only where code is
 built with `-fno-omit-frame-pointer`.

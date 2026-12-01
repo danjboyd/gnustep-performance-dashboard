@@ -237,6 +237,8 @@ GSP_HIDDEN int gsp_agent_mappings(uintptr_t (*out)[2], int max);
 /* ---- unwinding ---- */
 
 GSP_HIDDEN void gsp_unwind_init(void);
+/* 1 after gsp_unwind_signal when that sample used the allocator fallback. */
+GSP_HIDDEN extern GSP_TLS volatile sig_atomic_t gsp_unwind_alloc_fallback;
 GSP_HIDDEN unsigned gsp_unwind_signal(gsp_thread *t, void *ucontext,
                                       uint64_t *frames, unsigned max);
 GSP_HIDDEN unsigned gsp_unwind_here(gsp_thread *t, uint64_t *frames,

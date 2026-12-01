@@ -173,6 +173,13 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
     cat "$OUT/allocator-interrupt.log"
     fail "allocator-interrupted signal unwinder"
   fi
+  echo "== Sampler safety: real allocator lock held across a sample"
+  if timeout 120 python3 "$ROOT/Tests/allocator-real-lock-repro.py" >"$OUT/allocator-real-lock.log" 2>&1; then
+    pass "real allocator lock: unguarded agent deadlocks, guarded agent completes"
+  else
+    cat "$OUT/allocator-real-lock.log"
+    fail "real allocator-lock reproducer"
+  fi
   echo "== Thread registration: threads created outside the agent's trampoline"
   if python3 "$ROOT/Tests/foreign-thread-checks.py" >"$OUT/foreign-thread.log" 2>&1; then
     pass "foreign threads: registration inside pthread_getattr_np defers stack bounds"

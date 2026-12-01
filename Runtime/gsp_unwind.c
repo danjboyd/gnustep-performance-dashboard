@@ -42,6 +42,8 @@ static bool have_libunwind;
 _Static_assert(ATOMIC_LONG_LOCK_FREE == 2,
                "Signal fallback counters require lock-free atomics");
 static _Atomic unsigned long allocator_fallbacks;
+/* Set by gsp_unwind_signal for the sample it just walked. */
+GSP_TLS volatile sig_atomic_t gsp_unwind_alloc_fallback;
 
 #if defined(__aarch64__) || defined(GSP_TEST_VALIDATE_IP)
 #define GSP_VALIDATE_IP 1
@@ -275,6 +277,7 @@ gsp_unwind_signal(gsp_thread *t, void *ucontext, uint64_t *frames,
   uintptr_t fp = (uintptr_t)GSP_CONTEXT_FP(uc);
   uintptr_t sp = (uintptr_t)GSP_CONTEXT_SP(uc);
 
+  gsp_unwind_alloc_fallback = 0;
   if (max == 0)
     return 0;
   if (have_libunwind && !t->in_unwind && !gsp_loader_busy())
@@ -284,10 +287,17 @@ gsp_unwind_signal(gsp_thread *t, void *ucontext, uint64_t *frames,
          case. Do not use gsp_in_agent: the sampler itself has already raised
          it. Count only samples that would otherwise have used libunwind, so
          frame-pointer-only recordings do not report spurious fallbacks. */
+#ifdef GSP_TEST_IGNORE_ALLOCATOR_DEPTH
+      /* Test harnesses build this variant as the expected-failure control
+         that proves their fixtures still reach the deadlock. Never release. */
+      if (0)
+#else
       if (gsp_allocator_depth)
+#endif
         {
           atomic_fetch_add_explicit(&allocator_fallbacks, 1,
                                     memory_order_relaxed);
+          gsp_unwind_alloc_fallback = 1;
           return walk_frame_pointers(t, pc, fp, sp, frames, max);
         }
       unw_cursor_buf cursor;

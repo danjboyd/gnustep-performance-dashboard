@@ -607,6 +607,11 @@ cmd_info(NSArray *args)
       out([NSString stringWithFormat: @"  finished cleanly: %@\n", p.finishedCleanly ? @"yes" : @"no"]);
       for (NSString *message in p.diagnostics)
         out([NSString stringWithFormat: @"  Warning: %@\n", message]);
+      if (p.allocatorFallbackRecorded)
+        out([NSString stringWithFormat:
+               @"  allocator frame-pointer fallbacks: %lu of %lu signal samples\n",
+             (unsigned long)p.allocatorFallbackSampleCount,
+             (unsigned long)p.signalSampleCount]);
       out([NSString stringWithFormat: @"  threads: %lu  images: %lu  stacks: %lu\n",
            (unsigned long)[p.threads count], (unsigned long)[p.images count],
            (unsigned long)[p.stacks count]]);

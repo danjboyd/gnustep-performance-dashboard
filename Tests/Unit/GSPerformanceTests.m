@@ -2121,6 +2121,49 @@ static GSPSignpost *display_post(NSString *category, NSString *name, uint64_t be
   XCTAssertEqualObjects([out objectForKey: @"HOME"], @"kept");
 }
 
+- (void) testAllocatorFallbackSamplesAreCountedOnlyWhenRecorded
+{
+  const uint64_t frames[] = { 0x1000, 0x2000 };
+  TraceBuilder *b = [[TraceBuilder alloc] initWithPID: 51];
+  [b allocatorFallbackStream];
+  [b thread: 51 name: "main" main: YES at: b.start];
+  [b sampleAt: b.start + 1 tid: 51 kind: GSP_SAMPLE_CPU weight: 1 frames: frames count: 2];
+  [b sampleAt: b.start + 2 tid: 51 kind: GSP_SAMPLE_CPU weight: 1
+        flags: GSP_FRAMES_FP_FALLBACK frames: frames count: 2];
+  [b sampleAt: b.start + 3 tid: 51 kind: GSP_SAMPLE_WALL weight: 1
+        flags: GSP_FRAMES_TRUNCATED frames: frames count: 2];
+  [b end: b.start + 4];
+  NSError *error = nil;
+  GSPTrace *trace = [GSPTrace traceWithPath: [b writeBundleNamed: @"fallback-flags" instruments: @[]]
+                                      error: &error];
+  XCTAssertNotNil(trace, @"%@", error);
+  XCTAssertTrue(trace.targetProcess.allocatorFallbackRecorded);
+  XCTAssertEqual(trace.targetProcess.allocatorFallbackSampleCount, (NSUInteger)1);
+  XCTAssertEqual(trace.targetProcess.signalSampleCount, (NSUInteger)3);
+
+  TraceBuilder *none = [[TraceBuilder alloc] initWithPID: 52];
+  [none allocatorFallbackStream];
+  [none thread: 52 name: "main" main: YES at: none.start];
+  [none sampleAt: none.start + 1 tid: 52 kind: GSP_SAMPLE_CPU weight: 1 frames: frames count: 2];
+  [none sampleAt: none.start + 2 tid: 52 kind: GSP_SAMPLE_CPU weight: 1 frames: frames count: 2];
+  [none end: none.start + 3];
+  trace = [GSPTrace traceWithPath: [none writeBundleNamed: @"fallback-zero" instruments: @[]]
+                            error: &error];
+  XCTAssertNotNil(trace, @"%@", error);
+  XCTAssertTrue(trace.targetProcess.allocatorFallbackRecorded);
+  XCTAssertEqual(trace.targetProcess.allocatorFallbackSampleCount, (NSUInteger)0);
+  XCTAssertEqual(trace.targetProcess.signalSampleCount, (NSUInteger)2);
+
+  TraceBuilder *old = [[TraceBuilder alloc] initWithPID: 53];
+  [old thread: 53 name: "main" main: YES at: old.start];
+  [old sampleAt: old.start + 1 tid: 53 kind: GSP_SAMPLE_CPU weight: 1 frames: frames count: 2];
+  [old end: old.start + 2];
+  trace = [GSPTrace traceWithPath: [old writeBundleNamed: @"fallback-unrecorded" instruments: @[]]
+                            error: &error];
+  XCTAssertNotNil(trace, @"%@", error);
+  XCTAssertFalse(trace.targetProcess.allocatorFallbackRecorded);
+}
+
 - (void) testThreadStatesKeepPollCountsAndLegacyHeader
 {
   TraceBuilder *b = [[TraceBuilder alloc] initWithPID: 42];

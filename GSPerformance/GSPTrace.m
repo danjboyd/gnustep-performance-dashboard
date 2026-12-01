@@ -156,7 +156,8 @@ typedef struct pending_ref
   int _pid, _ppid;
   NSString *_exe;
   GSPTime _start, _end;
-  BOOL _clean, _fromPerf;
+  BOOL _clean, _fromPerf, _allocatorFallbackRecorded;
+  NSUInteger _signalSampleCount, _allocatorFallbackSampleCount;
   uint32_t _interval, _wallInterval;
   uint64_t _dropped;
   NSMutableArray *_diagnostics;
@@ -215,6 +216,9 @@ typedef struct pending_ref
 - (BOOL) finishedCleanly { return _clean; }
 - (BOOL) fromPerf { return _fromPerf; }
 - (BOOL) blockedWallSamplesEnabled { return _blockedEnabled; }
+- (BOOL) allocatorFallbackRecorded { return _allocatorFallbackRecorded; }
+- (NSUInteger) signalSampleCount { return _signalSampleCount; }
+- (NSUInteger) allocatorFallbackSampleCount { return _allocatorFallbackSampleCount; }
 - (uint32_t) sampleIntervalMicroseconds { return _interval; }
 - (GSPTime) threadStatesDisabledTime { return _threadStatesDisabledTime; }
 - (NSString *) threadStatesDisableReason { return _threadStatesDisableReason; }
@@ -483,6 +487,9 @@ payload_string(const uint8_t *p, size_t max)
               s->kind = (uint16_t)r->aux;
               s->weight = fp->weight ? fp->weight : 1;
               s->reserved = r->flags;
+              _signalSampleCount++;
+              if (r->flags & GSP_FRAMES_FP_FALLBACK)
+                _allocatorFallbackSampleCount++;
               [self threadFor: r->tid time: r->time];
               _samplesSorted = NO;
             }
@@ -1135,6 +1142,7 @@ compare_raw_signposts(const void *a, const void *b)
       _stateInterval = h->header_size >= sizeof(gsp_file_header)
         ? h->thread_state_interval_us : 0;
       _fromPerf = (h->flags & GSP_STREAM_FROM_PERF) != 0;
+      _allocatorFallbackRecorded = (h->flags & GSP_STREAM_ALLOCATOR_FALLBACK) != 0;
       _blockedEnabled = (h->flags & GSP_STREAM_BLOCKED_STACKS) != 0;
       _blockedBudgetRecorded = _blockedEnabled && h->header_size >= sizeof(gsp_file_header)
         && (h->flags & GSP_STREAM_BLOCKED_BUDGET) != 0;

@@ -169,3 +169,10 @@ The 320-byte v1 header uses its final u32 for `blocked_unwind_budget` when
 walks per pass, including zero for partial-only. Without that presence flag,
 readers report the budget as not recorded, preserving older 312/320-byte
 headers. Diagnostic 5's skipped counter shows whether the cap was reached.
+
+From v0.1.10 the agent sets `GSP_STREAM_ALLOCATOR_FALLBACK` (bit 5): SAMPLE
+records may then carry `GSP_FRAMES_FP_FALLBACK` (flag 4), meaning the signal
+sample interrupted the allocator and was walked with frame pointers instead
+of libunwind. With the stream bit, a missing flag means no fallback and the
+count is known (including zero); without it, older readers and traces leave
+the count unrecorded.
