@@ -9,15 +9,15 @@ OUT=ROOT/'Tests/out/display-cycle';OUT.mkdir(exist_ok=True)
 CLI=ROOT/'Tools/gstrace/obj/gstrace'
 FIXTURE=Path(os.environ.get('PD_DISPLAY_FIXTURE',ROOT/'Tests/out/display-cycle-fixture'))
 
-def run(*args):
+def run(*args,env=None,check=True):
     # Bounded like the L6 welcome checks: a GUI fixture must never block the suite.
     try:
         p=subprocess.run([str(x) for x in args],text=True,stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT,timeout=90)
+                         stderr=subprocess.STDOUT,timeout=90,env=env)
     except subprocess.TimeoutExpired as e:
         raise AssertionError((args,'timed out after 90 s',e.stdout))
-    if p.returncode: raise AssertionError((args,p.returncode,p.stdout))
-    return p.stdout
+    if check and p.returncode: raise AssertionError((args,p.returncode,p.stdout))
+    return p.stdout if check else (p.returncode,p.stdout)
 
 def capture(name,enabled,*args,theme='Adwaita'):
     path=OUT/(name+'.gstrace')
@@ -64,6 +64,45 @@ assert len(markers)==6,(len(markers),log)
 reinstalled=[r for r in rows if names.get(r[6])=='hooks-reinstalled']
 assert len(reinstalled)>=2,reinstalled
 print('theme race: hook reinstalled after replacement; 6 marker events, one interval each',flush=True)
+
+# A packaged recorder copies the agent out of the AppImage mount before the
+# target loads it (stableAgentPath), and the agent loads the display
+# companion from beside itself. Record the Display Cycle the same way from a
+# source build: a stand-in mount, APPDIR pointing at it, and a private cache.
+RUNTIME=ROOT/'Runtime/obj'
+def relocated(name,companion):
+    mount=OUT/(name+'-mount');cache=OUT/(name+'-cache')
+    for d in (mount,cache):
+        if d.exists():shutil.rmtree(d)
+    lib=mount/'usr/lib';lib.mkdir(parents=True);cache.mkdir(mode=0o700)
+    libs=['libgsperf-agent.so']+(['libgsperf-display.so'] if companion else [])
+    for f in libs:shutil.copy2(RUNTIME/f,lib/f)
+    env=dict(os.environ,APPDIR=str(mount),GSP_AGENT_PATH=str(lib/'libgsperf-agent.so'),
+             XDG_RUNTIME_DIR=str(cache))
+    path=OUT/(name+'.gstrace')
+    if path.exists():shutil.rmtree(path)
+    code,output=run(CLI,'record','--output',path,'--min-free','0','--template','Display Cycle',
+                    '--launch',FIXTURE,OUT/(name+'.png'),env=env,check=False)
+    (OUT/(name+'.log')).write_text(output)
+    copied=sorted(p.name for p in cache.glob('performance-dashboard/*/*') if not p.name.startswith('.'))
+    names,rows,dropped=records(path) if path.exists() else ({},[],0)
+    unavailable=[r for r in rows if names.get(r[6])=='hooks-unavailable']
+    display=[r for r in rows if r[2]==1 and names.get(r[4])=='gsperf.display' and names.get(r[5])=='view-display'
+             and names.get(r[6]) in ('PDStormView','PDSlowView')]
+    return code,output,copied,unavailable,display
+
+code,output,copied,unavailable,display=relocated('relocated',True)
+assert code==0 and 'capture complete' in output,(code,output)
+assert copied==['libgsperf-agent.so','libgsperf-display.so'],copied
+assert not unavailable and len(display)>=5,(len(unavailable),len(display),output)
+shown=len(display)
+# Negative control: the same recording with no companion to copy loses the
+# hooks exactly as the packaged v0.1.10 failure did.
+code,output,copied,unavailable,display=relocated('relocated-nocompanion',False)
+assert copied==['libgsperf-agent.so'],copied
+assert unavailable,(code,output)
+print(f'relocated agent: companion copied beside the agent, hooks installed, {shown} fixture view displays; '
+      'control without the companion reports hooks-unavailable',flush=True)
 
 for theme in ['Adwaita','Sombre']:
     path,log=capture(theme,True,OUT/(theme+'.png'),theme=theme)

@@ -387,30 +387,135 @@ copy_private(NSString *from, NSString *to, mode_t mode)
 
 #endif
 
+#if !defined(_WIN32)
+/* Copy src to dest through a temporary file in dest's directory and a
+   rename, so concurrent recorders never see a partial library.  The copy
+   keeps src's permission bits.  */
+static BOOL
+copy_library_atomically(NSString *src, NSString *dest)
+{
+  const char *from = [src fileSystemRepresentation];
+  NSString *tmpl = [[dest stringByDeletingLastPathComponent]
+    stringByAppendingPathComponent:
+      [NSString stringWithFormat: @".%@.XXXXXX", [dest lastPathComponent]]];
+  char tmp[4096];
+  struct stat st;
+  int in, out;
+  BOOL ok = NO;
+
+  if (strlen([tmpl fileSystemRepresentation]) >= sizeof(tmp))
+    return NO;
+  strcpy(tmp, [tmpl fileSystemRepresentation]);
+  in = open(from, O_RDONLY | O_CLOEXEC);
+  if (in < 0)
+    return NO;
+  if (fstat(in, &st) != 0 || (out = mkstemp(tmp)) < 0)
+    {
+      close(in);
+      return NO;
+    }
+  for (;;)
+    {
+      char buffer[65536];
+      ssize_t n = read(in, buffer, sizeof(buffer));
+      if (n == 0)
+        {
+          ok = YES;
+          break;
+        }
+      if (n < 0)
+        {
+          if (errno == EINTR)
+            continue;
+          break;
+        }
+      for (ssize_t done = 0; done < n; )
+        {
+          ssize_t w = write(out, buffer + done, (size_t)(n - done));
+          if (w < 0 && errno == EINTR)
+            continue;
+          if (w <= 0)
+            {
+              n = -1;
+              break;
+            }
+          done += w;
+        }
+      if (n < 0)
+        break;
+    }
+  close(in);
+  if (ok && fchmod(out, st.st_mode & 07777) != 0)
+    ok = NO;
+  if (close(out) != 0)
+    ok = NO;
+  if (ok && rename(tmp, [dest fileSystemRepresentation]) != 0)
+    ok = NO;
+  if (!ok)
+    unlink(tmp);
+  return ok;
+}
+#endif
+
+/* Libraries the agent loads from its own directory once it is in the
+   target (gsp_display.c resolves the display companion beside the loaded
+   agent).  Each must travel with the agent when it is copied.  */
++ (NSArray *) agentCompanionLibraries
+{
+  return @[@"libgsperf-display.so"];
+}
+
 /* When running from an AppImage, copy the agent out of the mount: the
-   target may outlive Performance Dashboard and the mount disappears with it.  */
+   target may outlive Performance Dashboard and the mount disappears with
+   it.  The agent's companions go into the same directory, because the
+   agent looks for them beside itself.  The directory is named after the
+   size and time of every file it holds, so a changed companion gets a
+   fresh directory too.  */
 + (NSString *) stableAgentPath: (NSString *)agent
 {
+#if defined(_WIN32)
+  return agent;
+#else
   const char *appdir = getenv("APPDIR");
   if (appdir == NULL || ![agent hasPrefix: [NSString stringWithUTF8String: appdir]])
     return agent;
   const char *rt = getenv("XDG_RUNTIME_DIR");
   NSString *base = rt ? [NSString stringWithUTF8String: rt]
     : [NSHomeDirectory() stringByAppendingPathComponent: @".cache"];
-  NSDictionary *attrs = [[NSFileManager defaultManager]
-    attributesOfItemAtPath: agent error: NULL];
-  NSString *dir = [base stringByAppendingPathComponent:
-    [NSString stringWithFormat: @"performance-dashboard/%llu-%.0f",
-     [attrs fileSize], [[attrs fileModificationDate] timeIntervalSince1970]]];
-  NSString *dest = [dir stringByAppendingPathComponent: @"libgsperf-agent.so"];
   NSFileManager *fm = [NSFileManager defaultManager];
-  if (![fm fileExistsAtPath: dest])
+  NSString *source = [agent stringByDeletingLastPathComponent];
+  NSMutableArray *files = [NSMutableArray arrayWithObject: [agent lastPathComponent]];
+  NSMutableString *key = [NSMutableString string];
+
+  for (NSString *name in [self agentCompanionLibraries])
+    /* A build without the companion copies only the agent.  */
+    if ([fm fileExistsAtPath: [source stringByAppendingPathComponent: name]])
+      [files addObject: name];
+  for (NSString *name in files)
     {
-      [fm createDirectoryAtPath: dir withIntermediateDirectories: YES
-                     attributes: nil error: NULL];
-      [fm copyItemAtPath: agent toPath: dest error: NULL];
+      NSDictionary *attrs = [fm attributesOfItemAtPath:
+        [source stringByAppendingPathComponent: name] error: NULL];
+      if (attrs == nil)
+        return agent;
+      [key appendFormat: @"%s%llu-%.0f", [key length] ? "-" : "",
+        [attrs fileSize], [[attrs fileModificationDate] timeIntervalSince1970]];
     }
-  return [fm fileExistsAtPath: dest] ? dest : agent;
+  NSString *dir = [base stringByAppendingPathComponent:
+    [@"performance-dashboard" stringByAppendingPathComponent: key]];
+  [fm createDirectoryAtPath: dir withIntermediateDirectories: YES
+                 attributes: nil error: NULL];
+  /* Companions first: a copied agent is only used once all of them are
+     beside it.  Otherwise the agent stays in the mount, where they are.  */
+  for (NSString *name in [files reverseObjectEnumerator])
+    {
+      NSString *dest = [dir stringByAppendingPathComponent: name];
+      if (![fm fileExistsAtPath: dest]
+          && !copy_library_atomically([source stringByAppendingPathComponent: name], dest)
+          && ![fm fileExistsAtPath: dest])
+        return agent;
+    }
+  return [dir stringByAppendingPathComponent: [agent lastPathComponent]];
+#endif
 }
 
 static BOOL
@@ -1194,7 +1299,7 @@ stderr_tee_main(void *arg)
       return NO;
     }
   /* Resolve beside the original packaged agent, before stableAgentPath copies
-     just that library out of an AppImage mount. No PATH lookup. */
+     the agent and its companions out of an AppImage mount. No PATH lookup. */
   NSString *helper = [[agent stringByDeletingLastPathComponent]
                         stringByAppendingPathComponent: @"gsp-launch"];
   int inheritedStdio[3];

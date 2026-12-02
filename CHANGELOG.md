@@ -27,6 +27,10 @@
   block look referenced, so a leak check could report no leaks.
 - "source lines unavailable" notes appear only for reports that ask for
   `--lines`, on stderr.
+- Display Cycle recordings from the AppImage work: the recorder copied only
+  the agent out of the AppImage mount, so the agent could not find its
+  display companion beside it and reported "hooks-unavailable". The
+  companion is now copied into the same directory, atomically.
 
 ## 0.1.9
 
