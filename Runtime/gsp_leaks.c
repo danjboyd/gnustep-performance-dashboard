@@ -562,7 +562,15 @@ static void
 scan_words(scan_state *s, uintptr_t lo, uintptr_t hi)
 {
   uintptr_t work_lo = (uintptr_t)s->work, work_hi = work_lo + s->work_bytes;
-  for (int i = 0; i < s->agent_count && lo < hi; i++)
+  /* first agent range that ends after lo (ranges are sorted by start and
+     do not overlap) */
+  int first = 0, last = s->agent_count;
+  while (first < last)
+    {
+      int mid = first + (last - first) / 2;
+      if (s->agent[mid][1] <= lo) first = mid + 1; else last = mid;
+    }
+  for (int i = first; i < s->agent_count && lo < hi; i++)
     {
       uintptr_t a = s->agent[i][0], b = s->agent[i][1];
       if (b <= lo || a >= hi)
