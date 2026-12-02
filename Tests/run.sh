@@ -32,6 +32,7 @@ OBJCFLAGS=$(gnustep-config --objc-flags | sed 's/-MMD//; s/-MP//')
 cc -O0 -g "$ROOT/Tests/fixtures/cburn.c" -o "$OUT/cburn" -lpthread || exit 1
 cc -O2 -shared -fPIC -Wall -Wextra -Werror "$ROOT/Tests/fixtures/cburn-rusage.c" -o "$OUT/libcburn-rusage.so" || exit 1
 cc -O1 -g -fno-omit-frame-pointer "$ROOT/Tests/fixtures/stress.c" -o "$OUT/stress" -lpthread || exit 1
+cc -O1 -g -fno-omit-frame-pointer -Wall -Werror "$ROOT/Tests/fixtures/exitpaths.c" -o "$OUT/exitpaths" || exit 1
 cc -O0 -g -Wno-unused-result "$ROOT/Tests/fixtures/iofix.c" -o "$OUT/iofix" || exit 1
 cc -shared -fPIC "$ROOT/Tests/fixtures/preloadmark.c" -o "$OUT/libpreloadmark.so" || exit 1
 cc -shared -fPIC "$ROOT/Tests/fixtures/deniedread.c" -o "$OUT/libdeniedread.so" || exit 1
@@ -246,6 +247,38 @@ if [ "$(uname -m)" = x86_64 ]; then
   check "allocation whose call ends its function names that function, not the next" \
     "grep -q ' pd_tail_alloc ' '$OUT/alloc-tail.txt' && ! grep -q ' pd_after_tail ' '$OUT/alloc-tail.txt'"
 fi
+
+# Targets that leave without exit(): _exit() (dash, bash's children), a
+# signal handler, wrapper shells (bash has its own getenv/setenv), exec from
+# a wrapper, vfork/posix_spawn children that must not finish the parent's
+# stream, and a wedged writer that must not hold up _exit.  The capture is
+# complete and the exit status reaches `record` unchanged.
+exit_case() {   # exit_case <name> <expected status> <complete|incomplete> <command...>
+  local case_name=$1 want=$2 capture=$3; shift 3
+  local started=$SECONDS
+  record "exit-$case_name" --instrument time-profiler --launch "$@"
+  local got=$? took=$((SECONDS - started))
+  check "exit path $case_name: status $want, capture $capture" \
+    "[ $got = $want ] && grep -q 'capture $capture' '$OUT/exit-$case_name.log' && [ $took -le 15 ]"
+}
+printf 'exit 3\n' >"$OUT/exit3.sh"
+exit_case _exit 0 complete "$OUT/exitpaths" _exit
+exit_case _exit-status 3 complete "$OUT/exitpaths" exit3
+exit_case signal-handler 0 complete "$OUT/exitpaths" signal
+exit_case vfork-child 0 complete "$OUT/exitpaths" vfork
+exit_case posix-spawn-child 0 complete "$OUT/exitpaths" spawn
+exit_case sh-exit 0 complete /bin/sh -c 'exit 0'
+exit_case sh-exit-status 3 complete /bin/sh -c 'exit 3'
+exit_case sh-true 0 complete /bin/sh -c true
+exit_case sh-exec 0 complete /bin/sh -c "exec '$OUT/exitpaths' vfork"
+exit_case bash-exit 0 complete /bin/bash -c 'exit 0'
+exit_case bash-exit-status 3 complete /bin/bash -c 'exit 3'
+exit_case bash-script 3 complete /bin/bash "$OUT/exit3.sh"
+exit_case wedged-writer 7 incomplete "$OUT/exitpaths" stuck
+for child in vfork-child posix-spawn-child; do
+  check "exit path $child: the parent kept recording after its child's _exit" \
+    "'$GSTRACE' report '$OUT/exit-$child.gstrace' top 2>/dev/null | grep -q burn_after"
+done
 
 # A preload of the user's own goes after the agent, not instead of it.
 rm -f "$OUT/preload.mark"

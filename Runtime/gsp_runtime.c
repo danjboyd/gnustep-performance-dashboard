@@ -1179,6 +1179,51 @@ exit(int status)
   real_exit(status);
 }
 
+/* Shells (dash, bash) and many servers leave through _exit(), which runs
+   no atexit handlers, so the stream got no END record or completion
+   receipt and the capture was "incomplete".  Finish first, but only in the
+   process that owns the stream: a vfork or posix_spawn child shares this
+   memory (writer_running and traced_pid included) until it execs, and
+   finishing there would stop the parent's writer.  The raw getpid syscall
+   tells them apart; a fork child already stopped recording in fork_child.
+   Never finish from inside the agent (a signal handler that interrupted
+   it), and do not wait long: _exit callers expect to leave promptly.  The
+   real functions are resolved at start-up, never with dlsym in a child. */
+typedef void (*gsp_exit_fn)(int) __attribute__((noreturn));
+static gsp_exit_fn real__exit, real__Exit;
+
+static void
+finish_before__exit(void)
+{
+  if (atomic_load(&writer_running) && !gsp_is_internal && !gsp_in_agent
+      && traced_pid != 0 && (pid_t)syscall(SYS_getpid) == traced_pid)
+    {
+      gsp_in_agent++;
+      stop_and_wait_for(5);
+      gsp_in_agent--;
+    }
+}
+
+GSP_EXPORT void
+_exit(int status)
+{
+  finish_before__exit();
+  if (real__exit)
+    real__exit(status);
+  syscall(SYS_exit_group, status);
+  __builtin_unreachable();
+}
+
+GSP_EXPORT void
+_Exit(int status)
+{
+  finish_before__exit();
+  if (real__Exit)
+    real__Exit(status);
+  syscall(SYS_exit_group, status);
+  __builtin_unreachable();
+}
+
 static void
 at_exit_handler(void)
 {
@@ -1314,8 +1359,11 @@ gsp_init(void)
         return;
       }
   }
-  preserve_exec_environment();
-  traced_pid = getpid();
+  /* Read the status endpoint before preserve_exec_environment() calls
+     setenv: bash exports its own getenv/setenv, and once its setenv has
+     created bash's variable table its getenv no longer sees the inherited
+     environment, so GSP_STATUS_FD came back NULL and no completion receipt
+     was ever sent.  Nothing else here reads the environment after it.  */
   {
     const char *text = getenv("GSP_STATUS_FD");
     char *end = NULL;
@@ -1327,6 +1375,10 @@ gsp_init(void)
         && type == SOCK_DGRAM)
       status_fd = (int)fd;
   }
+  preserve_exec_environment();
+  traced_pid = getpid();
+  real__exit = (gsp_exit_fn)dlsym(RTLD_NEXT, "_exit");
+  real__Exit = (gsp_exit_fn)dlsym(RTLD_NEXT, "_Exit");
   gsp_real_pthread_create = dlsym(RTLD_NEXT, "pthread_create");
   find_agent_text();
 
