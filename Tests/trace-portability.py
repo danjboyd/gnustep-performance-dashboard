@@ -27,7 +27,12 @@ def invoke(cli, *args, success=True):
 
 
 def summary(cli, trace):
-    return json.loads(invoke(cli, "export", trace, "--format", "json").stdout)
+    # Physical frames: a host with the target's debug files expands inline
+    # frames (DWARF/PDB); the name-only embedded snapshot another host reads
+    # cannot, so an inline-expanded summary differs whenever a sample lands
+    # in inlined code.
+    return json.loads(invoke(cli, "export", trace, "--format", "json",
+                             "--physical-frames").stdout)
 
 
 def canonical(value):

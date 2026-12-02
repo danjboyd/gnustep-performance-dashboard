@@ -117,6 +117,24 @@ assert re.search(r'40 B(?:ytes)?\s+40\.0%\s+40 B(?:ytes)?.*forced_inline_accesso
 assert re.search(r'100 B(?:ytes)?\s+100\.0%\s+60 B(?:ytes)?.*real_caller',text),text
 text=run([CLI,'report',inline_trace,'top','--by-line'])
 assert 'inline-fixture.c:302' in text and 'inline-fixture.c:503' in text,text
+# Portable traces carry no inline frames: compare physical top functions
+# between the recording host (debug info present) and a name-only snapshot.
+portable_dir=out/'portable';portable_dir.mkdir()
+portable_image=portable_dir/inline_image.name
+run(['cp',inline_image,portable_image])
+portable_trace=out/'portable.gstrace';trace(portable_trace,portable_image,inline_pcs)
+run([CLI,'symbolicate',portable_trace,'--embed'])
+native_top={mode:json.loads(run([CLI,'export',portable_trace,'--format','json',*mode]))['topFunctions']
+            for mode in [(),('--physical-frames',)]}
+portable_image.unlink()
+moved_top={mode:json.loads(run([CLI,'export',portable_trace,'--format','json',*mode]))['topFunctions']
+           for mode in [(),('--physical-frames',)]}
+assert any(row['symbol']=='forced_inline_accessor [inline]' for row in native_top[()]),native_top
+assert native_top[()]!=moved_top[()],(native_top,moved_top)  # control
+physical=native_top[('--physical-frames',)]
+assert physical==moved_top[('--physical-frames',)],(physical,moved_top)
+assert not any('[inline]' in row['symbol'] for row in physical),physical
+assert [(r['symbol'],r['self'],r['total']) for r in physical]==[('real_caller',10,10)],physical
 # Compile a small framework consumer for protocol lifetime and timing probes.
 flags=shlex.split(run(['gnustep-config','--objc-flags']))
 libs=shlex.split(run(['gnustep-config','--base-libs']))

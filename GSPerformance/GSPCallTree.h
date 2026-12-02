@@ -16,7 +16,10 @@ typedef NS_OPTIONS(NSUInteger, GSPCallTreeOptions)
   GSPCallTreeHideSystemLibraries = 1 << 2,
   GSPCallTreeFlattenRecursion = 1 << 3,
   GSPCallTreeTopFunctions = 1 << 4,
-  GSPCallTreeBySourceLine = 1 << 5
+  GSPCallTreeBySourceLine = 1 << 5,
+  /* Physical stack frames only, without [inline] expansion: the frames a
+     portable (name-only embedded) symbol snapshot can reproduce.  */
+  GSPCallTreePhysicalFrames = 1 << 6
 };
 
 @interface GSPCallTreeNode : NSObject

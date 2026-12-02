@@ -209,6 +209,11 @@ addresses, trace format and physical-stack exporters are unchanged. Missing
 or invalid debug information keeps the physical frame rather than inventing
 inline attribution. Inline annotations require the matching local debug file
 and are not part of the portable name-only embedded symbol snapshot.
+So the JSON summary's `topFunctions` from the recording host can differ from
+the same trace read elsewhere whenever a sample lands in inlined code;
+`gstrace export --format json --physical-frames` leaves the expansion out,
+keeping self time with the physical function, and gives the same rows on
+both hosts. The other export formats always use physical frames.
 
 A local synthetic benchmark with 300,000 samples and 3,000 distinct optimized
 addresses resolved every address in three fresh-process runs per version.

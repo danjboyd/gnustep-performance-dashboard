@@ -13,6 +13,8 @@
 
 - Add source-line self time/bytes and inline-frame expansion, with persistent
   batched addr2line sessions and bounded failure handling.
+  `gstrace export --format json --physical-frames` gives top functions
+  without the expansion, which a trace moved to another host can reproduce.
 - Add signpost rollups, exclusive intervals, CSV output and p95 comparisons.
 - Add the opt-in Linux Display Cycle instrument and `report display`, including
   class attribution, invalidation counts and event-to-paint latency.

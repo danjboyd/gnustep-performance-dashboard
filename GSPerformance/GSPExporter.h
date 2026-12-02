@@ -12,6 +12,15 @@
 @class GSPTrace;
 @class GSPProcess;
 
+typedef NS_OPTIONS(NSUInteger, GSPExportOptions)
+{
+  /* json: top functions over physical frames, without [inline] expansion.
+     Two hosts agree on these whether or not one has the debug files, so
+     portability checks compare them.  The other formats are always
+     physical.  */
+  GSPExportPhysicalFrames = 1 << 0
+};
+
 @interface GSPExporter : NSObject
 
 + (NSArray *) formats;
@@ -22,7 +31,15 @@
                   format: (NSString *)format
                    table: (NSString *)table      /* csv only */
                    error: (NSError **)error;
++ (NSData *) exportTrace: (GSPTrace *)trace
+                 process: (GSPProcess *)process
+                  format: (NSString *)format
+                   table: (NSString *)table
+                 options: (GSPExportOptions)options
+                   error: (NSError **)error;
 
 + (NSDictionary *) summaryOfTrace: (GSPTrace *)trace process: (GSPProcess *)process;
++ (NSDictionary *) summaryOfTrace: (GSPTrace *)trace process: (GSPProcess *)process
+                          options: (GSPExportOptions)options;
 
 @end

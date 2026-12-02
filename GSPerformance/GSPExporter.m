@@ -57,6 +57,12 @@ csv_escape(NSString *s)
 
 + (NSDictionary *) summaryOfTrace: (GSPTrace *)trace process: (GSPProcess *)p
 {
+  return [self summaryOfTrace: trace process: p options: 0];
+}
+
++ (NSDictionary *) summaryOfTrace: (GSPTrace *)trace process: (GSPProcess *)p
+                          options: (GSPExportOptions)options
+{
   NSMutableDictionary *d = [NSMutableDictionary dictionary];
   GSPTime s = trace.startTime;
 
@@ -109,7 +115,8 @@ csv_escape(NSString *s)
   if (p.sampleCount)
     {
       GSPCallTree *tree = [GSPCallTree cpuTreeForProcess: p start: 0 end: 0
-        threads: nil options: GSPCallTreeTopFunctions];
+        threads: nil options: GSPCallTreeTopFunctions
+          | ((options & GSPExportPhysicalFrames) ? GSPCallTreePhysicalFrames : 0)];
       NSMutableArray *top = [NSMutableArray array];
       NSArray *kids = [tree.root.children sortedArrayUsingComparator:
         ^NSComparisonResult(GSPCallTreeNode *a, GSPCallTreeNode *b) {
@@ -556,10 +563,18 @@ json_data(id obj, NSError **error)
                   format: (NSString *)format table: (NSString *)table
                    error: (NSError **)error
 {
+  return [self exportTrace: trace process: process format: format table: table
+                   options: 0 error: error];
+}
+
++ (NSData *) exportTrace: (GSPTrace *)trace process: (GSPProcess *)process
+                  format: (NSString *)format table: (NSString *)table
+                 options: (GSPExportOptions)options error: (NSError **)error
+{
   if (process == nil)
     process = trace.targetProcess;
   if ([format isEqual: @"json"])
-    return json_data([self summaryOfTrace: trace process: process], error);
+    return json_data([self summaryOfTrace: trace process: process options: options], error);
   if ([format isEqual: @"chrome"] || [format isEqual: @"perfetto"])
     return [self chromeTrace: trace process: process error: error];
   if ([format isEqual: @"speedscope"])

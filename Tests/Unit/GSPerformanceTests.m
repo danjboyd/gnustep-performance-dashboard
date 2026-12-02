@@ -242,6 +242,54 @@ static GSPSignpost *display_post(NSString *category, NSString *name, uint64_t be
 }
 @end
 
+/* A sample in inlined code, as the recording host (with debug files) and
+   another host (name-only embedded snapshot) symbolicate it.  */
+@interface InlineHostSymbols : GSPSymbolicator
+@property (nonatomic) BOOL expandsInline;
+@end
+@implementation InlineHostSymbols
+- (GSPSymbol *) frame: (NSString *)name inline: (BOOL)isInline
+{
+  GSPSymbol *symbol = [GSPSymbol new];
+  symbol.name = name; symbol.imagePath = @"/fixture/gsperf.dll";
+  symbol.isInline = isInline; symbol.address = 100;
+  return symbol;
+}
+- (NSArray *) symbolsForStack: (uint32_t)stack
+{
+  return stack == 1 ? @[[self frame: @"gsp_signpost_emit" inline: NO], [self frame: @"main" inline: NO]]
+                    : @[[self frame: @"main" inline: NO]];
+}
+- (NSArray *) expandedSymbolsForStack: (uint32_t)stack
+{
+  if (!_expandsInline || stack != 1)
+    return [self symbolsForStack: stack];
+  return @[[self frame: @"active" inline: YES], [self frame: @"gsp_signpost_emit" inline: NO],
+           [self frame: @"main" inline: NO]];
+}
+@end
+@interface InlineHostProcess : GSPProcess
+@property (nonatomic) BOOL expandsInline;
+@end
+@implementation InlineHostProcess
+- (GSPSymbolicator *) symbolicator
+{
+  InlineHostSymbols *symbols = [[InlineHostSymbols alloc] initWithProcess: self];
+  symbols.expandsInline = _expandsInline;
+  return symbols;
+}
+@end
+
+static NSArray *
+top_rows(GSPCallTree *tree)
+{
+  NSMutableArray *rows = [NSMutableArray array];
+  for (GSPCallTreeNode *node in tree.root.children)
+    [rows addObject: [NSString stringWithFormat: @"%@ %llu/%llu", node.name,
+      (unsigned long long)node.selfWeight, (unsigned long long)node.totalWeight]];
+  return [rows sortedArrayUsingSelector: @selector(compare:)];
+}
+
 @interface GSPerformanceTests : XCTestCase
 @end
 
@@ -719,6 +767,30 @@ static GSPSignpost *display_post(NSString *category, NSString *name, uint64_t be
   uint64_t selfTotal = 0;
   for (GSPCallTreeNode *node in tree.root.children) selfTotal += node.selfWeight;
   XCTAssertEqual(selfTotal, tree.totalWeight);
+}
+
+- (void) testPhysicalFramesMatchAcrossHostsForInlinedSamples
+{
+  GSPWeightedStack input[] = { { 1, 1, 2 }, { 2, 1, 974 } };
+  InlineHostProcess *native = [InlineHostProcess new], *portable = [InlineHostProcess new];
+  native.expandsInline = YES;
+  GSPCallTree *nativeTree = [[GSPCallTree alloc] initWithProcess: native];
+  GSPCallTree *portableTree = [[GSPCallTree alloc] initWithProcess: portable];
+  /* Control: inline-expanded top functions differ between the two hosts.  */
+  nativeTree.options = portableTree.options = GSPCallTreeTopFunctions;
+  [nativeTree buildFromStacks: input count: 2];
+  [portableTree buildFromStacks: input count: 2];
+  XCTAssertNotNil(child(nativeTree.root, @"active [inline]"));
+  XCTAssertNotEqualObjects(top_rows(nativeTree), top_rows(portableTree));
+  /* Physical frames agree, and the inline sample's self time stays with
+     its physical function.  */
+  nativeTree.options = portableTree.options = GSPCallTreeTopFunctions | GSPCallTreePhysicalFrames;
+  [nativeTree rebuild];
+  [portableTree rebuild];
+  XCTAssertEqualObjects(top_rows(nativeTree), top_rows(portableTree));
+  XCTAssertNil(child(nativeTree.root, @"active [inline]"));
+  XCTAssertEqual(child(nativeTree.root, @"gsp_signpost_emit").selfWeight, (uint64_t)2);
+  XCTAssertEqual(child(nativeTree.root, @"main").totalWeight, (uint64_t)976);
 }
 
 - (void) testPerLineSelfAttributionPreservesWeights

@@ -82,7 +82,8 @@ usage(void)
       @"    --symbol-summary   show unresolved display frames by module\n"
       @"    --hide-known   leave out leaks GNUstep is known to have (leaks report)\n"
       @"  export <trace> --format <json|chrome|speedscope|collapsed|csv> [--table <name>]\n"
-      @"         [--output <file>] [--pid <pid>]\n"
+      @"         [--output <file>] [--pid <pid>] [--physical-frames]\n"
+      @"         --physical-frames: json top functions without [inline] frames\n"
       @"  symbolicate <trace> [--embed] [address...]\n"
       @"  diff <before> <after> [--kind cpu|allocations|leaks|signposts|files|network]\n"
       @"       [--limit n] [--fail-above percent]   compare two traces (exit 1 above the limit)\n"
@@ -1347,6 +1348,7 @@ static int
 cmd_export(NSArray *args)
 {
   NSString *format = nil, *table = nil, *output = nil;
+  GSPExportOptions options = 0;
   int pid = 0;
 
   if ([args count] < 1)
@@ -1357,6 +1359,12 @@ cmd_export(NSArray *args)
   for (NSUInteger i = 1; i < [args count]; i += 2)
     {
       NSString *a = [args objectAtIndex: i];
+      if ([a isEqual: @"--physical-frames"])
+        {
+          options |= GSPExportPhysicalFrames;
+          i--;
+          continue;
+        }
       NSString *v = i + 1 < [args count] ? [args objectAtIndex: i + 1] : nil;
       if (v == nil)
         {
@@ -1385,7 +1393,8 @@ cmd_export(NSArray *args)
   if (p == nil)
     return 1;
   NSError *error = nil;
-  NSData *d = [GSPExporter exportTrace: t process: p format: format table: table error: &error];
+  NSData *d = [GSPExporter exportTrace: t process: p format: format table: table
+                                options: options error: &error];
   if (d == nil)
     {
       err([error localizedDescription]);

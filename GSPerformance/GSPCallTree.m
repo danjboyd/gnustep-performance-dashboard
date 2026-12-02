@@ -132,7 +132,8 @@
     return frames;
 
   GSPSymbolicator *sym = _process.symbolicator;
-  NSArray *leafFirst = [sym expandedSymbolsForStack: stack];
+  NSArray *leafFirst = (_options & GSPCallTreePhysicalFrames)
+    ? [sym symbolsForStack: stack] : [sym expandedSymbolsForStack: stack];
   if (leafFirst && (_options & GSPCallTreeBySourceLine))
     {
       NSMutableArray *located = [NSMutableArray arrayWithCapacity: leafFirst.count];
