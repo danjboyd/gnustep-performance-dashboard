@@ -394,6 +394,14 @@ gsp_unwind_here(gsp_thread *t, uint64_t *frames, unsigned max)
 #undef IN_AGENT
   for (i = first; i < n && out < max; i++)
     frames[out++] = (uintptr_t)raw[i];
+  /* Every frame of a here-unwind is a return address, the first one too:
+     it points after the call into the agent (the allocation, I/O or
+     refcount hook), at the next statement or, after a call the compiler
+     knows does not return, at the next function.  Readers take frame 0 as
+     an exact PC (right for signal samples), so store the call itself.
+     Deeper frames are left alone: readers already step back from those. */
+  if (out > 0 && frames[0] > 0)
+    frames[0]--;
   return out;
 }
 

@@ -230,6 +230,23 @@ check "cburn recorded" "[ -f '$OUT/cburn.gstrace/Info.plist' ]"
 "$GSTRACE" export "$OUT/cburn.gstrace" --format json -o "$OUT/cburn.json" 2>/dev/null
 check "cburn summary is valid JSON" "python3 -c 'import json,sys; json.load(open(sys.argv[1]))' '$OUT/cburn.json'"
 
+# The allocating frame is reported at its call, not at its return address
+# (the next statement, or the next function after a call that ends one).
+alloc_site=$(grep -n '/\* ALLOC-SITE \*/' "$ROOT/Tests/fixtures/acceptance-standin.c" | grep 'malloc(' | cut -d: -f1)
+for opt in O2 O0; do
+  cc -$opt -g -fno-omit-frame-pointer "$ROOT/Tests/fixtures/acceptance-standin.c" -o "$OUT/standin-$opt" || exit 1
+  record standin-$opt --instrument allocations --launch "$OUT/standin-$opt" 1
+  check "allocation line is the malloc call itself (-$opt, line $alloc_site)" \
+    "'$GSTRACE' report '$OUT/standin-$opt.gstrace' allocations --by-line 2>/dev/null | grep -E -q 'allocate_boxes .*acceptance-standin\.c:$alloc_site\$'"
+done
+if [ "$(uname -m)" = x86_64 ]; then
+  cc -O2 -g "$ROOT/Tests/fixtures/alloc-tail.c" -o "$OUT/alloc-tail" || exit 1
+  record alloc-tail --instrument allocations --launch "$OUT/alloc-tail"
+  "$GSTRACE" report "$OUT/alloc-tail.gstrace" allocations --by-line >"$OUT/alloc-tail.txt" 2>/dev/null
+  check "allocation whose call ends its function names that function, not the next" \
+    "grep -q ' pd_tail_alloc ' '$OUT/alloc-tail.txt' && ! grep -q ' pd_after_tail ' '$OUT/alloc-tail.txt'"
+fi
+
 # A preload of the user's own goes after the agent, not instead of it.
 rm -f "$OUT/preload.mark"
 record preload --instrument time-profiler --env LD_PRELOAD="$OUT/libpreloadmark.so" \
