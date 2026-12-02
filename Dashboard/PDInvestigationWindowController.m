@@ -15,7 +15,9 @@
   NSTableView *_table;
   NSTextField *_status, *_name, *_markTime, *_observation;
   NSTextField *_beforeStart, *_beforeEnd, *_afterStart, *_afterEnd;
-  NSPopUpButton *_choice, *_mode, *_beforeSignpost, *_afterSignpost;
+  NSPopUpButton *_choice, *_mode, *_beforeSignpost, *_afterSignpost, *_baselineRun;
+  GSPTrace *(^_runLoader)(NSUInteger, NSError **);
+  NSString *_currentRun;
   PDInspectorView *_inspector;
   NSMutableArray *_marks, *_rows;
   NSString *_marksPath;
@@ -369,12 +371,62 @@ button(NSView *view, NSString *title, NSRect rect, id target, SEL action)
   NSError *error = nil;
   GSPTrace *baseline = [GSPTrace traceWithPath: panel.URL.path error: &error];
   if (!baseline) { [_status setStringValue: error.localizedDescription]; return; }
+  [_baselineRun selectItemAtIndex: 0];
+  [self useBaseline: baseline title: [NSString stringWithFormat: @"Compare %@ → %@",
+    baseline.path.lastPathComponent, _trace.path.lastPathComponent]];
+}
+
+- (void) useBaseline: (GSPTrace *)baseline title: (NSString *)title
+{
   _baseline = baseline;
   [_beforeStart setStringValue: @"0"];
   [_beforeEnd setStringValue: [NSString stringWithFormat: @"%.9f", baseline.duration]];
   [self fillSignposts: _beforeSignpost trace: baseline];
-  [self.window setTitle: [NSString stringWithFormat: @"Compare %@ → %@", baseline.path.lastPathComponent, _trace.path.lastPathComponent]];
+  [self.window setTitle: title];
   [self refresh: nil];
+}
+
+- (void) offerBaselineRuns: (NSArray *)titles current: (NSString *)current
+                  selected: (NSUInteger)selected
+                    loader: (GSPTrace *(^)(NSUInteger, NSError **))loader
+{
+  if (_generations || titles.count == 0) return;
+  _runLoader = [loader copy];
+  _currentRun = [current copy];
+  NSView *v = self.window.contentView;
+  _baselineRun = [self popup: v frame: NSMakeRect(570, NSHeight(v.bounds) - 35, 320, 26)
+    titles: @[@"Baseline: another run of this set…"] action: @selector(chooseBaselineRun:)];
+  [_baselineRun setToolTip: [NSString stringWithFormat: @"Compare another run of this run set with %@", current]];
+  for (NSUInteger i = 0; i < titles.count; i++)
+    {
+      [_baselineRun addItemWithTitle: [NSString stringWithFormat: @"Baseline: %@", titles[i]]];
+      [_baselineRun.lastItem setTag: (NSInteger)i];
+    }
+  if (selected < titles.count)
+    {
+      [_baselineRun selectItemAtIndex: (NSInteger)selected + 1];
+      [self chooseBaselineRun: _baselineRun];
+    }
+}
+
+- (void) chooseBaselineRun: (NSPopUpButton *)sender
+{
+  if (sender.indexOfSelectedItem < 1 || !_runLoader) return;
+  NSError *error = nil;
+  GSPTrace *baseline = _runLoader((NSUInteger)sender.selectedItem.tag, &error);
+  if (!baseline)
+    {
+      [sender selectItemAtIndex: 0];
+      [_status setStringValue: error.localizedDescription ?: @"Cannot read that run."];
+      return;
+    }
+  NSString *name = [[sender.titleOfSelectedItem substringFromIndex: [@"Baseline: " length]]
+    componentsSeparatedByString: @" · "].firstObject;
+  [self useBaseline: baseline title: [NSString stringWithFormat: @"Compare %@ → %@", name,
+    [_currentRun componentsSeparatedByString: @" · "].firstObject]];
+  if ([sender.titleOfSelectedItem hasSuffix: @" (not usable)"])
+    [_status setStringValue: [@"The baseline run is not usable (see its tooltip in the trace window); treat these deltas with care. "
+      stringByAppendingString: _status.stringValue]];
 }
 
 - (void) compare

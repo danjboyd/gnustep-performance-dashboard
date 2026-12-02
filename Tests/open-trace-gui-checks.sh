@@ -23,6 +23,7 @@ clang $(gnustep-config --objc-flags) -fobjc-arc -fblocks -Wno-protocol \
 # A trace whose worker threads are named after they start (rename records).
 renamed=""
 states=""
+runset=""
 if [ -x Tools/gstrace/obj/gstrace ] && [ -f Runtime/obj/libgsperf.so ]; then
   clang $(gnustep-config --objc-flags) -fobjc-arc -O1 -IRuntime/include Tests/fixtures/httpish.m \
     -o "$OUT/httpish" $(gnustep-config --base-libs) -LRuntime/obj -lgsperf -Wl,-rpath,"$ROOT/Runtime/obj"
@@ -34,6 +35,17 @@ if [ -x Tools/gstrace/obj/gstrace ] && [ -f Runtime/obj/libgsperf.so ]; then
     --wall-threads blocked --thread-states --instrument time-profiler \
     --launch "$OUT/httpish" 1.5 4 6 >"$OUT/states-record.log" 2>&1
   states="$OUT/states.gstrace"
+  # A run set of three, with run 3 marked as failed (exit 1), for the run picker.
+  cc -O0 -g Tests/fixtures/cburn.c -o "$OUT/cburn" -lpthread
+  rm -rf "$OUT/runs.gstrace"
+  Tools/gstrace/obj/gstrace record --min-free 0 -o "$OUT/runs.gstrace" --repeat 3 --warmup 0 \
+    --instrument time-profiler --launch "$OUT/cburn" >"$OUT/runs-record.log" 2>&1
+  python3 -I -c 'import plistlib, sys
+path = sys.argv[1] + "/RunSet.plist"
+with open(path, "rb") as f: plist = plistlib.load(f)
+plist["Runs"][2]["ExitCode"] = 1
+with open(path, "wb") as f: plistlib.dump(plist, f)' "$OUT/runs.gstrace"
+  runset="$OUT/runs.gstrace"
 fi
 # PD_OPEN_TRACE_STATES_TRACE overrides the lane's trace (e.g. a large one to time).
 states=${PD_OPEN_TRACE_STATES_TRACE:-$states}
@@ -55,6 +67,7 @@ for theme in Adwaita Sombre; do
   chmod 600 "$OUT/config-$theme"
   env GNUSTEP_CONFIG_FILE="$OUT/config-$theme" PD_OPEN_TRACE_SAMPLE="$ROOT/Tests/data/sample.gstrace" \
     PD_OPEN_TRACE_RENAMED="$renamed" PD_OPEN_TRACE_STATES="$states" PD_OPEN_TRACE_STATES_PNG="$OUT/states-$theme.png" \
+    PD_OPEN_TRACE_RUNSET="$runset" PD_OPEN_TRACE_RUNSET_PNG="$OUT/runs-$theme" \
     "$OUT/checks" -GSTheme "$theme" >"$OUT/$theme.log" 2>&1 || { cat "$OUT/$theme.log"; exit 1; }
   grep -h 'Thread States redraw' "$OUT/$theme.log" || :
   tail -1 "$OUT/$theme.log"

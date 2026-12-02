@@ -105,6 +105,14 @@ complete, launched exactly like the set). `report` and `export` show run 1
 and say so on stderr; `report --run n` shows another run.
 **Versions before 0.1.11 read run 1 only**, silently.
 
+The app opens a run set at run 1. A run menu in the control bar shows the
+other runs (unusable ones are marked; the tooltip says why), and the window
+title and caption say "run n of m". **Compare Runs…** (or Analysis ▸
+Compare Recording…) diffs the run on show against another run of the set,
+starting with the first other usable run. It compares single runs, like
+`diff --run`; use `gstrace diff` for medians and noise gates over the whole
+set.
+
 `diff` on a run set uses every usable run (`--run n` compares single runs
 instead). A plain bundle on one side counts as a set of one. Each row shows
 the median of both sides and its spread, the raw median absolute deviation

@@ -5,6 +5,7 @@
 #import <objc/runtime.h>
 #import "Dashboard/PDAppController.h"
 #import "Dashboard/PDTraceWindowController.h"
+#import "Dashboard/PDInvestigationWindowController.h"
 #import "Dashboard/PDTrackRenderer.h"
 #import "Dashboard/PDTimelineView.h"
 #import "Dashboard/PDTheme.h"
@@ -302,6 +303,92 @@ int main(int argc, const char **argv)
           double limit = getenv("PD_OPEN_TRACE_STATES_MAX_MS") ? atof(getenv("PD_OPEN_TRACE_STATES_MAX_MS")) : 250;
           check(worst * 1e3 < limit, [NSString stringWithFormat: @"timeline redraw with the lane stays under %.0f ms (worst %.1f ms)",
                                         limit, worst * 1e3]);
+          [[w window] close];
+        }
+      /* Run sets: choose a run, "run N of M" in the title, diff two runs.  */
+      const char *runset = getenv("PD_OPEN_TRACE_RUNSET");
+      if (runset && *runset)
+        {
+          NSError *error = nil;
+          PDTraceWindowController *w = [[PDTraceWindowController alloc]
+            initWithTracePath: [NSString stringWithUTF8String: runset] error: &error];
+          NSPopUpButton *runs = [w valueForKey: @"_runPopup"];
+          NSButton *compare = [w valueForKey: @"_compareRunsButton"];
+          NSPopUpButton *caption = [w valueForKey: @"_targetPicker"];
+          GSPTrace *first = [w valueForKey: @"_trace"];
+          check(w != nil && ![runs isHidden] && ![compare isHidden] && runs.numberOfItems == 3
+                && [runs.titleOfSelectedItem hasPrefix: @"Run 1 · "]
+                && [[runs itemTitleAtIndex: 2] hasSuffix: @" (not usable)"],
+            [NSString stringWithFormat: @"run picker lists the three runs, run 1 first, run 3 not usable (%@)",
+              [runs.itemTitles componentsJoinedByString: @" | "]]);
+          check([w.window.title hasSuffix: @" — run 1 of 3"]
+                && [[caption itemTitleAtIndex: 0] hasSuffix: @"run 1 of 3 (2 usable)"],
+            [NSString stringWithFormat: @"title and caption say run 1 of 3 (%@; %@)", w.window.title,
+              [caption itemTitleAtIndex: 0]]);
+          void (^choose)(NSPopUpButton *, NSInteger) = ^(NSPopUpButton *popup, NSInteger index) {
+            [popup selectItemAtIndex: index];
+            [NSApp sendAction: popup.action to: popup.target from: popup];
+          };
+          choose(runs, 1);
+          GSPTrace *second = [w valueForKey: @"_trace"];
+          PDTrackRenderer *renderer = [w valueForKey: @"_renderer"];
+          check(second != first && [second.path hasSuffix: @"/runs/2.gstrace"] && renderer.trace == second
+                && renderer.process == second.targetProcess && [w.window.title hasSuffix: @" — run 2 of 3"]
+                && [[caption itemTitleAtIndex: 0] hasSuffix: @"run 2 of 3 (2 usable)"],
+            [NSString stringWithFormat: @"choosing run 2 shows its trace, titled run 2 of 3 (%@)", w.window.title]);
+          [[w window] setFrame: NSMakeRect(0, 0, 1200, 860) display: YES];
+          [[w window] orderFront: nil];
+          [[w window] display];
+          NSView *bar = [compare superview];
+          check(NSMaxX(compare.frame) <= NSMinX(runs.frame) && NSMaxX(caption.frame) <= NSMinX(compare.frame)
+                && NSMaxX(runs.frame) <= NSWidth(bar.bounds) - 310,
+            @"Compare Runs, the run picker and the caption do not overlap");
+          check(NSWidth(compare.frame) >= [[compare cell] cellSize].width,
+            [NSString stringWithFormat: @"Compare Runs fits its title (%.0f >= %.0f px)",
+              NSWidth(compare.frame), [[compare cell] cellSize].width]);
+          /* Diff two runs: the first other usable run is the baseline.  */
+          [NSApp sendAction: compare.action to: compare.target from: compare];
+          PDInvestigationWindowController *c = [w valueForKey: @"_comparisonWindow"];
+          NSPopUpButton *baselines = [c valueForKey: @"_baselineRun"];
+          NSArray *rows = [c valueForKey: @"_rows"];
+          check(c != nil && baselines.numberOfItems == 3 && [c valueForKey: @"_baseline"] == first
+                && [baselines.titleOfSelectedItem hasPrefix: @"Baseline: Run 1 · "]
+                && [c.window.title isEqual: @"Compare Run 1 → Run 2"] && rows.count > 0
+                && [rows[0][@"cells"] count] == 5,
+            [NSString stringWithFormat: @"Compare Runs diffs run 1 against run 2 at once (%@, %lu rows)",
+              c.window.title, (unsigned long)rows.count]);
+          BOOL hot = NO;
+          for (NSDictionary *row in rows)
+            if ([row[@"cells"][0] hasPrefix: @"hot_inner "]) hot = YES;
+          check(hot, @"the run diff lists the fixture's hot function");
+          choose(baselines, 2);
+          GSPTrace *third = [c valueForKey: @"_baseline"];
+          check([third.path hasSuffix: @"/runs/3.gstrace"] && [c.window.title isEqual: @"Compare Run 3 → Run 2"]
+                && [[[c valueForKey: @"_status"] stringValue] hasPrefix: @"The baseline run is not usable"],
+            [NSString stringWithFormat: @"another run can be the baseline (%@)", c.window.title]);
+          const char *png = getenv("PD_OPEN_TRACE_RUNSET_PNG");
+          void (^shot)(NSWindow *, NSString *) = ^(NSWindow *window, NSString *suffix) {
+            if (!png) return;
+            [window orderFront: nil];
+            [window display];
+            NSView *view = window.contentView;
+            [view lockFocus];
+            NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithFocusedViewRect: view.bounds];
+            [view unlockFocus];
+            [[rep representationUsingType: NSPNGFileType properties: @{}]
+              writeToFile: [NSString stringWithFormat: @"%s-%@.png", png, suffix] atomically: YES];
+          };
+          shot(w.window, @"window");
+          shot(c.window, @"compare");
+          /* Back to run 1: the loaded trace is reused; the comparison of
+             run 2 closes with it.  */
+          choose(runs, 0);
+          check([w valueForKey: @"_trace"] == first && [w valueForKey: @"_comparisonWindow"] == nil
+                && [w.window.title hasSuffix: @" — run 1 of 3"],
+            @"returning to run 1 reuses its trace and closes the comparison of run 2");
+          choose(runs, 2);
+          check([[caption itemTitleAtIndex: 0] hasSuffix: @"run 3 of 3 (not usable: the target exited with status 1)"],
+            [NSString stringWithFormat: @"an unusable run can be shown and says why (%@)", [caption itemTitleAtIndex: 0]]);
           [[w window] close];
         }
       printf("All %u OpenTrace checks passed.\n", checks);

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The app shows every run of a run set: a run menu in the control bar picks
+  the run (unusable runs are marked), the window title says "run n of m",
+  and **Compare Runs…** diffs it against another run of the set.
 - `gstrace bench [options] -- <before...> --vs <after...>` records two
   commands interleaved (abba by default; alternate or seeded random) into
   two run sets that share a Bench identifier, then diffs them pair by pair.

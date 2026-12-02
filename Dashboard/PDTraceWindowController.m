@@ -18,7 +18,14 @@
 {
   PDInvestigationWindowController *_generationsWindow, *_comparisonWindow;
   NSString *_tracePath;
-  NSString *_runSetLabel;   /* "run 1 of 5" for a run set, else nil */
+  /* A run set (record --repeat, bench): the run on show, chosen with
+     _runPopup; run traces load on first use and are kept.  */
+  GSPRunSet *_runSet;
+  BOOL _runSetUnreadable;
+  NSUInteger _runIndex;
+  NSMutableDictionary *_runTraces;
+  NSPopUpButton *_runPopup;
+  NSButton *_compareRunsButton;
   GSPTrace *_trace;
   GSPRecorder *_recorder;
   GSPRecordingOptions *_options;
@@ -124,6 +131,22 @@ push_button(NSString *title, NSRect frame, id target, SEL action)
   [_processPopup setHidden: YES];
   [bar addSubview: _processPopup];
 
+  _runPopup = [[NSPopUpButton alloc] initWithFrame: NSMakeRect(b.size.width - 520, 8, 200, 24)
+                                         pullsDown: NO];
+  [_runPopup setAutoresizingMask: NSViewMinXMargin];
+  [_runPopup setTarget: self];
+  [_runPopup setAction: @selector(runChanged:)];
+  [_runPopup setToolTip: @"Run of the run set shown in this window"];
+  [_runPopup setHidden: YES];
+  [bar addSubview: _runPopup];
+  _compareRunsButton = push_button(@"Compare Runs…", NSMakeRect(b.size.width - 640, 6, 120, 28),
+                                   self, @selector(compareRecording:));
+  [_compareRunsButton setAutoresizingMask: NSViewMinXMargin];
+  /* Wide enough for the title in any theme's button font.  */
+  [_compareRunsButton setFrameSize: NSMakeSize(MAX(120, ceil([[_compareRunsButton cell] cellSize].width) + 8), 28)];
+  [_compareRunsButton setHidden: YES];
+  [bar addSubview: _compareRunsButton];
+
   CGFloat x = b.size.width - 310;
   NSArray *zooms = [NSArray arrayWithObjects:
     [NSArray arrayWithObjects: @"Zoom Out", NSStringFromSelector(@selector(zoomOut:)), nil],
@@ -188,6 +211,7 @@ push_button(NSString *title, NSRect frame, id target, SEL action)
       _tracePath = [path copy];
       [self buildWindow];
       [self attachTrace: trace];
+      [self loadRunSet];
       [self updateLabels];
     }
   return self;
@@ -270,6 +294,7 @@ push_button(NSString *title, NSRect frame, id target, SEL action)
       _detail.renderer = _renderer;
       [_detail showInstrument: [_renderer instrumentForTrack: 0]];
       [self attachTrace: trace];
+      [self loadRunSet];
       [self updateLabels];
       [_mainSplit setHidden: NO];
       [_recordButton setEnabled: YES];
@@ -335,7 +360,7 @@ push_button(NSString *title, NSRect frame, id target, SEL action)
 {
   NSArray *procs = _trace.processes;
   [_processPopup setHidden: [procs count] < 2];
-  [self resizeTargetPicker];
+  [self layoutBar];
   if ([procs count] < 2)
     return;
   NSInteger selected = _renderer.process.pid;
@@ -375,17 +400,138 @@ push_button(NSString *title, NSRect frame, id target, SEL action)
   return (_options ? _options.templateName : _trace.templateName) ?: @"Trace";
 }
 
-/* A run set opens as its run 1; say so, so nobody reads one run as the set. */
+/* ------------------------------------------------------------------ */
+/* run sets                                                            */
+
+static NSString *
+run_title(GSPRunSetRun *run)
+{
+  NSString *title = [NSString stringWithFormat: @"Run %lu · %@", (unsigned long)run.index,
+    GSPFormatDuration(run.wallSeconds)];
+  return run.usable ? title : [title stringByAppendingString: @" (not usable)"];
+}
+
+/* An opened run set shows run 1 first; the run popup chooses another.  */
+- (void) loadRunSet
+{
+  if (_runSet || _recorder || !_tracePath || ![GSPRunSet isRunSetAtPath: _tracePath])
+    return;
+  NSError *error = nil;
+  _runSet = [GSPRunSet runSetWithPath: _tracePath error: &error];
+  if (_runSet == nil || [_runSet.runs count] == 0)
+    {
+      _runSet = nil;
+      _runSetUnreadable = YES;
+      return;
+    }
+  _runIndex = 1;
+  _runTraces = [NSMutableDictionary dictionary];
+  if (_trace)
+    [_runTraces setObject: _trace forKey: @1];
+  [_runPopup removeAllItems];
+  for (GSPRunSetRun *run in _runSet.runs)
+    {
+      [_runPopup addItemWithTitle: run_title(run)];
+      [[_runPopup lastItem] setTag: (NSInteger)run.index];
+      if (!run.usable)
+        [[_runPopup lastItem] setToolTip: [NSString stringWithFormat: @"Not usable: %@", run.problem]];
+    }
+  [_runPopup selectItemAtIndex: MAX(0, [_runPopup indexOfItemWithTag: 1])];
+  [_runPopup setHidden: NO];
+  [_compareRunsButton setHidden: [_runSet.runs count] < 2];
+  [self layoutBar];
+}
+
+- (GSPRunSetRun *) runAtIndex: (NSUInteger)index
+{
+  for (GSPRunSetRun *run in _runSet.runs)
+    if (run.index == index)
+      return run;
+  return nil;
+}
+
+- (void) forgetRunSet
+{
+  _runSet = nil;
+  _runSetUnreadable = NO;
+  _runTraces = nil;
+  _runIndex = 0;
+  [_runPopup setHidden: YES];
+  [_compareRunsButton setHidden: YES];
+  [self layoutBar];
+}
+
+/* The trace of one run of the set, loaded on first use.  */
+- (GSPTrace *) traceForRunIndex: (NSUInteger)index error: (NSError **)error
+{
+  GSPTrace *trace = [_runTraces objectForKey: @(index)];
+  if (trace)
+    return trace;
+  GSPRunSetRun *run = [self runAtIndex: index];
+  if (run == nil)
+    {
+      if (error)
+        *error = [NSError errorWithDomain: GSPTraceErrorDomain code: 2 userInfo:
+          @{NSLocalizedDescriptionKey: [NSString stringWithFormat: @"This run set has no run %lu.",
+            (unsigned long)index]}];
+      return nil;
+    }
+  trace = [GSPTrace traceWithPath: run.path error: error];
+  if (trace)
+    [_runTraces setObject: trace forKey: @(index)];
+  return trace;
+}
+
+/* Show another run of the set in this window.  */
+- (BOOL) showRun: (NSUInteger)index error: (NSError **)error
+{
+  if (_runSet == nil || _recorder.isRecording)
+    return NO;
+  if (index == _runIndex)
+    return YES;
+  GSPTrace *trace = [self traceForRunIndex: index error: error];
+  if (trace == nil)
+    return NO;
+  /* Their windows describe the run that was on show.  */
+  [_generationsWindow close];
+  _generationsWindow = nil;
+  [_comparisonWindow close];
+  _comparisonWindow = nil;
+  _runIndex = index;
+  [_runPopup selectItemAtIndex: MAX(0, [_runPopup indexOfItemWithTag: (NSInteger)index])];
+  [_timeline clearSelection];
+  [self attachTrace: trace];
+  [_timeline zoomToFit: nil];
+  [_detail reload];
+  [self updateLabels];
+  return YES;
+}
+
+- (void) runChanged: (id)sender
+{
+  NSUInteger index = (NSUInteger)[[_runPopup selectedItem] tag];
+  NSError *error = nil;
+  if (![self showRun: index error: &error])
+    {
+      [_runPopup selectItemAtIndex: MAX(0, [_runPopup indexOfItemWithTag: (NSInteger)_runIndex])];
+      if (error)
+        NSRunAlertPanel(@"Cannot Open Run", @"%@", @"OK", nil, nil, [error localizedDescription]);
+    }
+}
+
+/* "run 2 of 5 (4 usable)"; nil when this is not a run set.  */
 - (NSString *) runSetLabel
 {
-  if (_runSetLabel == nil && _tracePath && !_recorder && [GSPRunSet isRunSetAtPath: _tracePath])
-    {
-      GSPRunSet *set = [GSPRunSet runSetWithPath: _tracePath error: NULL];
-      _runSetLabel = set ? [NSString stringWithFormat: @"run 1 of %lu (%lu usable; compare the set with gstrace diff)",
-        (unsigned long)set.runs.count, (unsigned long)set.usableRuns.count]
-        : @"run 1 of a run set this version cannot read";
-    }
-  return _runSetLabel;
+  if (_runSetUnreadable)
+    return @"run 1 of a run set this version cannot read";
+  if (_runSet == nil)
+    return nil;
+  GSPRunSetRun *run = [self runAtIndex: _runIndex];
+  NSString *usable = run.usable
+    ? [NSString stringWithFormat: @"%lu usable", (unsigned long)_runSet.usableRuns.count]
+    : [NSString stringWithFormat: @"not usable: %@", run.problem ?: @"unknown"];
+  return [NSString stringWithFormat: @"run %lu of %lu (%@)", (unsigned long)_runIndex,
+    (unsigned long)_runSet.runs.count, usable];
 }
 
 - (void) updateLabels
@@ -491,15 +637,30 @@ push_button(NSString *title, NSRect frame, id target, SEL action)
   return [dir stringByAppendingPathComponent: name];
 }
 
+/* Right to left from the zoom buttons: process, run and Compare Runs, the
+   visible ones side by side; the target picker takes what is left.  */
+- (void) layoutBar
+{
+  CGFloat x = [[_targetPicker superview] bounds].size.width - 310;
+  for (NSView *view in @[_processPopup, _runPopup, _compareRunsButton])
+    if (![view isHidden])
+      {
+        NSRect frame = [view frame];
+        x -= frame.size.width + 10;
+        frame.origin.x = x;
+        [view setFrame: frame];
+      }
+  [self resizeTargetPicker];
+}
+
 - (void) resizeTargetPicker
 {
   if (_targetPicker == nil)
     return;
   CGFloat edge = [[_targetPicker superview] bounds].size.width - 310;
-  if (![_processPopup isHidden])
-    edge = MIN(edge, [_processPopup frame].origin.x);
-  if (![_leaksButton isHidden])
-    edge = MIN(edge, [_leaksButton frame].origin.x);
+  for (NSView *view in @[_processPopup, _runPopup, _compareRunsButton, _leaksButton])
+    if (![view isHidden])
+      edge = MIN(edge, [view frame].origin.x);
   CGFloat width = MAX(100, edge - [_targetPicker frame].origin.x - 8);
   [_targetPicker setFrameSize: NSMakeSize(width, 20)];
   [_statusLabel setFrameSize: NSMakeSize(width, 16)];
@@ -678,6 +839,9 @@ push_button(NSString *title, NSRect frame, id target, SEL action)
   _temporary = NO;
   _trace = [GSPTrace traceWithPath: dest error: NULL] ?: _trace;
   [self attachTrace: _trace];
+  /* The copy is the run that was on show: a run set again only for run 1.  */
+  [self forgetRunSet];
+  [self loadRunSet];
   [self updateLabels];
   [[NSUserDefaults standardUserDefaults] setObject: dest forKey: @"PDLastSavedTrace"];
 }
@@ -740,6 +904,26 @@ push_button(NSString *title, NSRect frame, id target, SEL action)
     process: _trace.targetProcess generations: NO
     start: _timeline.hasSelection ? [_trace absoluteTime: _timeline.selectionStart] : 0
     end: _timeline.hasSelection ? [_trace absoluteTime: _timeline.selectionEnd] : 0];
+  if ([_runSet.runs count] > 1)
+    {
+      /* Every other run of the set, as a baseline; the first usable one
+         is compared straight away.  */
+      NSMutableArray *titles = [NSMutableArray array], *indexes = [NSMutableArray array];
+      NSUInteger selected = NSNotFound;
+      for (GSPRunSetRun *run in _runSet.runs)
+        if (run.index != _runIndex)
+          {
+            if (selected == NSNotFound && run.usable)
+              selected = titles.count;
+            [titles addObject: run_title(run)];
+            [indexes addObject: @(run.index)];
+          }
+      __weak PDTraceWindowController *owner = self;
+      [_comparisonWindow offerBaselineRuns: titles current: run_title([self runAtIndex: _runIndex])
+        selected: selected loader: ^GSPTrace *(NSUInteger i, NSError **error) {
+          return [owner traceForRunIndex: [indexes[i] unsignedIntegerValue] error: error];
+        }];
+    }
   [_comparisonWindow showWindow: self];
 }
 
