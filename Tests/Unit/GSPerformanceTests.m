@@ -1845,14 +1845,36 @@ top_rows(GSPCallTree *tree)
   XCTAssertTrue([[rows objectAtIndex: 1] hasPrefix: @"0.001000,0.004000,0x10000,32,"], @"%@", text);
   XCTAssertTrue([[rows objectAtIndex: 2] hasPrefix: @"0.002000,,0x20000,64,"], @"%@", text);
   XCTAssertTrue([[rows objectAtIndex: 3] hasSuffix: @",-[Worker compute]"], @"%@", text);
-  char *buffer = NULL;
-  size_t length = 0;
-  FILE *f = open_memstream(&buffer, &length);
-  XCTAssertTrue([GSPExporter writeTrace: t process: nil format: @"csv" table: @"allocations"
-                               toStream: f error: NULL]);
-  fclose(f);
-  XCTAssertEqualObjects([NSData dataWithBytes: buffer length: length], csv);
-  free(buffer);
+  /* A real file, as gstrace export --output writes (open_memstream is not
+     on Windows). */
+  NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:
+    [NSString stringWithFormat: @"gsp-export-stream-%d.csv", [[NSProcessInfo processInfo] processIdentifier]]];
+  FILE *f = fopen([path UTF8String], "wb");
+  XCTAssertTrue(f != NULL, @"%@", path);
+  if (f != NULL)
+    {
+      XCTAssertTrue([GSPExporter writeTrace: t process: nil format: @"csv" table: @"allocations"
+                                   toStream: f error: NULL]);
+      XCTAssertEqual(fclose(f), 0);
+      XCTAssertEqualObjects([NSData dataWithContentsOfFile: path], csv);
+      [[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+    }
+#if defined(__linux__)
+  /* A failed write is an error naming the cause, for csv and collapsed. */
+  for (NSString *format in @[@"csv", @"collapsed"])
+    {
+      FILE *full = fopen("/dev/full", "wb");
+      XCTAssertTrue(full != NULL);
+      if (full == NULL)
+        continue;
+      setvbuf(full, NULL, _IONBF, 0);
+      error = nil;
+      XCTAssertFalse([GSPExporter writeTrace: t process: nil format: format table: @"allocations"
+                                    toStream: full error: &error], @"%@", format);
+      XCTAssertTrue([[error localizedDescription] hasPrefix: @"write failed: "], @"%@", error);
+      fclose(full);
+    }
+#endif
   /* An allocations trace recorded without stacks cannot be folded. */
   TraceBuilder *bare = named_builder();
   [bare allocAt: bare.start + MS address: 0x10000 size: 32 stack: 0];

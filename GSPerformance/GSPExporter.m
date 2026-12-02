@@ -46,20 +46,120 @@ csv_escape(NSString *s)
           [s stringByReplacingOccurrencesOfString: @"\"" withString: @"\"\""]];
 }
 
-static BOOL
-put(FILE *f, NSString *s)
+/* Where csv and collapsed text goes: a FILE (written as produced, so memory
+   stays flat) or an NSMutableData (for exportTrace:, which returns the
+   bytes).  One writer serves both, so the bytes cannot differ, and nothing
+   needs open_memstream, which Windows does not have. */
+typedef struct
 {
-  return fputs([s UTF8String], f) >= 0;
+  FILE *file;
+  __unsafe_unretained NSMutableData *data;
+  BOOL failed;
+  int savedErrno;
+} GSPSink;
+
+static BOOL
+sink_write(GSPSink *k, const char *bytes, size_t length)
+{
+  if (k->failed)
+    return NO;
+  if (k->data != nil)
+    [k->data appendBytes: bytes length: length];
+  else if (length > 0 && fwrite(bytes, 1, length, k->file) != length)
+    {
+      k->failed = YES;
+      k->savedErrno = errno;
+    }
+  return !k->failed;
 }
 
 static BOOL
-emit(FILE *f, NSString *format, ...)
+sink_puts(GSPSink *k, const char *text)
+{
+  return sink_write(k, text, strlen(text));
+}
+
+static BOOL
+sink_printf(GSPSink *k, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
+static BOOL
+sink_printf(GSPSink *k, const char *format, ...)
+{
+  char stackbuf[512];
+  va_list ap, again;
+  va_start(ap, format);
+  va_copy(again, ap);
+  int n = vsnprintf(stackbuf, sizeof stackbuf, format, ap);
+  va_end(ap);
+  BOOL ok;
+  if (n < 0)
+    {
+      k->failed = YES;
+      k->savedErrno = errno;
+      ok = NO;
+    }
+  else if ((size_t)n < sizeof stackbuf)
+    ok = sink_write(k, stackbuf, (size_t)n);
+  else
+    {
+      char *big = malloc((size_t)n + 1);
+      if (big == NULL)
+        {
+          k->failed = YES;
+          k->savedErrno = ENOMEM;
+          ok = NO;
+        }
+      else
+        {
+          vsnprintf(big, (size_t)n + 1, format, again);
+          ok = sink_write(k, big, (size_t)n);
+          free(big);
+        }
+    }
+  va_end(again);
+  return ok;
+}
+
+/* Output so far reaches the file now (a no-op in memory). */
+static void
+sink_flush(GSPSink *k)
+{
+  if (k->file != NULL && !k->failed && fflush(k->file) != 0)
+    {
+      k->failed = YES;
+      k->savedErrno = errno;
+    }
+}
+
+static BOOL
+sink_check(GSPSink *k, NSError **error)
+{
+  if (!k->failed && k->file != NULL && ferror(k->file))
+    {
+      k->failed = YES;
+      k->savedErrno = errno;
+    }
+  if (!k->failed)
+    return YES;
+  if (error)
+    *error = export_error([NSString stringWithFormat: @"write failed: %s", strerror(k->savedErrno)]);
+  return NO;
+}
+
+static BOOL
+put(GSPSink *k, NSString *s)
+{
+  return sink_puts(k, [s UTF8String]);
+}
+
+static BOOL
+emit(GSPSink *k, NSString *format, ...)
 {
   va_list ap;
   va_start(ap, format);
   NSString *s = [[NSString alloc] initWithFormat: format arguments: ap];
   va_end(ap);
-  return put(f, s);
+  return put(k, s);
 }
 
 /* Per-stack text, computed once per stack id rather than once per row. */
@@ -506,7 +606,7 @@ json_data(id obj, NSError **error)
    allocated bytes per stack (every allocation in the recording, freed or
    not); this is the v0.1.11 meaning and stays the default. */
 + (BOOL) writeCollapsed: (GSPProcess *)p table: (NSString *)table
-               toStream: (FILE *)f error: (NSError **)error
+                 toSink: (GSPSink *)f error: (NSError **)error
 {
   GSPStackText *text = [[GSPStackText alloc] initWithProcess: p];
   NSMutableDictionary *counts = [NSMutableDictionary dictionary];
@@ -565,20 +665,15 @@ json_data(id obj, NSError **error)
       counts[line] = @([counts[line] unsignedLongLongValue] + [byStack[key] unsignedLongLongValue]);
     }
   for (NSString *k in [[counts allKeys] sortedArrayUsingSelector: @selector(compare:)])
-    fprintf(f, "%s %llu\n", [k UTF8String], [counts[k] unsignedLongLongValue]);
-  if (ferror(f))
-    {
-      if (error)
-        *error = export_error([NSString stringWithFormat: @"write failed: %s", strerror(errno)]);
-      return NO;
-    }
-  return YES;
+    if (!sink_printf(f, "%s %llu\n", [k UTF8String], [counts[k] unsignedLongLongValue]))
+      break;
+  return sink_check(f, error);
 }
 
 /* CSV rows go straight to the stream as they are produced, so memory does
    not grow with the number of rows and output starts at once. */
 + (BOOL) writeCSV: (GSPTrace *)trace process: (GSPProcess *)p table: (NSString *)table
-         toStream: (FILE *)f error: (NSError **)error
+           toSink: (GSPSink *)f error: (NSError **)error
 {
   GSPStackText *text = [[GSPStackText alloc] initWithProcess: p];
   GSPTime origin = [trace startTime];
@@ -586,9 +681,9 @@ json_data(id obj, NSError **error)
   if ([table isEqual: @"samples"])
     {
       BOOL extended = p.blockedWallSamplesEnabled;
-      fputs(extended ? "time,tid,kind,weight,stack,duration_ns,flags,wait_kind,syscall_nr\n"
-                     : "time,tid,kind,weight,stack\n", f);
-      for (NSUInteger i = 0; i < p.sampleCount && !ferror(f); i++)
+      sink_puts(f, extended ? "time,tid,kind,weight,stack,duration_ns,flags,wait_kind,syscall_nr\n"
+                            : "time,tid,kind,weight,stack\n");
+      for (NSUInteger i = 0; i < p.sampleCount && !f->failed; i++)
         @autoreleasepool
         {
           const GSPSample *s = &p.samples[i];
@@ -596,30 +691,30 @@ json_data(id obj, NSError **error)
           const char *kind = s->kind == GSP_SAMPLE_BLOCKED
             ? ((metadata.flags & GSP_BLOCKED_PARTIAL) ? "wall-blocked-partial" : "wall-blocked-full")
             : s->kind == GSP_SAMPLE_WALL ? "wall" : "cpu";
-          fprintf(f, "%.6f,%u,%s,%u,%s", REL(s->time), s->tid, kind, s->weight, [text stack: s->stack]);
+          sink_printf(f, "%.6f,%u,%s,%u,%s", REL(s->time), s->tid, kind, s->weight, [text stack: s->stack]);
           if (extended)
-            fprintf(f, ",%llu,%u,%u,%d", (unsigned long long)metadata.durationNS,
+            sink_printf(f, ",%llu,%u,%u,%d", (unsigned long long)metadata.durationNS,
               metadata.flags, metadata.waitKind, metadata.syscallNumber);
-          fputc('\n', f);
+          sink_write(f, "\n", 1);
         }
     }
   else if ([table isEqual: @"allocations"])
     {
-      fputs("time,free_time,address,size,category,tid,responsible\n", f);
-      fflush(f);
+      sink_puts(f, "time,free_time,address,size,category,tid,responsible\n");
+      sink_flush(f);
       GSPAllocationAnalysis *a = [[GSPAllocationAnalysis alloc] initWithProcess: p];
       NSMutableArray *categories = [NSMutableArray array];
       for (NSString *name in a.categoryNames)
         [categories addObject: [NSData dataWithBytes: [csv_escape(name) UTF8String]
                                               length: strlen([csv_escape(name) UTF8String]) + 1]];
-      for (NSUInteger i = 0; i < a.recordCount && !ferror(f); i++)
+      for (NSUInteger i = 0; i < a.recordCount && !f->failed; i++)
         @autoreleasepool
         {
           const GSPAllocationRecord *r = &a.records[i];
-          fprintf(f, "%.6f,", REL(r->allocTime));
+          sink_printf(f, "%.6f,", REL(r->allocTime));
           if (r->freeTime)
-            fprintf(f, "%.6f", REL(r->freeTime));
-          fprintf(f, ",0x%llx,%llu,%s,%u,%s\n", (unsigned long long)r->address,
+            sink_printf(f, "%.6f", REL(r->freeTime));
+          sink_printf(f, ",0x%llx,%llu,%s,%u,%s\n", (unsigned long long)r->address,
             (unsigned long long)r->size, (const char *)[(NSData *)categories[r->category] bytes], r->tid,
             [text responsible: r->stack]);
         }
@@ -710,13 +805,7 @@ json_data(id obj, NSError **error)
       return NO;
     }
 #undef REL
-  if (ferror(f))
-    {
-      if (error)
-        *error = export_error([NSString stringWithFormat: @"write failed: %s", strerror(errno)]);
-      return NO;
-    }
-  return YES;
+  return sink_check(f, error);
 }
 
 + (BOOL) writeTrace: (GSPTrace *)trace process: (GSPProcess *)process
@@ -734,10 +823,12 @@ json_data(id obj, NSError **error)
 {
   if (process == nil)
     process = trace.targetProcess;
-  if ([format isEqual: @"collapsed"])
-    return [self writeCollapsed: process table: table toStream: stream error: error];
-  if ([format isEqual: @"csv"])
-    return [self writeCSV: trace process: process table: table ?: @"samples" toStream: stream error: error];
+  if ([format isEqual: @"collapsed"] || [format isEqual: @"csv"])
+    {
+      GSPSink sink = { stream, nil, NO, 0 };
+      return [self writeTables: trace process: process format: format table: table
+                        toSink: &sink error: error];
+    }
   NSData *d = [self exportTrace: trace process: process format: format table: table
                          options: options error: error];
   if (d == nil)
@@ -749,6 +840,16 @@ json_data(id obj, NSError **error)
       return NO;
     }
   return YES;
+}
+
+/* csv and collapsed, the formats written as they are produced. */
++ (BOOL) writeTables: (GSPTrace *)trace process: (GSPProcess *)process
+              format: (NSString *)format table: (NSString *)table
+              toSink: (GSPSink *)sink error: (NSError **)error
+{
+  if ([format isEqual: @"collapsed"])
+    return [self writeCollapsed: process table: table toSink: sink error: error];
+  return [self writeCSV: trace process: process table: table ?: @"samples" toSink: sink error: error];
 }
 
 + (NSData *) exportTrace: (GSPTrace *)trace process: (GSPProcess *)process
@@ -773,20 +874,11 @@ json_data(id obj, NSError **error)
     return [self speedscope: trace process: process error: error];
   if ([format isEqual: @"collapsed"] || [format isEqual: @"csv"])
     {
-      char *buffer = NULL;
-      size_t length = 0;
-      FILE *f = open_memstream(&buffer, &length);
-      if (f == NULL)
-        {
-          if (error)
-            *error = export_error([NSString stringWithFormat: @"cannot buffer export: %s", strerror(errno)]);
-          return nil;
-        }
-      BOOL ok = [self writeTrace: trace process: process format: format table: table
-                        toStream: f error: error];
-      fclose(f);
-      NSData *d = ok ? [NSData dataWithBytes: buffer length: length] : nil;
-      free(buffer);
+      NSMutableData *d = [NSMutableData data];
+      GSPSink sink = { NULL, d, NO, 0 };
+      if (![self writeTables: trace process: process format: format table: table
+                      toSink: &sink error: error])
+        return nil;
       return d;
     }
   if (error)
