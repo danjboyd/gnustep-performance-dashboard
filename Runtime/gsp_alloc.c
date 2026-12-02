@@ -316,8 +316,8 @@ live_enabled(void)
 {
   if (__builtin_expect(live_state < 0, 0))
     {
-      const char *out = getenv("GSP_OUTPUT");
-      const char *leaks = getenv("GSP_LEAKS");
+      const char *out = gsp_getenv("GSP_OUTPUT");
+      const char *leaks = gsp_getenv("GSP_LEAKS");
       live_state = !sanitizer_mode() && out && *out && leaks
         && (leaks[0] == '1' || strcasecmp(leaks, "yes") == 0
             || strcasecmp(leaks, "true") == 0);

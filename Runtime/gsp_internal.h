@@ -245,6 +245,10 @@ GSP_HIDDEN unsigned gsp_unwind_signal(gsp_thread *t, void *ucontext,
 GSP_HIDDEN unsigned gsp_unwind_here(gsp_thread *t, uint64_t *frames,
                                     unsigned max);
 GSP_HIDDEN uint32_t gsp_current_stack_id(gsp_thread *t);
+/* The agent's own environment lookup: scans libc's environ directly.  A
+   target may export its own getenv (bash does), which after the agent's
+   setenv no longer sees the inherited environment. */
+GSP_HIDDEN const char *gsp_getenv(const char *name);
 
 /* ---- subsystems ---- */
 

@@ -92,13 +92,13 @@ gsp_leaks_init(void)
 
   if (!gsp_cfg.leaks)
     return;
-  if (getenv("GSP_LEAK_EXPLAIN"))
-    explain_size = strtoull(getenv("GSP_LEAK_EXPLAIN"), NULL, 10);
-  if (getenv("GSP_LEAK_INTERIOR") != NULL)
-    interior_policy = atoi(getenv("GSP_LEAK_INTERIOR"));
+  if (gsp_getenv("GSP_LEAK_EXPLAIN"))
+    explain_size = strtoull(gsp_getenv("GSP_LEAK_EXPLAIN"), NULL, 10);
+  if (gsp_getenv("GSP_LEAK_INTERIOR") != NULL)
+    interior_policy = atoi(gsp_getenv("GSP_LEAK_INTERIOR"));
   /* Test only: also point each suspended thread's root scan at the agent's
      own mappings, as a TLS window that crosses into them would. */
-  test_scan_agent = getenv("GSP_LEAK_TEST_SCAN_AGENT") != NULL;
+  test_scan_agent = gsp_getenv("GSP_LEAK_TEST_SCAN_AGENT") != NULL;
   {
     uintptr_t total = 0;
     dl_iterate_phdr(tls_size_cb, &total);

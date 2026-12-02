@@ -326,6 +326,16 @@ for child in vfork-child posix-spawn-child; do
     "'$GSTRACE' report '$OUT/exit-$child.gstrace' top 2>/dev/null | grep -q burn_after"
 done
 
+# bash exports its own getenv: the agent reads its settings from environ
+# itself, so a GSP_* knob still reaches it inside bash, and bash's children
+# are still not traced.
+"$GSTRACE" record --force --min-free 0 --inherit-stderr -o "$OUT/bash-env.gstrace" --instrument leaks \
+  --env GSP_LEAK_EXPLAIN=1 --launch /bin/bash -c : >"$OUT/bash-env.log" 2>&1
+check "agent settings reach the agent inside bash (GSP_LEAK_EXPLAIN)" "grep -q 'gsperf region' '$OUT/bash-env.log'"
+record bash-children --instrument time-profiler --launch /bin/bash -c '/bin/true; /bin/true; :'
+check "bash's children are not traced by default" \
+  "[ \$(ls '$OUT/bash-children.gstrace' | grep -c '^events-.*\\.bin\$') = 1 ]"
+
 # Server-shaped target: worker threads named after they start are reported
 # by name (rename records), and blocked partial leaves name their syscall.
 record httpish --wall-threads blocked --instrument time-profiler --launch "$OUT/httpish" 2 3 3

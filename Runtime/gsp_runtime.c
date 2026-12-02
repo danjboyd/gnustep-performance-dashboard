@@ -210,7 +210,7 @@ gsp_arena_alloc(size_t size)
 static bool
 env_flag(const char *name, bool fallback)
 {
-  const char *v = getenv(name);
+  const char *v = gsp_getenv(name);
   if (v == NULL || *v == '\0')
     return fallback;
   return !(strcmp(v, "0") == 0 || strcasecmp(v, "no") == 0
@@ -220,7 +220,7 @@ env_flag(const char *name, bool fallback)
 static unsigned
 env_uint(const char *name, unsigned fallback)
 {
-  const char *v = getenv(name);
+  const char *v = gsp_getenv(name);
   if (v == NULL || *v == '\0')
     return fallback;
   return (unsigned)strtoul(v, NULL, 10);
@@ -229,12 +229,12 @@ env_uint(const char *name, unsigned fallback)
 static void
 read_config(void)
 {
-  const char *out = getenv("GSP_OUTPUT");
+  const char *out = gsp_getenv("GSP_OUTPUT");
 
   memset(&gsp_cfg, 0, sizeof(gsp_cfg));
   snprintf(gsp_cfg.output, sizeof(gsp_cfg.output), "%s", out ? out : "");
-  gsp_cfg.wall_threads_blocked = getenv("GSP_WALL_THREADS")
-    && strcmp(getenv("GSP_WALL_THREADS"), "blocked") == 0;
+  gsp_cfg.wall_threads_blocked = gsp_getenv("GSP_WALL_THREADS")
+    && strcmp(gsp_getenv("GSP_WALL_THREADS"), "blocked") == 0;
   gsp_cfg.blocked_unwind_budget = env_uint("GSP_BLOCKED_UNWIND_BUDGET", 4);
   if (gsp_cfg.blocked_unwind_budget > 64) gsp_cfg.blocked_unwind_budget = 64;
   gsp_cfg.thread_states = env_flag("GSP_THREAD_STATES", false) || gsp_cfg.wall_threads_blocked;
@@ -248,8 +248,8 @@ read_config(void)
   gsp_cfg.zombies = env_flag("GSP_ZOMBIES", false);
   gsp_cfg.file_io = env_flag("GSP_FILE_IO", false);
   gsp_cfg.network = env_flag("GSP_NETWORK", false);
-  gsp_cfg.unwind_fp = getenv("GSP_UNWIND") != NULL
-    && strcmp(getenv("GSP_UNWIND"), "fp") == 0;
+  gsp_cfg.unwind_fp = gsp_getenv("GSP_UNWIND") != NULL
+    && strcmp(gsp_getenv("GSP_UNWIND"), "fp") == 0;
   gsp_cfg.sample_interval_us = env_uint("GSP_SAMPLE_INTERVAL_US", 1000);
   gsp_cfg.wall_interval_us = env_uint("GSP_WALL_INTERVAL_US", 10000);
   gsp_cfg.leak_interval_s = env_uint("GSP_LEAK_INTERVAL", 0);
@@ -276,6 +276,18 @@ read_config(void)
   if (gsp_sanitizer_runtime() != NULL)
     gsp_cfg.allocations = gsp_cfg.leaks = gsp_cfg.refcounts
       = gsp_cfg.zombies = false;
+}
+
+extern char **environ;
+
+const char *
+gsp_getenv(const char *name)
+{
+  size_t n = strlen(name);
+  for (char **e = environ; e && *e; e++)
+    if (strncmp(*e, name, n) == 0 && (*e)[n] == '=')
+      return *e + n + 1;
+  return NULL;
 }
 
 /* Keep injection settings across exec in the recorded process. A wrapper
@@ -1400,7 +1412,7 @@ gsp_init(void)
      including their recording settings.  When the recorder says who
      it is, only its direct child records unless children are followed.  */
   {
-    const char *target = getenv("GSP_TARGET_PID");
+    const char *target = gsp_getenv("GSP_TARGET_PID");
     if (target && *target && !env_flag("GSP_FOLLOW_CHILDREN", false)
         && (pid_t)strtol(target, NULL, 10) != getpid())
       {
@@ -1408,7 +1420,7 @@ gsp_init(void)
         gsp_in_agent--;
         return;
       }
-    const char *rec = getenv("GSP_RECORDER_PID");
+    const char *rec = gsp_getenv("GSP_RECORDER_PID");
     if (rec != NULL && *rec && !env_flag("GSP_FOLLOW_CHILDREN", false)
         && (pid_t)strtol(rec, NULL, 10) != getppid())
       {
@@ -1423,7 +1435,7 @@ gsp_init(void)
      environment, so GSP_STATUS_FD came back NULL and no completion receipt
      was ever sent.  Nothing else here reads the environment after it.  */
   {
-    const char *text = getenv("GSP_STATUS_FD");
+    const char *text = gsp_getenv("GSP_STATUS_FD");
     char *end = NULL;
     long fd = text ? strtol(text, &end, 10) : -1;
     int type = 0;
