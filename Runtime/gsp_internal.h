@@ -121,6 +121,7 @@ typedef struct gsp_thread
   uint32_t blocked_stack, blocked_cache_kind, blocked_cache_flags;
   pid_t tid;
   unsigned flags;              /* GSP_THREAD_* */
+  char name[16];               /* last name recorded (comm, at most 15 bytes) */
   gsp_ring ring_signal;
   gsp_ring ring_normal;
   /* 0/0 until known. stack_hi is published last (release), so a reader that

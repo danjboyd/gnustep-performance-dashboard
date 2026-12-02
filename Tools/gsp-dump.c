@@ -11,7 +11,7 @@ static const char *names[] = {
   "PAD", "STRING", "THREAD", "THREAD_END", "IMAGE", "SAMPLE", "STACK",
   "ALLOC", "FREE", "OBJC_TAG", "REFCOUNT", "SIGNPOST", "LEAK_BEGIN", "LEAK",
   "LEAK_END", "METHOD", "ZOMBIE", "DROPPED", "END", "LOG", "MARK",
-  "IO", "DIAGNOSTIC", "THREAD_STATE"
+  "IO", "DIAGNOSTIC", "THREAD_STATE", "BLOCKED_SAMPLE", "THREAD_NAME"
 };
 
 static const char *

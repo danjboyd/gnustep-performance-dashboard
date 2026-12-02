@@ -95,6 +95,9 @@ enum gsp_record_type
   GSP_REC_DIAGNOSTIC = 22,  /* aux = GSP_DIAGNOSTIC_*; NUL-terminated text */
   GSP_REC_THREAD_STATE = 23, /* aux = proc state character, or GSP_STATE_* */
   GSP_REC_BLOCKED_SAMPLE = 24, /* gsp_blocked_payload; stack ID, elapsed ns */
+  GSP_REC_THREAD_NAME = 25, /* tid renamed; payload = new name (NUL-terminated).
+                               Readers before v0.1.11 skip it and keep the
+                               name from the thread's GSP_REC_THREAD. */
   GSP_REC_TYPE_COUNT
 };
 

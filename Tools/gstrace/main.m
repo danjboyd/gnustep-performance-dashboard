@@ -1022,8 +1022,12 @@ report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
           if (shown++ >= (o->limit ?: 10)) break;
           NSArray *symbols = [p.symbolicator symbolsForStack: [[row objectAtIndex: 0] unsignedIntValue]];
           NSString *name = [symbols count] ? [(GSPSymbol *)[symbols objectAtIndex: 0] name] : @"[PC unavailable]";
-          out([NSString stringWithFormat: @"  %@  [partial leaf] %@ (syscall %@)\n",
-            GSPFormatDuration([[row lastObject] unsignedLongLongValue] / 1e9), name, [row objectAtIndex: 1]]);
+          NSNumber *number = [row objectAtIndex: 1];
+          NSString *syscallName = GSPSyscallName([number integerValue], t.machine);
+          out([NSString stringWithFormat: @"  %@  [partial leaf] %@ (%@)\n",
+            GSPFormatDuration([[row lastObject] unsignedLongLongValue] / 1e9), name,
+            syscallName ? [NSString stringWithFormat: @"%@, syscall %@", syscallName, number]
+                        : [NSString stringWithFormat: @"syscall %@", number]]);
         }
       out(@"Call-tree filters below apply to full stacks.\n\n");
     }

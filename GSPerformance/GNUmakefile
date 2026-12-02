@@ -20,7 +20,8 @@ libGSPerformance_OBJC_FILES = \
   GSPChildTask.m \
   GSPExporter.m \
   GSPComparison.m \
-  GSPRunSet.m
+  GSPRunSet.m \
+  GSPSyscallNames.m
 
 libGSPerformance_HEADER_FILES = \
   GSPerformance.h \
@@ -33,7 +34,8 @@ libGSPerformance_HEADER_FILES = \
   GSPRecorder.h \
   GSPExporter.h \
   GSPComparison.h \
-  GSPRunSet.h
+  GSPRunSet.h \
+  GSPSyscallNames.h
 
 libGSPerformance_HEADER_FILES_INSTALL_DIR = GSPerformance
 

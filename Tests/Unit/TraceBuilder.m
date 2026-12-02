@@ -134,6 +134,12 @@
              a: name alen: strlen(name) + 1 b: NULL blen: 0];
 }
 
+- (void) rename: (uint32_t)tid to: (const char *)name at: (uint64_t)t
+{
+  [self record: GSP_REC_THREAD_NAME aux: 0 time: t tid: tid
+             a: name alen: strlen(name) + 1 b: NULL blen: 0];
+}
+
 - (void) stack: (uint32_t)identifier frames: (const uint64_t *)frames count: (unsigned)n
 {
   gsp_frames_payload fp = { n, 0, 0 };

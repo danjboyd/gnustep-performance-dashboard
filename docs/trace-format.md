@@ -4,7 +4,7 @@ A trace is a directory bundle, `Name.gstrace/`:
 
 | File | Written by | Contents |
 |---|---|---|
-| `Info.plist` | recorder | template, instruments, target path and arguments, `TargetPID`, start/end dates, exit status, host |
+| `Info.plist` | recorder | template, instruments, target path and arguments, `TargetPID`, `TargetArchitecture`, start/end dates, exit status, host |
 | `events-<pid>.bin` | agent or helper | the event stream of one process |
 | `events-<pid>.done` | agent or helper | empty; writer-ready marker, not sufficient proof of capture completion |
 | `output.txt` | recorder (app) | the target's stdout/stderr |
@@ -72,6 +72,14 @@ sample interval, working directory and environment additions equal
 `Launch`. Paths that leave the set are refused. A reader that does not know
 the `FormatVersion` must say so rather than guess.
 
+`TargetArchitecture` (v0.1.11+) is the architecture the target runs as,
+from its executable's ELF `e_machine` (a `#!` script's interpreter is
+followed): `x86_64`, `aarch64`, `i386`, `arm`, `riscv64`, or
+`elf-machine-N`. Readers use it to name the raw syscall numbers of partial
+blocked leaves. For older traces they fall back to the last word of `Host`
+(the recording host's `uname -m`); when neither is known the number is shown
+as is.
+
 ## Streams
 
 A stream starts with `gsp_file_header` (magic `GSPTRACE`, version 1, pid,
@@ -79,6 +87,17 @@ parent pid, start time on `CLOCK_MONOTONIC` and `CLOCK_REALTIME`, sampling
 intervals, executable path), followed by records. Each record starts with a
 24-byte `gsp_record` header: type, flags, total size (a multiple of 8), time
 (`CLOCK_MONOTONIC` ns), thread id and a type-specific `aux` word.
+
+Record type 25, `GSP_REC_THREAD_NAME` (v0.1.11+), renames a thread after
+its `GSP_REC_THREAD`: `tid` is the thread, the payload its new name
+(NUL-terminated, at most 15 bytes, as in `/proc/<pid>/task/<tid>/comm`).
+`-[NSThread setName:]` and `pthread_setname_np` name a pool thread once it
+runs, after the agent registered it. The agent re-reads every live thread's
+name once a second and at the end of the recording, and a thread re-reads
+its own when it ends. Readers apply the latest name and keep the start
+time; an empty name is ignored. Readers before v0.1.11 skip unknown record
+types (the v0.1.8 reader shows such a trace with the registration names
+and otherwise unchanged), so the format version stays 1.
 
 The original v1 header is a 312-byte prefix. `header_size` is where records
 begin; seek to it instead of assuming the reader's own header size. Accept

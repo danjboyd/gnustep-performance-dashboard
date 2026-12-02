@@ -675,6 +675,44 @@ top_rows(GSPCallTree *tree)
   XCTAssertTrue([error.localizedDescription containsString: @"version 2"]);
 }
 
+/* A thread named after it registered (-[NSThread setName:]) keeps its
+   start time and takes the later name; an empty rename is ignored. */
+- (void) testThreadRenameRecordUpdatesNameOnly
+{
+  TraceBuilder *b = named_builder();
+  [b thread: 5001 name: "httpish" main: NO at: b.start + MS];
+  [b rename: 5001 to: "http-worker-0" at: b.start + 5 * MS];
+  [b thread: 5002 name: "httpish" main: NO at: b.start + 2 * MS];
+  [b rename: 5002 to: "" at: b.start + 6 * MS];
+  [b end: b.start + 10 * MS];
+  GSPTrace *t = [self traceFrom: b name: @"rename" instruments: nil];
+  GSPThreadInfo *worker = nil, *other = nil;
+  for (GSPThreadInfo *info in t.targetProcess.sortedThreads)
+    {
+      if (info.tid == 5001) worker = info;
+      if (info.tid == 5002) other = info;
+    }
+  XCTAssertEqualObjects(worker.name, @"http-worker-0");
+  XCTAssertEqual(worker.startTime, b.start + MS);
+  XCTAssertEqualObjects(worker.displayName, @"http-worker-0 5001");
+  XCTAssertEqualObjects(other.name, @"httpish");
+}
+
+/* Partial leaves name syscalls by the target's architecture: x86_64 and
+   aarch64 number them differently; unknown numbers stay raw. */
+- (void) testSyscallNamesPerArchitecture
+{
+  XCTAssertEqualObjects(GSPSyscallName(202, @"x86_64"), @"futex");
+  XCTAssertEqualObjects(GSPSyscallName(45, @"x86_64"), @"recvfrom");
+  XCTAssertEqualObjects(GSPSyscallName(98, @"aarch64"), @"futex");
+  XCTAssertEqualObjects(GSPSyscallName(207, @"aarch64"), @"recvfrom");
+  XCTAssertEqualObjects(GSPSyscallName(202, @"aarch64"), @"accept");
+  XCTAssertNil(GSPSyscallName(202, @"i386"));
+  XCTAssertNil(GSPSyscallName(-1, @"x86_64"));
+  XCTAssertNil(GSPSyscallName(100000, @"x86_64"));
+  XCTAssertNil(GSPSyscallName(202, nil));
+}
+
 - (void) testComparisonClipsSignpostsAndBoundsLaterLeaks
 {
   TraceBuilder *b = named_builder();

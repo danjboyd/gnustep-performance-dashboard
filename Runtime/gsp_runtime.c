@@ -563,6 +563,47 @@ probe_thread_states(void)
 }
 
 static void
+gsp_set_thread_name(gsp_thread *t, const char *name)
+{
+  size_t n = strnlen(name, sizeof(t->name) - 1);
+  memcpy(t->name, name, n);
+  memset(t->name + n, 0, sizeof(t->name) - n);
+}
+
+/* Thread names change after registration: -[NSThread setName:] and
+   pthread_setname_np name a pool thread once it runs.  The writer re-reads
+   every live thread's comm once a second and at the end of the recording,
+   and records a GSP_REC_THREAD_NAME when it changed.  */
+static void
+refresh_thread_names(void)
+{
+  int n = atomic_load(&gsp_thread_count);
+  for (int i = 0; i < n; i++)
+    {
+      gsp_thread *t = gsp_threads[i];
+      if (!t || atomic_load(&t->state) != GSP_SLOT_ACTIVE)
+        continue;
+      char path[64], name[32];
+      snprintf(path, sizeof(path), "/proc/self/task/%d/comm", t->tid);
+      int fd = gsp_sys_open(path, O_RDONLY | O_CLOEXEC, 0);
+      if (fd < 0)
+        continue;
+      ssize_t len = gsp_sys_read(fd, name, sizeof(name) - 1);
+      gsp_sys_close(fd);
+      if (len <= 0)
+        continue;
+      name[len] = 0;
+      if (name[len - 1] == '\n')
+        name[--len] = 0;
+      if (len == 0 || strncmp(name, t->name, sizeof(t->name)) == 0)
+        continue;
+      gsp_set_thread_name(t, name);
+      gsp_writer_emit(GSP_REC_THREAD_NAME, 0, gsp_now(), (uint32_t)t->tid,
+                      t->name, strlen(t->name) + 1, NULL, 0);
+    }
+}
+
+static void
 poll_thread_states(uint64_t now)
 {
   if (gsp_cfg.wall_threads_blocked) gsp_blocked_begin_pass();
@@ -667,7 +708,19 @@ gsp_thread_finish(gsp_thread *t)
       timer_delete(t->wall_timer);
     }
   if (!gsp_in_agent)
-    gsp_emit_normal(t, GSP_REC_THREAD_END, 0, 0, gsp_now(), NULL, 0, NULL, 0);
+    {
+      /* The thread may have been named after it registered
+         (-[NSThread setName:] names the running thread). */
+      char name[17] = "";
+      prctl(PR_GET_NAME, name, 0, 0, 0);
+      if (name[0] && strncmp(name, t->name, sizeof(t->name)) != 0)
+        {
+          gsp_set_thread_name(t, name);
+          gsp_emit_normal(t, GSP_REC_THREAD_NAME, 0, 0, gsp_now(),
+                          name, strlen(name) + 1, NULL, 0);
+        }
+      gsp_emit_normal(t, GSP_REC_THREAD_END, 0, 0, gsp_now(), NULL, 0, NULL, 0);
+    }
   gsp_self_thread = NULL;
   atomic_store(&t->state, GSP_SLOT_EXITED);
   gsp_writer_wake();
@@ -778,6 +831,7 @@ gsp_thread_current(void)
   gsp_self_thread = t;
   pthread_setspecific(thread_key, t);
   prctl(PR_GET_NAME, name, 0, 0, 0);
+  gsp_set_thread_name(t, name);
   gsp_emit_normal(t, GSP_REC_THREAD, t->flags, 0, gsp_now(),
                   name, strlen(name) + 1, NULL, 0);
   gsp_thread_start_timers(t);
@@ -934,7 +988,10 @@ finish_recording(void)
         gsp_leaks_snapshot();
     }
   if (!from_signal)
-    gsp_unwind_emit_stats();
+    {
+      refresh_thread_names();
+      gsp_unwind_emit_stats();
+    }
   if (gsp_cfg.wall_threads_blocked) gsp_blocked_emit_stats();
   /* samples dropped by threads that are still alive */
   {
@@ -1058,6 +1115,7 @@ writer_main(void *arg)
         {
           gsp_images_emit_new_writer();
           next_images = now + 1000000000ull;
+          refresh_thread_names();
         }
       if (output_state.error)
         break;

@@ -81,6 +81,43 @@ struct stderr_tee;
 static void stderr_tee_release(struct stderr_tee *tee);
 #endif
 
+/* The architecture a target runs as, from its executable's ELF e_machine
+   (a #! script names its interpreter; follow that, at most twice).  This is
+   per process, unlike uname: an i386 program on an x86_64 kernel is i386,
+   and its raw syscall numbers use the i386 table.  nil when unknown.  */
+static NSString *
+target_architecture(NSString *path, int depth)
+{
+  if (path == nil || depth > 2)
+    return nil;
+  NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath: path];
+  NSData *head = [fh readDataOfLength: 256];
+  [fh closeFile];
+  const unsigned char *b = [head bytes];
+  NSUInteger n = [head length];
+  if (n >= 2 && b[0] == '#' && b[1] == '!')
+    {
+      NSString *line = [[NSString alloc] initWithData: head encoding: NSISOLatin1StringEncoding];
+      line = [[line componentsSeparatedByString: @"\n"] firstObject];
+      NSArray *words = [[[line substringFromIndex: 2] stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceCharacterSet]] componentsSeparatedByCharactersInSet:
+        [NSCharacterSet whitespaceCharacterSet]];
+      return target_architecture([words firstObject], depth + 1);
+    }
+  if (n < 20 || memcmp(b, "\177ELF", 4) != 0)
+    return nil;
+  unsigned machine = b[5] == 2 ? ((unsigned)b[18] << 8 | b[19]) : (b[18] | (unsigned)b[19] << 8);
+  switch (machine)
+    {
+    case 62: return @"x86_64";
+    case 183: return @"aarch64";
+    case 3: return @"i386";
+    case 40: return @"arm";
+    case 243: return b[4] == 2 ? @"riscv64" : @"riscv32";
+    default: return [NSString stringWithFormat: @"elf-machine-%u", machine];
+    }
+}
+
 @implementation GSPRecorder
 {
   GSPRecordingOptions *_options;
@@ -96,6 +133,7 @@ static void stderr_tee_release(struct stderr_tee *tee);
   int _exitStatus;
   NSString *_stopReason;
   NSString *_stopTrigger;
+  NSString *_targetArchitecture;
   NSError *_recordingError;
   uint64_t _effectiveMinimumFreeBytes;
   uint64_t _observedTraceBytes;
@@ -724,6 +762,11 @@ under(NSString *value, NSString *root)
   [info setObject: _options.instrumentIdentifiers ?: [NSArray array] forKey: @"Instruments"];
   if (_options.executablePath)
     [info setObject: _options.executablePath forKey: @"TargetPath"];
+  if (_targetArchitecture == nil)
+    _targetArchitecture = target_architecture(_options.attachPID
+      ? [NSString stringWithFormat: @"/proc/%d/exe", _options.attachPID] : _options.executablePath, 0);
+  if (_targetArchitecture)
+    info[@"TargetArchitecture"] = _targetArchitecture;
   [info setObject: _options.arguments ?: [NSArray array] forKey: @"Arguments"];
   if (_options.runSetIdentifier)
     {

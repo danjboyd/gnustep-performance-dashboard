@@ -229,6 +229,11 @@ typedef struct GSPIOEvent
 
 @property (nonatomic, readonly, copy) NSString *path;
 @property (nonatomic, readonly) NSDictionary *info;      /* Info.plist */
+/* The target's architecture (x86_64, aarch64, i386, ...): Info.plist's
+   TargetArchitecture (from the executable's ELF header, v0.1.11+), else the
+   last word of Host for older traces; nil when unknown.  Picks the syscall
+   numbering for partial leaves. */
+@property (nonatomic, readonly) NSString *machine;
 @property (nonatomic, readonly) NSArray *processes;      /* GSPProcess */
 @property (nonatomic, readonly) GSPProcess *targetProcess;
 @property (nonatomic, readonly) GSPTime startTime;

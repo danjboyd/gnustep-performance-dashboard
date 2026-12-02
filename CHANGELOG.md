@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Threads named after they start (`-[NSThread setName:]`, as thread pools
+  do) are reported under their names in `report threads`, `--thread <name>`
+  and the app's thread list, through a new rename record that older readers
+  skip. Partial blocked leaves name their syscall (`futex, syscall 202`),
+  using the target's architecture, now recorded as `TargetArchitecture`.
 - `gstrace record --repeat n [--warmup k] [--keep-going]` records the same
   command n times into one run set (run 1 is the bundle; runs 2..n are in
   `runs/`, described by `RunSet.plist`). `gstrace diff` compares run sets

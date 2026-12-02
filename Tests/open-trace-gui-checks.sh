@@ -8,15 +8,27 @@ mkdir -p "$OUT"
 # GNUstep IPC socket paths must fit even in deeply nested worktrees.
 private_tmp=$(mktemp -d /tmp/pd-open-trace.XXXXXX)
 export TMP="$private_tmp" DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
-clang $(gnustep-config --objc-flags) -fobjc-arc -Wno-protocol \
+# The app links the Trellis welcome window (TRELLIS_ROOT, as for make).
+TRELLIS_ROOT=${TRELLIS_ROOT:-$ROOT/out/gnustep-trellis}
+clang $(gnustep-config --objc-flags) -fobjc-arc -fblocks -Wno-protocol \
   -Wno-deprecated-declarations -DPD_ENABLE_SIGNPOSTS=1 -I. -IRuntime/include \
+  -I"$TRELLIS_ROOT/Source/Engine" -I"$TRELLIS_ROOT/Source/View" \
   -Ithird_party/gnustep-packager-updater/objc/GPUpdaterCore/Headers \
   -Ithird_party/gnustep-packager-updater/objc/GPUpdaterUI/Headers \
   Tests/GUI/OpenTraceChecks.m Dashboard/PD*.m \
-  -LGSPerformance/obj -lGSPerformance \
+  -LGSPerformance/obj -lGSPerformance -L"$TRELLIS_ROOT/obj" -lTrellis -lTrellisEngine \
   -Lthird_party/gnustep-packager-updater/objc/GPUpdaterUI -lGPUpdaterUI \
   -Lthird_party/gnustep-packager-updater/objc/GPUpdaterCore -lGPUpdaterCore \
-  $(gnustep-config --gui-libs) -Wl,-rpath,"$ROOT/GSPerformance/obj" -o "$OUT/checks"
+  $(gnustep-config --gui-libs) -Wl,-rpath,"$ROOT/GSPerformance/obj" -Wl,-rpath,"$TRELLIS_ROOT/obj" -o "$OUT/checks"
+# A trace whose worker threads are named after they start (rename records).
+renamed=""
+if [ -x Tools/gstrace/obj/gstrace ] && [ -f Runtime/obj/libgsperf.so ]; then
+  clang $(gnustep-config --objc-flags) -fobjc-arc -O1 -IRuntime/include Tests/fixtures/httpish.m \
+    -o "$OUT/httpish" $(gnustep-config --base-libs) -LRuntime/obj -lgsperf -Wl,-rpath,"$ROOT/Runtime/obj"
+  Tools/gstrace/obj/gstrace record --force --min-free 0 -o "$OUT/renamed.gstrace" \
+    --instrument time-profiler --launch "$OUT/httpish" 1 3 2 >"$OUT/renamed-record.log" 2>&1
+  renamed="$OUT/renamed.gstrace"
+fi
 display_file=$(mktemp)
 Xvfb -displayfd 3 -screen 0 1280x900x24 -nolisten tcp -ac 3>"$display_file" >"$OUT/xvfb.log" 2>&1 &
 xpid=$!
@@ -34,6 +46,7 @@ for theme in Adwaita Sombre; do
   } >"$OUT/config-$theme"
   chmod 600 "$OUT/config-$theme"
   env GNUSTEP_CONFIG_FILE="$OUT/config-$theme" PD_OPEN_TRACE_SAMPLE="$ROOT/Tests/data/sample.gstrace" \
+    PD_OPEN_TRACE_RENAMED="$renamed" \
     "$OUT/checks" -GSTheme "$theme" >"$OUT/$theme.log" 2>&1 || { cat "$OUT/$theme.log"; exit 1; }
   tail -1 "$OUT/$theme.log"
 done

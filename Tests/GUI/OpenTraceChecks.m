@@ -153,6 +153,24 @@ int main(int argc, const char **argv)
       method_setImplementation(read, originalRead);
       check(closedCompleted && !closed.isLoading,
         @"closed loading window does not publish the worker's completed model");
+      /* Threads renamed after they started (-[NSThread setName:]) show
+         under their new names in the thread menu (v0.1.11 rename records). */
+      const char *renamed = getenv("PD_OPEN_TRACE_RENAMED");
+      if (renamed && *renamed)
+        {
+          NSError *error = nil;
+          PDTraceWindowController *named = [[PDTraceWindowController alloc]
+            initWithTracePath: [NSString stringWithUTF8String: renamed] error: &error];
+          NSPopUpButton *menu = [[named valueForKey: @"_detail"] valueForKey: @"_threads"];
+          NSArray *titles = [menu itemTitles];
+          NSUInteger workers = 0;
+          for (NSString *title in titles)
+            if ([title hasPrefix: @"http-worker-"]) workers++;
+          check(named != nil && workers >= 2,
+            [NSString stringWithFormat: @"renamed threads appear by name in the thread menu (%@)",
+              [titles componentsJoinedByString: @", "]]);
+          [[named window] close];
+        }
       printf("All %u OpenTrace checks passed.\n", checks);
       exit(0);
     }

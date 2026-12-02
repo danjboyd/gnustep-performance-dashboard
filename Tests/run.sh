@@ -38,6 +38,9 @@ cc -O0 -g "$ROOT/Tests/fixtures/cburn.c" -o "$OUT/cburn" -lpthread || exit 1
 cc -O2 -shared -fPIC -Wall -Wextra -Werror "$ROOT/Tests/fixtures/cburn-rusage.c" -o "$OUT/libcburn-rusage.so" || exit 1
 cc -O1 -g -fno-omit-frame-pointer "$ROOT/Tests/fixtures/stress.c" -o "$OUT/stress" -lpthread || exit 1
 cc -O1 -g -fno-omit-frame-pointer -Wall -Werror "$ROOT/Tests/fixtures/exitpaths.c" -o "$OUT/exitpaths" || exit 1
+clang $OBJCFLAGS -O1 -fno-omit-frame-pointer -I"$ROOT/Runtime/include" "$ROOT/Tests/fixtures/httpish.m" \
+  -o "$OUT/httpish" $(gnustep-config --base-libs) \
+  -L"$ROOT/Runtime/obj" -lgsperf -Wl,-rpath,"$ROOT/Runtime/obj" || exit 1
 cc -O0 -Wall -Werror "$ROOT/Tests/fixtures/failnth.c" -o "$OUT/failnth" || exit 1
 cc -O0 -g -Wno-unused-result "$ROOT/Tests/fixtures/iofix.c" -o "$OUT/iofix" || exit 1
 cc -shared -fPIC "$ROOT/Tests/fixtures/preloadmark.c" -o "$OUT/libpreloadmark.so" || exit 1
@@ -323,6 +326,19 @@ for child in vfork-child posix-spawn-child; do
     "'$GSTRACE' report '$OUT/exit-$child.gstrace' top 2>/dev/null | grep -q burn_after"
 done
 
+# Server-shaped target: worker threads named after they start are reported
+# by name (rename records), and blocked partial leaves name their syscall.
+record httpish --wall-threads blocked --instrument time-profiler --launch "$OUT/httpish" 2 3 3
+"$GSTRACE" report "$OUT/httpish.gstrace" threads >"$OUT/httpish-threads.txt" 2>/dev/null
+check "threads named after they start show by name (http-worker-0..2, load-client-0..2)" \
+  "[ \$(grep -c -E '^(http-worker|load-client)-[0-2] ' '$OUT/httpish-threads.txt') = 6 ]"
+check "report --thread selects a renamed thread by its new name" \
+  "'$GSTRACE' report '$OUT/httpish.gstrace' top --thread http-worker-1 --limit 1 2>/dev/null | grep -q 'of CPU time'"
+check "trace records the target architecture" \
+  "grep -A1 TargetArchitecture '$OUT/httpish.gstrace/Info.plist' | grep -q -E '<string>(x86_64|aarch64)</string>'"
+check "partial blocked leaves name their syscall" \
+  "'$GSTRACE' report '$OUT/httpish.gstrace' calltree --kind wall-blocked --thread all 2>/dev/null | grep -E -q '\\((recvfrom|futex|clock_nanosleep|accept4?), syscall [0-9]+\\)'"
+
 # A preload of the user's own goes after the agent, not instead of it.
 rm -f "$OUT/preload.mark"
 record preload --instrument time-profiler --env LD_PRELOAD="$OUT/libpreloadmark.so" \
@@ -528,6 +544,15 @@ if [ "${SKIP_GUI:-0}" != 1 ] && command -v Xvfb >/dev/null 2>&1; then
       cat "$OUT/display-cycle.log"
       fail "Display Cycle checks"
     fi
+  fi
+  # Opening traces in the app, including renamed threads in the thread menu
+  # (the harness starts its own private Xvfb).
+  if timeout --signal=TERM --kill-after=5s 300s sh "$ROOT/Tests/open-trace-gui-checks.sh" \
+      >"$OUT/open-trace.log" 2>&1 && grep -q 'renamed threads appear by name' "$OUT"/open-trace/*.log; then
+    pass "open trace in the app: loading, errors, and renamed threads by name in both themes"
+  else
+    tail -20 "$OUT/open-trace.log"
+    fail "open trace GUI checks"
   fi
   # Exercise packaged environment cleanup while connecting a real GUI target
   # to a private display: the leading colon in DISPLAY must survive.

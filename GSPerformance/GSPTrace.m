@@ -411,6 +411,15 @@ payload_string(const uint8_t *p, size_t max)
       [self threadFor: r->tid time: r->time].endTime = r->time;
       break;
 
+    case GSP_REC_THREAD_NAME:
+      {
+        /* A rename after registration (v0.1.11+); older readers skip it. */
+        NSString *name = payload_string(p, plen);
+        if ([name length])
+          [self threadFor: r->tid time: r->time].name = name;
+      }
+      break;
+
     case GSP_REC_IMAGE:
       if (plen >= sizeof(gsp_image_payload))
         {
@@ -1262,6 +1271,19 @@ compare_raw_signposts(const void *a, const void *b)
 - (NSString *) path { return _path; }
 - (BOOL) changedOnLastReload { return _changed; }
 - (NSDictionary *) info { return _info; }
+- (NSString *) machine
+{
+  id arch = [_info objectForKey: @"TargetArchitecture"];   /* v0.1.11+ */
+  if ([arch isKindOfClass: [NSString class]] && [arch length])
+    return arch;
+  /* Older traces: the recording host's uname -m, the last word of Host.
+     Right for the native targets those recorders supported. */
+  id host = [_info objectForKey: @"Host"];
+  if (![host isKindOfClass: [NSString class]])
+    return nil;
+  NSString *last = [[host componentsSeparatedByString: @" "] lastObject];
+  return [last length] ? last : nil;
+}
 - (NSArray *) processes { return _processes; }
 
 - (GSPProcess *) processWithPID: (int)pid

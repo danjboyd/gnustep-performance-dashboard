@@ -1,0 +1,202 @@
+/* httpish - a small multi-threaded GNUstep request server and its own load,
+   standing in for an Arlen-shaped server profile.  Synthetic data only.
+
+   Worker threads ("http-worker-N") share one listening socket on 127.0.0.1,
+   accept connections and serve one request each:
+     /json  CPU: build a dictionary and serialize it with NSJSONSerialization
+     /db    a lock-guarded "database": a 2 ms query under one shared lock
+     /file  write and read back a temporary file
+   Load threads ("load-client-N") send requests round robin until the time
+   is up, then the server stops and prints per-route counts and latencies.
+
+   httpish [seconds] [workers] [clients]   (default 3 6 8)
+   HTTPISH_SIGNPOSTS=1 adds one "Request" interval per request (category
+   PointsOfInterest, message = route) so a profile can split by request.  */
+#import <Foundation/Foundation.h>
+#include <os/signpost.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+static int listenFD;
+static uint16_t port;
+static atomic_bool stopping;
+static NSLock *database;
+static os_log_t requests;
+static BOOL signposts;
+static NSString *scratch;
+static const char *routes[] = { "/json", "/db", "/file" };
+static atomic_ullong served[3], totalNS[3];
+
+static uint64_t
+now_ns(void)
+{
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+__attribute__((noinline)) static NSData *
+render_json(int seed)
+{
+  NSMutableArray *rows = [NSMutableArray array];
+  for (int i = 0; i < 200; i++)
+    [rows addObject: @{ @"id": @(seed * 1000 + i), @"name": [NSString stringWithFormat: @"well-%d", i],
+                        @"rate": @(i * 1.5), @"tags": @[ @"a", @"b", @(i % 7) ] }];
+  return [NSJSONSerialization dataWithJSONObject: @{ @"rows": rows, @"seed": @(seed) } options: 0 error: NULL];
+}
+
+__attribute__((noinline)) static NSData *
+query_database(int seed)
+{
+  [database lock];
+  usleep(2000);   /* the "query": every /db request serializes here */
+  NSString *row = [NSString stringWithFormat: @"{\"seed\":%d}", seed];
+  [database unlock];
+  return [row dataUsingEncoding: NSUTF8StringEncoding];
+}
+
+__attribute__((noinline)) static NSData *
+read_file(int seed)
+{
+  NSString *path = [scratch stringByAppendingPathComponent:
+    [NSString stringWithFormat: @"r-%d-%d.txt", (int)pthread_self() & 0xffff, seed % 8]];
+  NSMutableData *body = [NSMutableData dataWithLength: 64 * 1024];
+  memset([body mutableBytes], 'x', [body length]);
+  [body writeToFile: path atomically: NO];
+  return [NSData dataWithContentsOfFile: path];
+}
+
+static void
+serve(int fd)
+{
+  char request[256];
+  ssize_t n = recv(fd, request, sizeof request - 1, 0);
+  if (n <= 0)
+    return;
+  request[n] = 0;
+  int route = strstr(request, " /db") ? 1 : strstr(request, " /file") ? 2 : 0;
+  int seed = atoi(strchr(request, '?') ? strchr(request, '?') + 1 : "0");
+  uint64_t start = now_ns();
+  os_signpost_id_t spid = OS_SIGNPOST_ID_NULL;
+  if (signposts)
+    {
+      spid = os_signpost_id_generate(requests);
+      os_signpost_interval_begin(requests, spid, "Request", "%s", routes[route]);
+    }
+  NSData *body;
+  @autoreleasepool
+    {
+      body = route == 1 ? query_database(seed) : route == 2 ? read_file(seed) : render_json(seed);
+      char header[128];
+      int h = snprintf(header, sizeof header, "HTTP/1.0 200 OK\r\nContent-Length: %lu\r\n\r\n",
+                       (unsigned long)[body length]);
+      send(fd, header, (size_t)h, MSG_NOSIGNAL);
+      send(fd, [body bytes], [body length], MSG_NOSIGNAL);
+    }
+  if (signposts)
+    os_signpost_interval_end(requests, spid, "Request", "%s", routes[route]);
+  atomic_fetch_add(&served[route], 1);
+  atomic_fetch_add(&totalNS[route], now_ns() - start);
+}
+
+@interface Worker : NSObject
+@end
+@implementation Worker
+- (void) run: (id)unused
+{
+  while (!atomic_load(&stopping))
+    {
+      int fd = accept(listenFD, NULL, NULL);   /* idle workers block here */
+      if (fd < 0)
+        continue;
+      serve(fd);
+      close(fd);
+    }
+}
+- (void) load: (NSNumber *)client
+{
+  int i = [client intValue] * 100000;
+  while (!atomic_load(&stopping))
+    {
+      int fd = socket(AF_INET, SOCK_STREAM, 0);
+      struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port) };
+      a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+      if (connect(fd, (struct sockaddr *)&a, sizeof a) == 0)
+        {
+          char line[64];
+          int len = snprintf(line, sizeof line, "GET %s?%d HTTP/1.0\r\n\r\n", routes[i % 3], i);
+          send(fd, line, (size_t)len, MSG_NOSIGNAL);
+          char sink[4096];
+          while (recv(fd, sink, sizeof sink, 0) > 0)
+            ;
+        }
+      close(fd);
+      i++;
+    }
+}
+@end
+
+int
+main(int argc, char **argv)
+{
+  @autoreleasepool
+    {
+      double seconds = argc > 1 ? atof(argv[1]) : 3;
+      int workers = argc > 2 ? atoi(argv[2]) : 6, clients = argc > 3 ? atoi(argv[3]) : 8;
+      signposts = getenv("HTTPISH_SIGNPOSTS") && atoi(getenv("HTTPISH_SIGNPOSTS"));
+      requests = os_log_create("org.gnustep.httpish", OS_LOG_CATEGORY_POINTS_OF_INTEREST);
+      database = [NSLock new];
+      scratch = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [NSString stringWithFormat: @"httpish-%d", getpid()]];
+      [[NSFileManager defaultManager] createDirectoryAtPath: scratch
+        withIntermediateDirectories: YES attributes: nil error: NULL];
+
+      listenFD = socket(AF_INET, SOCK_STREAM, 0);
+      int one = 1;
+      setsockopt(listenFD, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+      struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = 0 };
+      a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+      socklen_t len = sizeof a;
+      if (bind(listenFD, (struct sockaddr *)&a, sizeof a) || listen(listenFD, 128)
+          || getsockname(listenFD, (struct sockaddr *)&a, &len))
+        { perror("httpish: listen"); return 1; }
+      port = ntohs(a.sin_port);
+
+      Worker *w = [Worker new];
+      NSMutableArray *threads = [NSMutableArray array];
+      for (int k = 0; k < workers; k++)
+        {
+          NSThread *t = [[NSThread alloc] initWithTarget: w selector: @selector(run:) object: nil];
+          [t setName: [NSString stringWithFormat: @"http-worker-%d", k]];
+          [threads addObject: t];
+          [t start];
+        }
+      for (int k = 0; k < clients; k++)
+        {
+          NSThread *t = [[NSThread alloc] initWithTarget: w selector: @selector(load:) object: @(k)];
+          [t setName: [NSString stringWithFormat: @"load-client-%d", k]];
+          [t start];
+        }
+      [NSThread sleepForTimeInterval: seconds];
+      atomic_store(&stopping, true);
+      shutdown(listenFD, SHUT_RDWR);   /* wake workers blocked in accept */
+      close(listenFD);
+      [NSThread sleepForTimeInterval: 0.3];
+      for (int r = 0; r < 3; r++)
+        {
+          unsigned long long c = atomic_load(&served[r]);
+          printf("%-6s %6llu requests, mean %.2f ms\n", routes[r], c,
+                 c ? atomic_load(&totalNS[r]) / 1e6 / c : 0.0);
+        }
+      [[NSFileManager defaultManager] removeItemAtPath: scratch error: NULL];
+    }
+  return 0;
+}

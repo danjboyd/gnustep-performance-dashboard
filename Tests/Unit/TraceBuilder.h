@@ -17,6 +17,7 @@
 - (void) string: (uint32_t)identifier value: (const char *)value;
 - (void) name: (uint64_t)address as: (NSString *)name;   /* METHOD record */
 - (void) thread: (uint32_t)tid name: (const char *)name main: (BOOL)isMain at: (uint64_t)t;
+- (void) rename: (uint32_t)tid to: (const char *)name at: (uint64_t)t;   /* GSP_REC_THREAD_NAME */
 - (void) stack: (uint32_t)identifier frames: (const uint64_t *)frames count: (unsigned)n;
 - (void) sampleAt: (uint64_t)t tid: (uint32_t)tid kind: (uint32_t)kind weight: (uint16_t)w
            frames: (const uint64_t *)frames count: (unsigned)n;
