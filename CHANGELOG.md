@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `gstrace record --repeat n [--warmup k] [--keep-going]` records the same
+  command n times into one run set (run 1 is the bundle; runs 2..n are in
+  `runs/`, described by `RunSet.plist`). `gstrace diff` compares run sets
+  by median and raw MAD, and `--fail-above` then also requires the change to
+  exceed `--noise-k` (default 3) times the noise, floored at one sampling
+  quantum or 0.5% of the median. Fewer than 3 usable runs a side exits 3.
+  `report --run n` and `diff --run n` pick single runs. Versions before
+  0.1.11 read only run 1 of a run set.
 - Embedded symbol snapshots preserve unnamed frame labels, so moving a trace
   between hosts does not change its call-tree labels by consulting different
   local libraries. Existing readers can open the same sidecar format.

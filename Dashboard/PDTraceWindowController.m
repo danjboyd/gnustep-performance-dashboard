@@ -18,6 +18,7 @@
 {
   PDInvestigationWindowController *_generationsWindow, *_comparisonWindow;
   NSString *_tracePath;
+  NSString *_runSetLabel;   /* "run 1 of 5" for a run set, else nil */
   GSPTrace *_trace;
   GSPRecorder *_recorder;
   GSPRecordingOptions *_options;
@@ -371,12 +372,31 @@ push_button(NSString *title, NSRect frame, id target, SEL action)
   return (_options ? _options.templateName : _trace.templateName) ?: @"Trace";
 }
 
+/* A run set opens as its run 1; say so, so nobody reads one run as the set. */
+- (NSString *) runSetLabel
+{
+  if (_runSetLabel == nil && _tracePath && !_recorder && [GSPRunSet isRunSetAtPath: _tracePath])
+    {
+      GSPRunSet *set = [GSPRunSet runSetWithPath: _tracePath error: NULL];
+      _runSetLabel = set ? [NSString stringWithFormat: @"run 1 of %lu (%lu usable; compare the set with gstrace diff)",
+        (unsigned long)set.runs.count, (unsigned long)set.usableRuns.count]
+        : @"run 1 of a run set this version cannot read";
+    }
+  return _runSetLabel;
+}
+
 - (void) updateLabels
 {
   NSString *title = [NSString stringWithFormat: @"%@ — %@", [self targetName], [self templateName]];
+  NSString *runSet = [self runSetLabel];
+  if (runSet)
+    title = [NSString stringWithFormat: @"%@ — %@", title,
+      [[runSet componentsSeparatedByString: @" ("] firstObject]];
   [[self window] setTitle: _recorder.isRecording
     ? [title stringByAppendingString: @" (Recording)"] : title];
   NSString *caption = [NSString stringWithFormat: @"%@  ·  %@", [self targetName], [self templateName]];
+  if (runSet)
+    caption = [NSString stringWithFormat: @"%@  ·  %@", caption, runSet];
   [[_targetPicker itemAtIndex: 0] setTitle: caption];
   [_targetPicker setToolTip: caption];
   [self resizeTargetPicker];

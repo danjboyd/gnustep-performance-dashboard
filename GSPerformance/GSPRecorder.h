@@ -37,6 +37,12 @@
    task path uses gsp-launch, a separate session and wait-compatible status. */
 @property (nonatomic) BOOL useTaskLauncher;
 #endif
+/* Set by `record --repeat`: Info.plist then also records the run-set
+   identifier, this run's 1-based index, the working directory and the
+   environment additions, so a reader can check every run of a set was
+   launched the same way. */
+@property (nonatomic, copy) NSString *runSetIdentifier;
+@property (nonatomic) NSUInteger runSetIndex;
 @property (nonatomic) int attachPID;                    /* System Time Profiler */
 @property (nonatomic) unsigned perfFrequency;           /* Hz, attach only */
 @end

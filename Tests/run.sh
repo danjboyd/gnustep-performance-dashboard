@@ -252,6 +252,26 @@ if [ "$(uname -m)" = x86_64 ]; then
   check "allocation whose call ends its function names that function, not the next" \
     "grep -q ' pd_tail_alloc ' '$OUT/alloc-tail.txt' && ! grep -q ' pd_after_tail ' '$OUT/alloc-tail.txt'"
 fi
+# record --repeat: a run set (run 1 is the bundle, runs/2..n, RunSet.plist)
+# and the run-set diff gate.
+record repeat-a --repeat 3 --warmup 0 --instrument time-profiler --launch "$OUT/cburn"
+check "--repeat 3: run set with RunSet.plist and runs/2, runs/3" \
+  "[ -f '$OUT/repeat-a.gstrace/RunSet.plist' ] && [ -f '$OUT/repeat-a.gstrace/runs/2.gstrace/Info.plist' ] && [ -f '$OUT/repeat-a.gstrace/runs/3.gstrace/Info.plist' ]"
+check "--repeat: info lists 3 of 3 usable runs" "'$GSTRACE' info '$OUT/repeat-a.gstrace' 2>/dev/null | grep -q 'Run set: *3 of 3 runs usable'"
+check "--repeat: report says which run it shows" "'$GSTRACE' report '$OUT/repeat-a.gstrace' top --run 2 --limit 1 2>&1 >/dev/null | grep -q 'showing run 2 of 3'"
+check "run-set diff against itself passes the gate" "'$GSTRACE' diff '$OUT/repeat-a.gstrace' '$OUT/repeat-a.gstrace' --fail-above 5 >/dev/null 2>&1"
+record repeat-two --repeat 2 --warmup 0 --instrument time-profiler --launch "$OUT/cburn"
+"$GSTRACE" diff "$OUT/repeat-a.gstrace" "$OUT/repeat-two.gstrace" --fail-above 5 >/dev/null 2>&1
+check "run-set gate with under 3 usable runs exits 3" "[ $? = 3 ]"
+"$GSTRACE" record --repeat 2 --attach $$ >/dev/null 2>"$OUT/repeat-attach.err"
+check "--repeat with --attach is a usage error (exit 2) that says why" \
+  "[ $? = 2 ] && grep -q 'needs --launch' '$OUT/repeat-attach.err'"
+"$GSTRACE" record --repeat 3 --warmup 0 --instrument time-profiler -o "$OUT/repeat-fail.gstrace" --force \
+  --launch /bin/false >/dev/null 2>&1
+check "--repeat stops at the first failed run without --keep-going" \
+  "'$GSTRACE' info '$OUT/repeat-fail.gstrace' 2>/dev/null | grep -q 'Run set: *0 of 1 runs usable'"
+check "run-set gate: same workload passes, 25% slowdown fails (1 iteration)" \
+  "bash '$ROOT/Tests/repeat-noise-check.sh' 1 '$GSTRACE' '$OUT/cburn' '$OUT/repeat-noise' >'$OUT/repeat-noise.log' 2>&1"
 
 # Targets that leave without exit(): _exit() (dash, bash's children), a
 # signal handler, wrapper shells (bash has its own getenv/setenv), exec from

@@ -725,6 +725,13 @@ under(NSString *value, NSString *root)
   if (_options.executablePath)
     [info setObject: _options.executablePath forKey: @"TargetPath"];
   [info setObject: _options.arguments ?: [NSArray array] forKey: @"Arguments"];
+  if (_options.runSetIdentifier)
+    {
+      info[@"RunSetIdentifier"] = _options.runSetIdentifier;
+      info[@"RunSetIndex"] = @(_options.runSetIndex);
+      info[@"WorkingDirectory"] = _options.workingDirectory ?: @"";
+      info[@"EnvironmentAdditions"] = _options.environment ?: @{};
+    }
   [info setObject: [NSNumber numberWithInt: _pid] forKey: @"TargetPID"];
   [info setObject: [NSNumber numberWithBool: _options.attachPID != 0] forKey: @"Attached"];
   if (_startDate)

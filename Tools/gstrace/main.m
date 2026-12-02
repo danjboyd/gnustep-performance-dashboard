@@ -61,6 +61,10 @@ usage(void)
 #endif
       @"    --sample-interval <dur>  Time Profiler interval (default 1ms)\n"
       @"    --leak-interval <secs>   seconds between leak checks (default 10)\n"
+      @"    --repeat <n>             record the command n times (1-50) into one run set:\n"
+      @"                            run 1 is the bundle, runs 2..n go in <bundle>/runs/\n"
+      @"    --warmup <k>             discarded runs before --repeat (default 1)\n"
+      @"    --keep-going             with --repeat, carry on after a failed run\n"
       @"    --force                  replace an existing marked gstrace bundle\n"
       @"                            (bundles recorded before v0.1.10 have no marker;\n"
       @"                            remove those by hand)\n"
@@ -72,9 +76,9 @@ usage(void)
       @"    --frequency <hz>         sampling frequency when attaching (default 1000)\n"
       @"\n"
       @"Analysis\n"
-      @"  info <trace>\n"
+      @"  info <trace>                 (a run set lists its runs; reports show run 1, --run n another)\n"
       @"  report <trace> <calltree|top|hangs|allocations|leaks|signposts|display|logs|zombies|threads|files|network>\n"
-      @"    --pid <pid>  --thread <tid|name|all>  --kind <cpu|wall|wall-blocked|wall-running>\n"
+      @"    --run <n>  --pid <pid>  --thread <tid|name|all>  --kind <cpu|wall|wall-blocked|wall-running>\n"
       @"    --range <start-end seconds>\n"
       @"    --invert  --separate-threads  --hide-system  --flatten-recursion\n"
       @"    --charge-to-caller <symbol>  --prune <symbol>  --focus <symbol>\n"
@@ -87,6 +91,8 @@ usage(void)
       @"  symbolicate <trace> [--embed] [address...]\n"
       @"  diff <before> <after> [--kind cpu|allocations|leaks|signposts|files|network]\n"
       @"       [--limit n] [--fail-above percent]   compare two traces (exit 1 above the limit)\n"
+      @"       [--noise-k k] [--run n]   run sets: medians, gate also needs |change| > k x noise\n"
+      @"                            (default k 3; exit 3 with fewer than 3 usable runs a side)\n"
       @"\n"
       @"Other\n"
       @"  list <templates|instruments>\n"
@@ -178,6 +184,240 @@ launch_exit_code(GSPRecorder *recorder)
 }
 #endif
 
+typedef struct record_result
+{
+  int code;            /* what `record` would exit with for this run */
+  BOOL complete;       /* capture complete and no recorder error */
+  BOOL interrupted;    /* Ctrl-C/SIGTERM stopped it */
+  BOOL started;        /* the recorder started (and so created its bundle) */
+  NSDate *startDate;
+  double wallSeconds;
+  NSString *path;
+} record_result;
+
+static BOOL
+opts_attached(GSPRecorder *rec)
+{
+  return rec.options.attachPID != 0;
+}
+
+static int
+finish_run(record_result *result, GSPRecorder *rec, RecordWaiter *waiter, int code)
+{
+  result->code = code;
+  result->wallSeconds = -[result->startDate timeIntervalSinceNow];
+  result->path = rec.tracePath;
+  result->complete = waiter.finished && waiter.error == nil && rec.recordingError == nil
+    && (opts_attached(rec) || rec.hasRecordedProcess);
+  result->interrupted = interrupted != 0;
+  return code;
+}
+
+/* One recording with the options as given; prints the usual progress. */
+static int
+record_once(GSPRecordingOptions *opts, NSString *templateName, record_result *result)
+{
+  result->code = 1; result->complete = NO; result->interrupted = NO; result->started = NO;
+  result->startDate = [NSDate date]; result->wallSeconds = 0; result->path = nil;
+  GSPRecorder *rec = [[GSPRecorder alloc] initWithOptions: opts];
+  RecordWaiter *waiter = [RecordWaiter new];
+  rec.delegate = waiter;
+
+  signal(SIGINT, on_interrupt);
+  signal(SIGTERM, on_interrupt);
+  NSError *error = nil;
+  if (![rec start: &error])
+    {
+      err([error localizedDescription]);
+      NSString *description = [error localizedDescription];
+      if ([description rangeOfString: @"does not exist"].location != NSNotFound
+          || [description rangeOfString: @"No such file"].location != NSNotFound)
+        err(@"Likely cause: executable or working directory not found (ENOENT).");
+      else if ([description rangeOfString: @"Permission denied"].location != NSNotFound
+               || [description rangeOfString: @"not executable"].location != NSNotFound)
+        err(@"Likely cause: permission error (EACCES); check executable and destination access.");
+      return finish_run(result, rec, waiter, 1);
+    }
+  result->started = YES;
+  fprintf(stderr, "Recording %s with %s (pid %d) into %s\n",
+          [[opts.executablePath lastPathComponent] UTF8String],
+          [templateName UTF8String], rec.pid, [rec.tracePath UTF8String]);
+  if (opts.timeLimit > 0)
+    fprintf(stderr, "Time limit %.1fs. Press Ctrl-C to stop early.\n", opts.timeLimit);
+
+  BOOL stopSent = NO;
+#if defined(__linux__)
+  if (!opts.attachPID)
+    fprintf(stderr, "Storage: size threshold %s; free-space floor %llu bytes. "
+                    "Graceful stop may overshoot; --min-free 0 disables the floor.\n",
+      opts.maximumTraceBytes ? [[NSString stringWithFormat: @"%llu bytes",
+        (unsigned long long)opts.maximumTraceBytes] UTF8String] : "none",
+      (unsigned long long)rec.effectiveMinimumFreeBytes);
+#endif
+  while (!waiter.finished)
+    {
+      [[NSRunLoop currentRunLoop] runMode: NSDefaultRunLoopMode
+                               beforeDate: [NSDate dateWithTimeIntervalSinceNow: 0.1]];
+      if (interrupted && !stopSent)
+        {
+          stopSent = YES;
+          fprintf(stderr, "Stopping...\n");
+          [rec stop];
+        }
+    }
+#if defined(__linux__)
+  if (!opts.attachPID)
+    fprintf(stderr, "Recording stopped: %s; capture %s.\n",
+      [rec.stopTrigger UTF8String], rec.recordingError ? "incomplete" : "complete");
+#endif
+#if defined(__linux__)
+  if (!opts.attachPID && !rec.hasRecordedProcess)
+    {
+      if (rec.exitStatus >= 0 && WIFEXITED(rec.exitStatus) && !WEXITSTATUS(rec.exitStatus))
+        err(@"target exited with status 0 without recording a process");
+      NSString *tail = rec.stderrTail;
+      if ([tail rangeOfString: @"error while loading shared libraries"].location != NSNotFound)
+        err(@"Likely cause: a required shared library could not be loaded before the recording agent started.");
+      else if (rec.exitStatus >= 0 && WIFEXITED(rec.exitStatus) && WEXITSTATUS(rec.exitStatus) == 127)
+        err(@"Likely cause: executable/loader startup failure (exit 127); check shared libraries and the command path.");
+      if (tail.length)
+        fprintf(stderr, "Target stderr tail (last 20 lines, at most 16 KiB; not saved in trace):\n%s\n", tail.UTF8String);
+      else fprintf(stderr, "Target stderr tail: empty.\n");
+    }
+#endif
+  if (waiter.error)
+    {
+      err([waiter.error localizedDescription]);
+#if defined(__linux__)
+      if (!opts.attachPID)
+        {
+          int code = launch_exit_code(rec);
+          if (code != 0)
+            return finish_run(result, rec, waiter, code);
+        }
+#endif
+      return finish_run(result, rec, waiter, 1);
+    }
+  fprintf(stderr, "Trace saved to %s\n", [rec.tracePath UTF8String]);
+#if defined(__linux__)
+  if (!opts.attachPID)
+    return finish_run(result, rec, waiter, launch_exit_code(rec));
+#endif
+  return finish_run(result, rec, waiter, 0);
+}
+
+static NSDictionary *
+run_entry(NSUInteger index, NSString *relative, record_result *r)
+{
+  return @{@"Index": @(index), @"Path": relative, @"StartDate": r->startDate,
+           @"WallSeconds": @(r->wallSeconds), @"ExitCode": @(r->code),
+           @"Capture": r->complete ? @"complete" : @"incomplete"};
+}
+
+/* record --repeat: K warm-up recordings (discarded), then N runs into one
+   run set.  Every run gets the same options object, so the same executable,
+   arguments, environment additions, working directory and instruments. */
+static int
+record_run_set(GSPRecordingOptions *opts, NSString *templateName, NSUInteger repeat,
+               NSUInteger warmup, BOOL keepGoing)
+{
+  NSFileManager *fm = [NSFileManager defaultManager];
+  /* Pin the paths now; a relative target would otherwise resolve per run. */
+  if (![opts.executablePath isAbsolutePath])
+    opts.executablePath = [[[fm currentDirectoryPath]
+      stringByAppendingPathComponent: opts.executablePath] stringByStandardizingPath];
+  NSString *setPath = opts.outputPath ?: [GSPRecorder defaultTracePathForExecutable: opts.executablePath
+                                                                          template: templateName];
+  if (![[setPath pathExtension] isEqual: @"gstrace"])
+    setPath = [setPath stringByAppendingPathExtension: @"gstrace"];
+  if (![setPath isAbsolutePath])
+    setPath = [[fm currentDirectoryPath] stringByAppendingPathComponent: setPath];
+  BOOL force = opts.overwriteExistingTrace;
+  NSString *identifier = [[NSUUID UUID] UUIDString];
+  NSDictionary *launch = @{
+    @"TargetPath": opts.executablePath, @"Arguments": opts.arguments ?: @[],
+    @"WorkingDirectory": opts.workingDirectory ?: @"", @"EnvironmentAdditions": opts.environment ?: @{},
+    @"Template": templateName, @"Instruments": opts.instrumentIdentifiers ?: @[],
+    @"SampleIntervalMicroseconds": @(opts.sampleIntervalMicroseconds ?: 1000),
+    @"TimeLimitSeconds": @(opts.timeLimit)};
+
+  for (NSUInteger w = 1; w <= warmup && !interrupted; w++)
+    {
+      NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [NSString stringWithFormat: @"gstrace-warmup-%@-%lu.gstrace", identifier, (unsigned long)w]];
+      fprintf(stderr, "Warm-up %lu of %lu (discarded)\n", (unsigned long)w, (unsigned long)warmup);
+      opts.outputPath = dir; opts.overwriteExistingTrace = NO;
+      opts.runSetIdentifier = nil; opts.runSetIndex = 0;
+      record_result r;
+      int code = record_once(opts, templateName, &r);
+      [fm removeItemAtPath: dir error: NULL];
+      if (code != 0 || !r.complete)
+        {
+          err([NSString stringWithFormat: @"warm-up %lu failed; no runs recorded", (unsigned long)w]);
+          return code ? code : 1;
+        }
+    }
+  if (interrupted)
+    return 130;
+
+  NSMutableArray *entries = [NSMutableArray array];
+  int firstFailure = 0;
+  NSUInteger usable = 0;
+  for (NSUInteger k = 1; k <= repeat && !interrupted; k++)
+    {
+      NSString *path = [GSPRunSet pathForRun: k inRunSet: setPath];
+      if (k == 2 && ![fm createDirectoryAtPath: [setPath stringByAppendingPathComponent: @"runs"]
+                     withIntermediateDirectories: YES attributes: nil error: NULL])
+        {
+          err(@"cannot create the run set's runs directory");
+          return 1;
+        }
+      fprintf(stderr, "Run %lu of %lu\n", (unsigned long)k, (unsigned long)repeat);
+      opts.outputPath = path;
+      opts.overwriteExistingTrace = k == 1 && force;
+      opts.runSetIdentifier = identifier; opts.runSetIndex = k;
+      record_result r;
+      int code = record_once(opts, templateName, &r);
+      if (!r.started)
+        {
+          if (k == 1)
+            return code ? code : 1;   /* no bundle of ours to hold the set */
+          if (!firstFailure) firstFailure = code ? code : 1;
+          if (!keepGoing) break;
+          continue;
+        }
+      NSString *relative = k == 1 ? @"." : [@"runs" stringByAppendingPathComponent: [path lastPathComponent]];
+      [entries addObject: run_entry(k, relative, &r)];
+      NSError *error = nil;
+      if (![GSPRunSet writeRunSetAtPath: setPath identifier: identifier launch: launch
+                              requested: repeat warmup: warmup keepGoing: keepGoing
+                                   runs: entries error: &error])
+        {
+          err([NSString stringWithFormat: @"cannot write %@: %@", GSPRunSetFileName,
+               [error localizedDescription]]);
+          return 1;
+        }
+      if (code == 0 && r.complete)
+        usable++;
+      else
+        {
+          if (!firstFailure) firstFailure = code ? code : 1;
+          if (!keepGoing && !r.interrupted)
+            {
+              err([NSString stringWithFormat: @"run %lu failed; stopping the set (--keep-going records the rest)",
+                   (unsigned long)k]);
+              break;
+            }
+        }
+    }
+  fprintf(stderr, "Run set saved to %s: %lu of %lu requested runs usable%s\n",
+          [setPath UTF8String], (unsigned long)usable, (unsigned long)repeat,
+          interrupted ? " (interrupted)" : "");
+  if (interrupted && !firstFailure)
+    return 130;
+  return firstFailure;
+}
+
 static int
 cmd_record(NSArray *args)
 {
@@ -188,6 +428,8 @@ cmd_record(NSArray *args)
   NSString *templateName = @"Time Profiler";
   BOOL explicitTemplate = NO;
   NSUInteger i = 0, n = [args count];
+  NSInteger repeat = 0, warmup = -1;   /* 0: plain recording; -1: default warm-up */
+  BOOL keepGoing = NO;
 
   while (i < n)
     {
@@ -215,6 +457,20 @@ cmd_record(NSArray *args)
         }
       else if ([a isEqual: @"--instrument"]) { NEED_VALUE(); [instruments addObject: v]; }
       else if ([a isEqual: @"--force"]) opts.overwriteExistingTrace = YES;
+      else if ([a isEqual: @"--repeat"] || [a isEqual: @"--warmup"])
+        {
+          NEED_VALUE();
+          NSScanner *sc = [NSScanner scannerWithString: v];
+          NSInteger k;
+          BOOL isRepeat = [a isEqual: @"--repeat"];
+          if (![sc scanInteger: &k] || ![sc isAtEnd] || k < (isRepeat ? 1 : 0) || k > 50)
+            {
+              err([NSString stringWithFormat: @"bad %@: give %@ to 50", a, isRepeat ? @"1" : @"0"]);
+              return 2;
+            }
+          if (isRepeat) repeat = k; else warmup = k;
+        }
+      else if ([a isEqual: @"--keep-going"]) keepGoing = YES;
       else if ([a isEqual: @"--inherit-stderr"]) inheritStderr = YES;
       else if ([a isEqual: @"--output"] || [a isEqual: @"-o"]) { NEED_VALUE(); opts.outputPath = v; }
       else if ([a isEqual: @"--time-limit"])
@@ -274,6 +530,14 @@ cmd_record(NSArray *args)
 #undef NEED_VALUE
     }
 
+  if ((warmup >= 0 || keepGoing) && !repeat)
+    { err(@"--warmup and --keep-going need --repeat"); return 2; }
+  if (repeat && opts.attachPID)
+    {
+      err(@"--repeat needs --launch: every run must start the same command afresh, "
+          @"and an attached process is already running, so it can be recorded only once");
+      return 2;
+    }
   if (opts.attachPID && [env objectForKey: @"GSP_WALL_THREADS"])
     { err(@"--wall-threads blocked requires launch recording"); return 2; }
   if (opts.attachPID)
@@ -340,90 +604,11 @@ cmd_record(NSArray *args)
   (void)inheritStderr;
 #endif
 
-  GSPRecorder *rec = [[GSPRecorder alloc] initWithOptions: opts];
-  RecordWaiter *waiter = [RecordWaiter new];
-  rec.delegate = waiter;
-
-  signal(SIGINT, on_interrupt);
-  signal(SIGTERM, on_interrupt);
-  NSError *error = nil;
-  if (![rec start: &error])
-    {
-      err([error localizedDescription]);
-      NSString *description = [error localizedDescription];
-      if ([description rangeOfString: @"does not exist"].location != NSNotFound
-          || [description rangeOfString: @"No such file"].location != NSNotFound)
-        err(@"Likely cause: executable or working directory not found (ENOENT).");
-      else if ([description rangeOfString: @"Permission denied"].location != NSNotFound
-               || [description rangeOfString: @"not executable"].location != NSNotFound)
-        err(@"Likely cause: permission error (EACCES); check executable and destination access.");
-      return 1;
-    }
-  fprintf(stderr, "Recording %s with %s (pid %d) into %s\n",
-          [[opts.executablePath lastPathComponent] UTF8String],
-          [templateName UTF8String], rec.pid, [rec.tracePath UTF8String]);
-  if (opts.timeLimit > 0)
-    fprintf(stderr, "Time limit %.1fs. Press Ctrl-C to stop early.\n", opts.timeLimit);
-
-  BOOL stopSent = NO;
-#if defined(__linux__)
-  if (!opts.attachPID)
-    fprintf(stderr, "Storage: size threshold %s; free-space floor %llu bytes. "
-                    "Graceful stop may overshoot; --min-free 0 disables the floor.\n",
-      opts.maximumTraceBytes ? [[NSString stringWithFormat: @"%llu bytes",
-        (unsigned long long)opts.maximumTraceBytes] UTF8String] : "none",
-      (unsigned long long)rec.effectiveMinimumFreeBytes);
-#endif
-  while (!waiter.finished)
-    {
-      [[NSRunLoop currentRunLoop] runMode: NSDefaultRunLoopMode
-                               beforeDate: [NSDate dateWithTimeIntervalSinceNow: 0.1]];
-      if (interrupted && !stopSent)
-        {
-          stopSent = YES;
-          fprintf(stderr, "Stopping...\n");
-          [rec stop];
-        }
-    }
-#if defined(__linux__)
-  if (!opts.attachPID)
-    fprintf(stderr, "Recording stopped: %s; capture %s.\n",
-      [rec.stopTrigger UTF8String], rec.recordingError ? "incomplete" : "complete");
-#endif
-#if defined(__linux__)
-  if (!opts.attachPID && !rec.hasRecordedProcess)
-    {
-      if (rec.exitStatus >= 0 && WIFEXITED(rec.exitStatus) && !WEXITSTATUS(rec.exitStatus))
-        err(@"target exited with status 0 without recording a process");
-      NSString *tail = rec.stderrTail;
-      if ([tail rangeOfString: @"error while loading shared libraries"].location != NSNotFound)
-        err(@"Likely cause: a required shared library could not be loaded before the recording agent started.");
-      else if (rec.exitStatus >= 0 && WIFEXITED(rec.exitStatus) && WEXITSTATUS(rec.exitStatus) == 127)
-        err(@"Likely cause: executable/loader startup failure (exit 127); check shared libraries and the command path.");
-      if (tail.length)
-        fprintf(stderr, "Target stderr tail (last 20 lines, at most 16 KiB; not saved in trace):\n%s\n", tail.UTF8String);
-      else fprintf(stderr, "Target stderr tail: empty.\n");
-    }
-#endif
-  if (waiter.error)
-    {
-      err([waiter.error localizedDescription]);
-#if defined(__linux__)
-      if (!opts.attachPID)
-        {
-          int code = launch_exit_code(rec);
-          if (code != 0)
-            return code;
-        }
-#endif
-      return 1;
-    }
-  fprintf(stderr, "Trace saved to %s\n", [rec.tracePath UTF8String]);
-#if defined(__linux__)
-  if (!opts.attachPID)
-    return launch_exit_code(rec);
-#endif
-  return 0;
+  if (repeat)
+    return record_run_set(opts, templateName, (NSUInteger)repeat,
+                          warmup < 0 ? 1 : (NSUInteger)warmup, keepGoing);
+  record_result result;
+  return record_once(opts, templateName, &result);
 }
 
 /* ------------------------------------------------------------------ */
@@ -447,13 +632,77 @@ typedef struct report_opts
 } report_opts;
 
 static GSPTrace *
-open_trace(NSString *path)
+open_plain_trace(NSString *path)
 {
   NSError *error = nil;
   GSPTrace *t = [GSPTrace traceWithPath: path error: &error];
   if (t == nil)
     err([error localizedDescription]);
   return t;
+}
+
+static BOOL
+parse_run_index(NSString *v, NSUInteger *index)
+{
+  NSScanner *sc = [NSScanner scannerWithString: v ?: @""];
+  NSInteger k;
+  if (![sc scanInteger: &k] || ![sc isAtEnd] || k < 1)
+    {
+      err(@"--run needs a run number (1 or more)");
+      return NO;
+    }
+  *index = (NSUInteger)k;
+  return YES;
+}
+
+/* Opens one run.  index 0 means "the bundle itself": run 1 of a run set,
+   said on stderr so stdout formats stay clean. */
+static GSPTrace *
+open_trace_run(NSString *path, NSUInteger index)
+{
+  if (![GSPRunSet isRunSetAtPath: path])
+    {
+      if (index > 1)
+        {
+          err([NSString stringWithFormat: @"%@ is a single recording, not a run set; --run %lu does not exist",
+               path, (unsigned long)index]);
+          return nil;
+        }
+      return open_plain_trace(path);
+    }
+  NSError *error = nil;
+  GSPRunSet *set = [GSPRunSet runSetWithPath: path error: &error];
+  if (set == nil)
+    {
+      if (index > 1)
+        { err([error localizedDescription]); return nil; }
+      err([NSString stringWithFormat: @"%@; reading run 1 only", [error localizedDescription]]);
+      return open_plain_trace(path);
+    }
+  NSUInteger k = index ? index : 1;
+  GSPRunSetRun *run = nil;
+  for (GSPRunSetRun *candidate in set.runs)
+    if (candidate.index == k) run = candidate;
+  if (run == nil)
+    {
+      err([NSString stringWithFormat: @"run set %@ has no run %lu (it has %lu)", path,
+           (unsigned long)k, (unsigned long)set.runs.count]);
+      return nil;
+    }
+  fprintf(stderr, "Run set: showing run %lu of %lu%s\n", (unsigned long)k, (unsigned long)set.runs.count,
+          index ? "" : " (--run picks another)");
+  if (!run.usable)
+    err([NSString stringWithFormat: @"run %lu is not usable: %@", (unsigned long)k, run.problem]);
+  GSPTrace *t = [set traceForRun: run error: &error];
+  if (t == nil)
+    err([error localizedDescription]);
+  return t;
+}
+
+static GSPTrace *
+open_trace(NSString *path)
+{
+  return open_trace_run(path, 0);
 }
 
 static GSPProcess *
@@ -580,6 +829,19 @@ cmd_info(NSArray *args)
   GSPTrace *t = open_trace([args objectAtIndex: 0]);
   if (t == nil)
     return 1;
+  GSPRunSet *set = [GSPRunSet isRunSetAtPath: [args objectAtIndex: 0]]
+    ? [GSPRunSet runSetWithPath: [args objectAtIndex: 0] error: NULL] : nil;
+  if (set)
+    {
+      out([NSString stringWithFormat: @"Run set:     %lu of %lu runs usable (%lu requested, %lu warm-up)\n",
+           (unsigned long)set.usableRuns.count, (unsigned long)set.runs.count,
+           (unsigned long)set.requestedRuns, (unsigned long)set.warmupRuns]);
+      for (GSPRunSetRun *run in set.runs)
+        out([NSString stringWithFormat: @"  run %-3lu   %@  %.2fs  exit %d%@\n", (unsigned long)run.index,
+             run.startDate ?: @"-", run.wallSeconds, run.exitCode,
+             run.usable ? @"" : [@"  not usable: " stringByAppendingString: run.problem]]);
+      out(@"Details below are for run 1.\n");
+    }
   out([NSString stringWithFormat: @"Trace:       %@\n", t.path]);
   out([NSString stringWithFormat: @"Template:    %@\n", t.templateName ?: @"-"]);
   out([NSString stringWithFormat: @"Instruments: %@\n",
@@ -1193,6 +1455,7 @@ cmd_report(NSArray *args)
   NSString *path = [args objectAtIndex: 0];
   NSString *kind = [args objectAtIndex: 1];
   report_opts o = { 0 };
+  NSUInteger runIndex = 0;
   o.charge = [NSMutableSet set];
   o.prune = [NSMutableSet set];
   o.sampleKind = @"cpu";
@@ -1203,7 +1466,8 @@ cmd_report(NSArray *args)
       NSString *a = [args objectAtIndex: i];
       NSString *v = i + 1 < [args count] ? [args objectAtIndex: i + 1] : nil;
       BOOL takes = YES;
-      if ([a isEqual: @"--invert"]) { o.treeOptions |= GSPCallTreeInvert; takes = NO; }
+      if ([a isEqual: @"--run"]) { if (!parse_run_index(v, &runIndex)) return 2; }
+      else if ([a isEqual: @"--invert"]) { o.treeOptions |= GSPCallTreeInvert; takes = NO; }
       else if ([a isEqual: @"--separate-threads"]) { o.treeOptions |= GSPCallTreeSeparateByThread; takes = NO; }
       else if ([a isEqual: @"--hide-system"]) { o.treeOptions |= GSPCallTreeHideSystemLibraries; takes = NO; }
       else if ([a isEqual: @"--flatten-recursion"]) { o.treeOptions |= GSPCallTreeFlattenRecursion; takes = NO; }
@@ -1283,7 +1547,7 @@ cmd_report(NSArray *args)
     [GSPSymbolicator setSourceUnavailableHandler: ^(NSString *imagePath) {
       fprintf(stderr, "source lines unavailable for %s\n", [imagePath UTF8String]);
     }];
-  GSPTrace *t = open_trace(path);
+  GSPTrace *t = open_trace_run(path, runIndex);
   if (t == nil)
     return 1;
   GSPProcess *p = pick_process(t, o.pid);
@@ -1455,12 +1719,122 @@ cmd_symbolicate(NSArray *args)
   return 0;
 }
 
+/* One side of a diff: every usable run of a run set (whole-set mode), or
+   one trace.  *isSet says which. */
+static NSArray *
+diff_side(NSString *path, NSUInteger runIndex, NSString *label, BOOL *isSet)
+{
+  *isSet = NO;
+  if (runIndex == 0 && [GSPRunSet isRunSetAtPath: path])
+    {
+      NSError *error = nil;
+      GSPRunSet *set = [GSPRunSet runSetWithPath: path error: &error];
+      if (set == nil)
+        {
+          err([NSString stringWithFormat: @"%@; comparing run 1 only", [error localizedDescription]]);
+          GSPTrace *t = open_plain_trace(path);
+          return t ? @[t] : nil;
+        }
+      *isSet = YES;
+      fprintf(stderr, "%s: run set, %lu of %lu runs usable\n", label.UTF8String,
+              (unsigned long)set.usableRuns.count, (unsigned long)set.runs.count);
+      for (GSPRunSetRun *run in set.runs)
+        if (!run.usable)
+          fprintf(stderr, "  run %lu left out: %s\n", (unsigned long)run.index, run.problem.UTF8String);
+      NSArray *traces = [set usableTraces: &error];
+      if (traces == nil)
+        err([error localizedDescription]);
+      return traces;
+    }
+  GSPTrace *t = open_trace_run(path, runIndex);
+  return t ? @[t] : nil;
+}
+
+static NSString *
+format_value(GSPComparisonKind kind, double v)
+{
+  if ([GSPComparison kindIsTime: kind])
+    return GSPFormatDuration(fabs(v));
+  return [GSPAllocationAnalysis formatBytes: (uint64_t)llround(fabs(v))];
+}
+
+static NSString *
+format_run_row(GSPComparisonKind kind, GSPComparisonRow *r)
+{
+  NSString *pct = isnan(r.percentChange) ? (r.after != 0 ? @"new" : @"-")
+    : [NSString stringWithFormat: @"%.1f%%", r.percentChange];
+  return [NSString stringWithFormat: @"%11@ %10@ %11@ %10@ %@%11@ %8@ %6.1f  %@\n",
+    format_value(kind, r.before), format_value(kind, r.beforeMAD),
+    format_value(kind, r.after), format_value(kind, r.afterMAD),
+    r.delta < 0 ? @"-" : @"+", format_value(kind, r.delta), pct, r.noise, r.name];
+}
+
+/* Exit: 0 pass, 1 gated regression or load failure, 3 too few usable runs. */
+static int
+diff_run_sets(NSArray *before, NSArray *after, GSPComparisonKind kind, NSUInteger limit,
+              double threshold, double noiseK)
+{
+  BOOL gating = !isnan(threshold);
+  if (before.count == 0 || after.count == 0 || (gating && (before.count < 3 || after.count < 3)))
+    {
+      err([NSString stringWithFormat: @"too few usable runs to %@: before has %lu, after has %lu%@",
+           gating ? @"gate on noise" : @"compare", (unsigned long)before.count, (unsigned long)after.count,
+           gating ? @" (the noise test needs at least 3 on each side; a plain bundle counts as 1)" : @""]);
+      return 3;
+    }
+  if (kind == GSPCompareLeaks)
+    for (GSPTrace *t in [before arrayByAddingObjectsFromArray: after])
+      if (t.targetProcess.leakScanUnavailable || ![t.targetProcess.leakSnapshots count])
+        {
+          err(@"Cannot compare leaks: every run needs a successful latest leak scan.");
+          return 2;
+        }
+  out([NSString stringWithFormat: @"Run-set comparison: medians of %lu before and %lu after runs.\n"
+       @"+-MAD is the raw median absolute deviation (3 x raw MAD is about 2 sigma for normal noise);\n"
+       @"noise = |change| / max(MAD before, MAD after, floor), floor = max(one sample quantum, 0.5%% of the before median).\n",
+       (unsigned long)before.count, (unsigned long)after.count]);
+  if (gating)
+    out([NSString stringWithFormat: @"Gate: %@ more than %.1f%% AND noise above %.1f.\n",
+         kind == GSPCompareSignposts ? @"any interval p95 grew" : @"the total grew", threshold, noiseK]);
+  out([NSString stringWithFormat: @"%11@ %10@ %11@ %10@ %12@ %8@ %6@  %@\n",
+       @"Before med", @"+-MAD", @"After med", @"+-MAD", @"Change", @"%", @"noise", @"Name"]);
+  BOOL failed = NO;
+  GSPComparisonRow *total = nil;
+  if (kind != GSPCompareSignposts)
+    {
+      total = [GSPComparison totalForRuns: before with: after kind: kind];
+      total.name = @"(total)";
+      out(format_run_row(kind, total));
+      failed = [GSPComparison row: total regressesAbove: threshold noiseK: noiseK];
+    }
+  NSUInteger shown = 0;
+  for (GSPComparisonRow *r in [GSPComparison compareRuns: before with: after kind: kind])
+    {
+      if (kind == GSPCompareSignposts && [GSPComparison row: r regressesAbove: threshold noiseK: noiseK])
+        failed = YES;
+      if (shown++ < limit)   /* the signpost gate still examines every row */
+        out(format_run_row(kind, r));
+    }
+  if (failed)
+    {
+      if (total)
+        err([NSString stringWithFormat: @"total median grew by %.1f%% (more than %.1f%%) and is %.1f x the noise (more than %.1f)",
+             total.percentChange, threshold, total.noise, noiseK]);
+      else
+        err([NSString stringWithFormat: @"a signpost p95 median grew by more than %.1f%% and more than %.1f x the noise",
+             threshold, noiseK]);
+      return 1;
+    }
+  return 0;
+}
+
 static int
 cmd_diff(NSArray *args)
 {
   NSString *kindName = @"cpu";
   NSUInteger limit = 25;
-  double threshold = NAN;
+  double threshold = NAN, noiseK = 3;
+  NSUInteger runIndex = 0;
   NSMutableArray *paths = [NSMutableArray array];
 
   for (NSUInteger i = 0; i < [args count]; i++)
@@ -1470,6 +1844,12 @@ cmd_diff(NSArray *args)
       if ([a isEqual: @"--kind"] && v) { kindName = v; i++; }
       else if ([a isEqual: @"--limit"] && v) { limit = (NSUInteger)[v intValue]; i++; }
       else if ([a isEqual: @"--fail-above"] && v) { threshold = [v doubleValue]; i++; }
+      else if ([a isEqual: @"--noise-k"] && v)
+        {
+          noiseK = [v doubleValue]; i++;
+          if (!(noiseK > 0) || !isfinite(noiseK)) { err(@"--noise-k needs a positive number"); return 2; }
+        }
+      else if ([a isEqual: @"--run"]) { if (!parse_run_index(v, &runIndex)) return 2; i++; }
       else if ([a hasPrefix: @"--"])
         {
           err([NSString stringWithFormat: @"unknown option %@", a]);
@@ -1481,13 +1861,18 @@ cmd_diff(NSArray *args)
   GSPComparisonKind kind;
   if ([paths count] != 2 || ![GSPComparison kindFromString: kindName kind: &kind])
     {
-      err(@"diff <before.gstrace> <after.gstrace> [--kind cpu|allocations|leaks|signposts|files|network] [--limit n] [--fail-above percent]");
+      err(@"diff <before.gstrace> <after.gstrace> [--kind cpu|allocations|leaks|signposts|files|network] [--limit n] [--fail-above percent] [--noise-k k] [--run n]");
       return 2;
     }
-  GSPTrace *before = open_trace([paths objectAtIndex: 0]);
-  GSPTrace *after = open_trace([paths objectAtIndex: 1]);
-  if (before == nil || after == nil)
+  BOOL beforeIsSet = NO, afterIsSet = NO;
+  NSArray *beforeRuns = diff_side(paths[0], runIndex, @"Before", &beforeIsSet);
+  NSArray *afterRuns = diff_side(paths[1], runIndex, @"After", &afterIsSet);
+  if (beforeRuns == nil || afterRuns == nil)
     return 1;
+  if (beforeIsSet || afterIsSet)
+    return diff_run_sets(beforeRuns, afterRuns, kind, limit, threshold, noiseK);
+  GSPTrace *before = beforeRuns[0];
+  GSPTrace *after = afterRuns[0];
   if (kind == GSPCompareLeaks
       && (before.targetProcess.leakScanUnavailable || after.targetProcess.leakScanUnavailable
           || ![before.targetProcess.leakSnapshots count] || ![after.targetProcess.leakSnapshots count]))

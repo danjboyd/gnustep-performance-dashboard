@@ -43,6 +43,33 @@ If writing metadata itself fails, the recorder still reports the error to
 its caller; retained initial metadata is not evidence of final completion.
 The error protocol does not add or change on-disk trace record types.
 
+## Run sets
+
+`gstrace record --repeat n` writes a run set: run 1 is the bundle itself,
+so older readers open it as an ordinary trace (and ignore the rest).
+
+| Path | Contents |
+|---|---|
+| `RunSet.plist` | `RunSetKind` (`org.gnustep.performance-dashboard.run-set`), `FormatVersion` (1), `Identifier`, `RecorderVersion`, `Launch`, `RequestedRuns`, `WarmupRuns`, `KeepGoing`, `Runs` |
+| `runs/<n>.gstrace/` | run n (n ≥ 2), an ordinary trace bundle |
+
+`Launch` records once what every run was started with: `TargetPath`,
+`Arguments`, `WorkingDirectory`, `EnvironmentAdditions` (the `--env` values
+only, not the inherited environment), `Template`, `Instruments`,
+`SampleIntervalMicroseconds`, `TimeLimitSeconds`. Each entry of `Runs` has
+`Index` (1-based), `Path` (relative to the set; `.` for run 1), `StartDate`,
+`WallSeconds`, `ExitCode` and `Capture` (`complete` or `incomplete`). The
+recorder rewrites the file after every run, so an interrupted set stays
+readable.
+
+Each run's `Info.plist` also carries `RunSetIdentifier`, `RunSetIndex`,
+`WorkingDirectory` and `EnvironmentAdditions`. A reader counts a run as
+usable only when its exit code is 0, its capture is complete, its identifier
+and index match, and its target path, arguments, template, instruments,
+sample interval, working directory and environment additions equal
+`Launch`. Paths that leave the set are refused. A reader that does not know
+the `FormatVersion` must say so rather than guess.
+
 ## Streams
 
 A stream starts with `gsp_file_header` (magic `GSPTRACE`, version 1, pid,

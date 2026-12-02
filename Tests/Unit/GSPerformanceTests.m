@@ -582,6 +582,88 @@ top_rows(GSPCallTree *tree)
   XCTAssertFalse([GSPComparison row: plain regressesAbove: NAN noiseK: k]);
 }
 
+/* A synthetic run set of CPU runs: bundle paths laid out as gstrace writes
+   them, Info.plists stamped as a --repeat recording stamps them. */
+- (NSString *) runSetWith: (NSArray *)computeSamples entries: (NSMutableArray *)entries
+                   launch: (NSDictionary *)launch identifier: (NSString *)identifier
+{
+  NSFileManager *fm = [NSFileManager defaultManager];
+  NSArray *traces = [self cpuRuns: computeSamples tag: @"set"];
+  NSString *setPath = [traces[0] path];
+  [fm createDirectoryAtPath: [setPath stringByAppendingPathComponent: @"runs"]
+    withIntermediateDirectories: YES attributes: nil error: NULL];
+  for (NSUInteger k = 1; k <= traces.count; k++)
+    {
+      NSString *dest = [GSPRunSet pathForRun: k inRunSet: setPath];
+      if (k > 1)
+        XCTAssertTrue([fm moveItemAtPath: [traces[k - 1] path] toPath: dest error: NULL]);
+      NSString *infoPath = [dest stringByAppendingPathComponent: @"Info.plist"];
+      NSMutableDictionary *info = [[NSDictionary dictionaryWithContentsOfFile: infoPath] mutableCopy];
+      [info addEntriesFromDictionary: launch];
+      info[@"RunSetIdentifier"] = identifier; info[@"RunSetIndex"] = @(k);
+      info[@"CaptureStatus"] = @"complete";
+      [info writeToFile: infoPath atomically: YES];
+      [entries addObject: [@{@"Index": @(k), @"Path": k == 1 ? @"." : [NSString stringWithFormat: @"runs/%lu.gstrace", (unsigned long)k],
+        @"StartDate": [NSDate date], @"WallSeconds": @0.5, @"ExitCode": @0, @"Capture": @"complete"} mutableCopy]];
+    }
+  return setPath;
+}
+
+- (void) testRunSetReaderChecksEveryRun
+{
+  NSDictionary *launch = @{@"TargetPath": @"/fixture/cburn", @"Arguments": @[@"-x"], @"Template": @"Synthetic",
+    @"Instruments": @[], @"SampleIntervalMicroseconds": @1000, @"WorkingDirectory": @"",
+    @"EnvironmentAdditions": @{@"A": @"1"}};
+  NSMutableArray *entries = [NSMutableArray array];
+  NSString *path = [self runSetWith: @[@10, @11, @12, @13] entries: entries launch: launch identifier: @"ID-1"];
+  NSError *error = nil;
+  XCTAssertFalse([GSPRunSet isRunSetAtPath: path]);
+  XCTAssertTrue([GSPRunSet writeRunSetAtPath: path identifier: @"ID-1" launch: launch requested: 4
+    warmup: 1 keepGoing: NO runs: entries error: &error], @"%@", error);
+  XCTAssertTrue([GSPRunSet isRunSetAtPath: path]);
+  GSPRunSet *set = [GSPRunSet runSetWithPath: path error: &error];
+  XCTAssertNotNil(set, @"%@", error);
+  XCTAssertEqual(set.usableRuns.count, (NSUInteger)4);
+  XCTAssertEqual(set.warmupRuns, (NSUInteger)1);
+  NSArray *traces = [set usableTraces: &error];
+  XCTAssertEqual(traces.count, (NSUInteger)4);
+  XCTAssertEqualWithAccuracy([GSPComparison totalForRuns: traces with: traces kind: GSPCompareCPU].before, .0115, 1e-9);
+
+  /* Run 2 incomplete; run 3 launched with other arguments; run 4 from
+     another set.  Only run 1 stays usable, and each says why. */
+  entries[1][@"Capture"] = @"incomplete";
+  NSString *info3 = [[GSPRunSet pathForRun: 3 inRunSet: path] stringByAppendingPathComponent: @"Info.plist"];
+  NSMutableDictionary *i3 = [[NSDictionary dictionaryWithContentsOfFile: info3] mutableCopy];
+  i3[@"Arguments"] = @[@"-y"]; [i3 writeToFile: info3 atomically: YES];
+  NSString *info4 = [[GSPRunSet pathForRun: 4 inRunSet: path] stringByAppendingPathComponent: @"Info.plist"];
+  NSMutableDictionary *i4 = [[NSDictionary dictionaryWithContentsOfFile: info4] mutableCopy];
+  i4[@"RunSetIdentifier"] = @"ID-2"; [i4 writeToFile: info4 atomically: YES];
+  XCTAssertTrue([GSPRunSet writeRunSetAtPath: path identifier: @"ID-1" launch: launch requested: 4
+    warmup: 1 keepGoing: YES runs: entries error: &error]);
+  set = [GSPRunSet runSetWithPath: path error: &error];
+  XCTAssertEqual(set.usableRuns.count, (NSUInteger)1);
+  XCTAssertTrue([[set.runs[1] problem] containsString: @"incomplete"]);
+  XCTAssertTrue([[set.runs[2] problem] containsString: @"Arguments"]);
+  XCTAssertTrue([[set.runs[3] problem] containsString: @"different run set"]);
+
+  /* A non-zero exit is not usable; a path that climbs out is refused. */
+  entries[1][@"Capture"] = @"complete"; entries[1][@"ExitCode"] = @3;
+  entries[2][@"Path"] = @"../escape.gstrace";
+  [GSPRunSet writeRunSetAtPath: path identifier: @"ID-1" launch: launch requested: 4
+    warmup: 1 keepGoing: YES runs: entries error: NULL];
+  set = [GSPRunSet runSetWithPath: path error: &error];
+  XCTAssertTrue([[set.runs[1] problem] containsString: @"status 3"]);
+  XCTAssertTrue([[set.runs[2] problem] containsString: @"outside"]);
+
+  /* A newer format is refused by name, not misread. */
+  NSString *plistPath = [path stringByAppendingPathComponent: GSPRunSetFileName];
+  NSMutableDictionary *plist = [[NSDictionary dictionaryWithContentsOfFile: plistPath] mutableCopy];
+  plist[@"FormatVersion"] = @2; [plist writeToFile: plistPath atomically: YES];
+  error = nil;
+  XCTAssertNil([GSPRunSet runSetWithPath: path error: &error]);
+  XCTAssertTrue([error.localizedDescription containsString: @"version 2"]);
+}
+
 - (void) testComparisonClipsSignpostsAndBoundsLaterLeaks
 {
   TraceBuilder *b = named_builder();

@@ -68,6 +68,53 @@ regression. CPU samples, wall-clock hangs and allocation bytes measure different
 things. Conservative leaks are candidates: hidden pointers can cause false
 reports and stale pointer values can hide real leaks.
 
+### Repeat runs and gate on noise
+
+One run against one run cannot tell a 5% regression from scheduler,
+cache and frequency noise. Record each side several times and let `diff`
+compare medians:
+
+```sh
+gstrace record --repeat 5 -o before.gstrace --launch ./MyApp.app/MyApp
+gstrace record --repeat 5 -o after.gstrace --launch ./MyApp.app/MyApp
+gstrace diff before.gstrace after.gstrace --fail-above 5
+```
+
+`--repeat n` (1 to 50) runs the same command n times in sequence, after
+`--warmup k` discarded runs (default 1 with `--repeat`). Every run gets the
+same executable, arguments, `--env` additions, working directory and
+instruments; `--time-limit` applies to each run. A failed run (non-zero exit
+or incomplete capture) stops the set unless you pass `--keep-going`; the
+command then exits with the first failure's code. `--repeat` needs
+`--launch`: an attached process is already running and can be recorded only
+once, so `--repeat` with `--attach` is a usage error (exit 2).
+
+The result is a **run set**: `before.gstrace` is an ordinary trace of run 1,
+and also holds `RunSet.plist` and `runs/2.gstrace` … `runs/n.gstrace`.
+`gstrace info` lists the runs and which are usable (exit 0, capture
+complete, launched exactly like the set). `report` and `export` show run 1
+and say so on stderr; `report --run n` shows another run.
+**Versions before 0.1.11 read run 1 only**, silently.
+
+`diff` on a run set uses every usable run (`--run n` compares single runs
+instead). A plain bundle on one side counts as a set of one. Each row shows
+the median of both sides and its spread, the raw median absolute deviation
+(MAD; 3 × raw MAD is about 2σ for normally distributed noise), and
+`noise` = |change| / max(MAD before, MAD after, floor). The floor is
+max(one sampling quantum, 0.5% of the before median): the sample interval
+for CPU time, 1 µs for signpost p95, 1 byte for bytes. Without it, identical
+runs (MAD 0) would turn any one-sample change into a regression.
+
+With run sets, `--fail-above P` fails (exit 1) only when the total (for
+signposts, any interval name's p95) grew by more than P percent **and**
+by more than `--noise-k k` × that spread (default 3). Gating on noise needs at
+least 3 usable runs on each side; with fewer, `diff` exits 3. Two plain
+bundles keep the single-run behaviour.
+
+Runs are recorded before and after, not interleaved, so slow drift (heat,
+page cache) between the two recordings is not cancelled. `RunSet.plist`
+records each run's start time and duration so you can look for a trend.
+
 On Linux, `gstrace record --launch` propagates a program's normal exit code.
 A recorder-requested time limit or user stop remains successful when the
 program exits successfully or terminates from the requested SIGTERM. If it

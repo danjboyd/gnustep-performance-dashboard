@@ -35,10 +35,20 @@ leak_some(void)
   keep = malloc(100); /* reachable from a global */
 }
 
+/* PD_CBURN_SLOWDOWN_PERCENT=25 makes every busy loop 25% longer: the
+   negative control for run-set diff gating.  Unset or 0: unchanged. */
+static int
+scaled(int reps)
+{
+  const char *s = getenv("PD_CBURN_SLOWDOWN_PERCENT");
+  int p = s ? atoi(s) : 0;
+  return p > 0 ? reps + reps * p / 100 : reps;
+}
+
 static void *
 worker(void *arg)
 {
-  hot_outer(400);
+  hot_outer(scaled(400));
   return arg;
 }
 
@@ -48,7 +58,7 @@ main(void)
   pthread_t t;
   pthread_create(&t, NULL, worker, NULL);
   leak_some();
-  hot_outer(800);
+  hot_outer(scaled(800));
   pthread_join(t, NULL);
   printf("done %f\n", sink);
   return 0;
