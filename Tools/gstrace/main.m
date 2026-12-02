@@ -57,6 +57,13 @@ usage(void)
       @"Recording\n"
       @"  record [options] --launch <executable> [arguments...]\n"
       @"  record [options] --attach <pid>\n"
+      @"  bench [options] -- <before command...> --vs <after command...>\n"
+      @"    records both commands interleaved into <output>/before.gstrace and after.gstrace\n"
+      @"    and diffs them pair by pair (exit 0 pass, 1 regression, 3 too few usable pairs)\n"
+      @"    --pairs <n> (default 5)  --warmup <k> warm-up pairs (default 1)  --output <dir>\n"
+      @"    --order abba|alternate|random [--seed s] (default abba)  --keep-going  --force\n"
+      @"    --kind <kind> --fail-above <p> [--fail-above-abs <v>] [--noise-k <k>] [--group-by <g>]\n"
+      @"    record options: --template --instrument --time-limit --env --cwd --sample-interval ...\n"
       @"    --thread-states          record Linux thread states (10 ms polls)\n"
       @"    --wall-threads blocked   opt-in blocked caller stacks/partial leaves (Linux launch)\n"
       @"    --template <name>        template (default \"Time Profiler\"; see `list templates`)\n"
@@ -438,8 +445,11 @@ record_run_set(GSPRecordingOptions *opts, NSString *templateName, NSUInteger rep
   return firstFailure;
 }
 
+/* Parses record's options into *optsOut and *templateOut; returns -1 when
+   they are valid, else the exit status (after printing the error). */
 static int
-cmd_record(NSArray *args)
+parse_record_args(NSArray *args, GSPRecordingOptions **optsOut, NSString **templateOut,
+                  NSInteger *repeatOut, NSInteger *warmupOut, BOOL *keepGoingOut)
 {
   GSPRecordingOptions *opts = [GSPRecordingOptions new];
   NSMutableArray *instruments = [NSMutableArray array];
@@ -624,6 +634,21 @@ cmd_record(NSArray *args)
   (void)inheritStderr;
 #endif
 
+  *optsOut = opts; *templateOut = templateName;
+  *repeatOut = repeat; *warmupOut = warmup; *keepGoingOut = keepGoing;
+  return -1;
+}
+
+static int
+cmd_record(NSArray *args)
+{
+  GSPRecordingOptions *opts = nil;
+  NSString *templateName = nil;
+  NSInteger repeat = 0, warmup = -1;
+  BOOL keepGoing = NO;
+  int status = parse_record_args(args, &opts, &templateName, &repeat, &warmup, &keepGoing);
+  if (status >= 0)
+    return status;
   if (repeat)
     return record_run_set(opts, templateName, (NSUInteger)repeat,
                           warmup < 0 ? 1 : (NSUInteger)warmup, keepGoing);
@@ -2197,8 +2222,49 @@ format_run_row(GSPComparisonKind kind, GSPComparisonRow *r)
     : [NSString stringWithFormat: @"%.1f%%", r.percentChange];
   return [NSString stringWithFormat: @"%11@ %10@ %11@ %10@ %@%11@ %8@ %6.1f  %@\n",
     format_value(kind, r.before), format_value(kind, r.beforeMAD),
-    format_value(kind, r.after), format_value(kind, r.afterMAD),
+    format_value(kind, r.after), format_value(kind, r.isPaired ? r.differenceMAD : r.afterMAD),
     r.delta < 0 ? @"-" : @"+", format_value(kind, r.delta), pct, r.noise, r.name];
+}
+
+/* gstrace bench sets: YES when both paths are run sets from one bench (the
+   same Bench Identifier, roles before and after).  Fills the traces of the
+   pairs whose two runs are both usable, in pair order, and the number of
+   pairs left out. */
+static BOOL
+bench_pairs(NSString *beforePath, NSString *afterPath, NSArray **beforeOut, NSArray **afterOut,
+            NSUInteger *dropped, NSString **why)
+{
+  *dropped = 0;
+  GSPRunSet *a = [GSPRunSet isRunSetAtPath: beforePath] ? [GSPRunSet runSetWithPath: beforePath error: NULL] : nil;
+  GSPRunSet *b = [GSPRunSet isRunSetAtPath: afterPath] ? [GSPRunSet runSetWithPath: afterPath error: NULL] : nil;
+  if (!a.bench || !b.bench)
+    { *why = @"--paired needs two run sets recorded by one gstrace bench"; return NO; }
+  if (![a.bench[@"Identifier"] isEqual: b.bench[@"Identifier"]])
+    { *why = @"--paired: the two sets come from different gstrace bench runs (Bench identifiers differ)"; return NO; }
+  if (![a.bench[@"Role"] isEqual: @"before"] || ![b.bench[@"Role"] isEqual: @"after"])
+    { *why = @"--paired: give the bench's before set first and its after set second"; return NO; }
+  NSMutableDictionary *byPair = [NSMutableDictionary dictionary];
+  for (GSPRunSetRun *run in b.runs)
+    if (run.pair) byPair[@(run.pair)] = run;
+  NSMutableArray *x = [NSMutableArray array], *y = [NSMutableArray array];
+  for (GSPRunSetRun *run in a.runs)
+    {
+      GSPRunSetRun *other = run.pair ? byPair[@(run.pair)] : nil;
+      if (!other) { (*dropped)++; continue; }
+      if (!run.usable || !other.usable)
+        {
+          fprintf(stderr, "  pair %lu left out: %s run %s\n", (unsigned long)run.pair,
+                  run.usable ? "after" : "before", (run.usable ? other.problem : run.problem).UTF8String);
+          (*dropped)++;
+          continue;
+        }
+      NSError *error = nil;
+      GSPTrace *t = [a traceForRun: run error: &error], *u = t ? [b traceForRun: other error: &error] : nil;
+      if (!t || !u) { *why = [error localizedDescription]; return NO; }
+      [x addObject: t]; [y addObject: u];
+    }
+  *beforeOut = x; *afterOut = y;
+  return YES;
 }
 
 /* Exit: 0 pass, 1 gated regression or load failure, 3 too few usable runs. */
@@ -2228,10 +2294,17 @@ parse_absolute(NSString *text, BOOL time, BOOL *ok)
 
 static int
 diff_run_sets(NSArray *before, NSArray *after, GSPComparisonKind kind, NSUInteger limit,
-              double threshold, double absolute, double noiseK)
+              double threshold, double absolute, double noiseK, BOOL paired)
 {
   BOOL gating = !isnan(threshold);
-  if (before.count == 0 || after.count == 0 || (gating && (before.count < 3 || after.count < 3)))
+  if (paired && (before.count == 0 || (gating && before.count < 3)))
+    {
+      err([NSString stringWithFormat: @"too few usable pairs to %@: %lu%@",
+           gating ? @"gate on noise" : @"compare", (unsigned long)before.count,
+           gating ? @" (the noise test needs at least 3 pairs whose two runs are usable)" : @""]);
+      return 3;
+    }
+  if (!paired && (before.count == 0 || after.count == 0 || (gating && (before.count < 3 || after.count < 3))))
     {
       err([NSString stringWithFormat: @"too few usable runs to %@: before has %lu, after has %lu%@",
            gating ? @"gate on noise" : @"compare", (unsigned long)before.count, (unsigned long)after.count,
@@ -2245,6 +2318,13 @@ diff_run_sets(NSArray *before, NSArray *after, GSPComparisonKind kind, NSUIntege
           err(@"Cannot compare leaks: every run needs a successful latest leak scan.");
           return 2;
         }
+  if (paired)
+    out([NSString stringWithFormat: @"Paired comparison (gstrace bench): %lu pairs of interleaved runs.\n"
+         @"Change = Hodges-Lehmann estimate of the per-pair differences (after - before); After = Before median + change.\n"
+         @"The second +-MAD is the raw MAD of the differences; noise = |change| / max(that MAD, floor),\n"
+         @"floor = max(one sample quantum, 0.5%% of the before median). Drift shared within a pair cancels.\n",
+         (unsigned long)before.count]);
+  else
   out([NSString stringWithFormat: @"Run-set comparison: medians of %lu before and %lu after runs.\n"
        @"+-MAD is the raw median absolute deviation (3 x raw MAD is about 2 sigma for normal noise);\n"
        @"noise = |change| / max(MAD before, MAD after, floor), floor = max(one sample quantum, 0.5%% of the before median).\n"
@@ -2258,19 +2338,22 @@ diff_run_sets(NSArray *before, NSArray *after, GSPComparisonKind kind, NSUIntege
                                             : [GSPAllocationAnalysis formatBytes: (uint64_t)absolute]],
          noiseK]);
   out([NSString stringWithFormat: @"%11@ %10@ %11@ %10@ %12@ %8@ %6@  %@\n",
-       @"Before med", @"+-MAD", @"After med", @"+-MAD", @"Change", @"%", @"noise", @"Name"]);
+       @"Before med", @"+-MAD", paired ? @"After" : @"After med", paired ? @"+-MAD(d)" : @"+-MAD",
+       @"Change", @"%", @"noise", @"Name"]);
   BOOL failed = NO;
   GSPComparisonRow *total = nil;
   if (kind != GSPCompareSignposts)
     {
-      total = [GSPComparison totalForRuns: before with: after kind: kind];
+      total = paired ? [GSPComparison totalForPairs: before with: after kind: kind]
+                     : [GSPComparison totalForRuns: before with: after kind: kind];
       total.name = @"(total)";
       out(format_run_row(kind, total));
       failed = [GSPComparison row: total regressesAbove: threshold absolute: absolute noiseK: noiseK];
     }
   NSUInteger shown = 0;
   NSMutableArray *failing = [NSMutableArray array];
-  for (GSPComparisonRow *r in [GSPComparison compareRuns: before with: after kind: kind])
+  for (GSPComparisonRow *r in paired ? [GSPComparison comparePairs: before with: after kind: kind]
+                                      : [GSPComparison compareRuns: before with: after kind: kind])
     {
       if (kind == GSPCompareSignposts
           && [GSPComparison row: r regressesAbove: threshold absolute: absolute noiseK: noiseK])
@@ -2303,6 +2386,7 @@ cmd_diff(NSArray *args)
   double threshold = NAN, noiseK = 3, absolute = NAN;
   NSUInteger runIndex = 0;
   NSString *groupBy = nil, *absoluteText = nil;
+  BOOL wantPaired = NO, wantUnpaired = NO;
   NSMutableArray *paths = [NSMutableArray array];
 
   for (NSUInteger i = 0; i < [args count]; i++)
@@ -2312,6 +2396,8 @@ cmd_diff(NSArray *args)
       if ([a isEqual: @"--kind"] && v) { kindName = v; i++; }
       else if ([a isEqual: @"--group-by"] && v) { groupBy = v; i++; }
       else if ([a isEqual: @"--fail-above-abs"] && v) { absoluteText = v; i++; }
+      else if ([a isEqual: @"--paired"]) wantPaired = YES;
+      else if ([a isEqual: @"--unpaired"]) wantUnpaired = YES;
       else if ([a isEqual: @"--limit"] && v) { limit = (NSUInteger)[v intValue]; i++; }
       else if ([a isEqual: @"--fail-above"] && v) { threshold = [v doubleValue]; i++; }
       else if ([a isEqual: @"--noise-k"] && v)
@@ -2331,7 +2417,7 @@ cmd_diff(NSArray *args)
   GSPComparisonKind kind;
   if ([paths count] != 2 || ![GSPComparison kindFromString: kindName kind: &kind])
     {
-      err(@"diff <before.gstrace> <after.gstrace> [--kind cpu|allocations|leaks|signposts|files|network] [--limit n] [--fail-above percent [--fail-above-abs 0.5ms|64KiB]] [--noise-k k] [--run n] [--group-by name|message|message-prefix:<sep>]");
+      err(@"diff <before.gstrace> <after.gstrace> [--kind cpu|allocations|leaks|signposts|files|network] [--limit n] [--fail-above percent [--fail-above-abs 0.5ms|64KiB]] [--noise-k k] [--run n] [--group-by name|message|message-prefix:<sep>] [--paired|--unpaired]");
       return 2;
     }
   if (groupBy && kind != GSPCompareSignposts)
@@ -2352,13 +2438,32 @@ cmd_diff(NSArray *args)
           return 2;
         }
     }
+  if (wantPaired && wantUnpaired)
+    { err(@"--paired and --unpaired are exclusive"); return 2; }
+  if ((wantPaired || wantUnpaired) && runIndex)
+    { err(@"--paired and --unpaired compare whole sets; drop --run"); return 2; }
+  /* Two sets from one gstrace bench are compared pair by pair unless
+     --unpaired; --paired on anything else is an error, never a fallback. */
+  NSArray *pairedBefore = nil, *pairedAfter = nil;
+  NSUInteger droppedPairs = 0;
+  NSString *why = nil;
+  BOOL benchSets = !wantUnpaired && !runIndex
+    && bench_pairs(paths[0], paths[1], &pairedBefore, &pairedAfter, &droppedPairs, &why);
+  if (wantPaired && !benchSets)
+    { err(why ?: @"--paired needs two run sets recorded by one gstrace bench"); return 2; }
+  if (benchSets)
+    {
+      fprintf(stderr, "Paired: %lu usable pairs%s\n", (unsigned long)pairedBefore.count,
+              droppedPairs ? [[NSString stringWithFormat: @", %lu left out", (unsigned long)droppedPairs] UTF8String] : "");
+      return diff_run_sets(pairedBefore, pairedAfter, kind, limit, threshold, absolute, noiseK, YES);
+    }
   BOOL beforeIsSet = NO, afterIsSet = NO;
   NSArray *beforeRuns = diff_side(paths[0], runIndex, @"Before", &beforeIsSet);
   NSArray *afterRuns = diff_side(paths[1], runIndex, @"After", &afterIsSet);
   if (beforeRuns == nil || afterRuns == nil)
     return 1;
   if (beforeIsSet || afterIsSet)
-    return diff_run_sets(beforeRuns, afterRuns, kind, limit, threshold, absolute, noiseK);
+    return diff_run_sets(beforeRuns, afterRuns, kind, limit, threshold, absolute, noiseK, NO);
   GSPTrace *before = beforeRuns[0];
   GSPTrace *after = afterRuns[0];
   if (kind == GSPCompareLeaks
@@ -2436,6 +2541,277 @@ cmd_diff(NSArray *args)
       return 1;
     }
   return 0;
+}
+
+/* gstrace bench [options] -- <before...> --vs <after...>
+   Records the two commands interleaved (abba by default) into
+   <output>/before.gstrace and <output>/after.gstrace, two ordinary run sets
+   that share a Bench identifier, then diffs them pair by pair. */
+static NSDictionary *
+launch_description(GSPRecordingOptions *opts, NSString *templateName)
+{
+  return @{@"TargetPath": opts.executablePath, @"Arguments": opts.arguments ?: @[],
+           @"WorkingDirectory": opts.workingDirectory ?: @"", @"EnvironmentAdditions": opts.environment ?: @{},
+           @"Template": templateName, @"Instruments": opts.instrumentIdentifiers ?: @[],
+           @"SampleIntervalMicroseconds": @(opts.sampleIntervalMicroseconds ?: 1000),
+           @"TimeLimitSeconds": @(opts.timeLimit)};
+}
+
+static uint64_t
+bench_random(uint64_t *state)
+{
+  uint64_t x = *state ?: 0x9E3779B97F4A7C15ull;
+  x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+  return *state = x;
+}
+
+/* The roles of pair p (1-based) in order: "before" first or "after" first. */
+static NSArray *
+bench_block(NSString *order, NSUInteger p, uint64_t *state)
+{
+  BOOL afterFirst = [order isEqual: @"abba"] ? (p % 2 == 0)
+    : [order isEqual: @"random"] ? (bench_random(state) >> 33) & 1 : NO;
+  return afterFirst ? @[@"after", @"before"] : @[@"before", @"after"];
+}
+
+static int
+cmd_bench(NSArray *args)
+{
+  NSString *usage = @"bench [options] -- <before command...> --vs <after command...>";
+  NSUInteger sep = [args indexOfObject: @"--"];
+  if (sep == NSNotFound)
+    { err([NSString stringWithFormat: @"%@ (missing --)", usage]); return 2; }
+  NSArray *options = [args subarrayWithRange: NSMakeRange(0, sep)];
+  NSArray *commands = [args subarrayWithRange: NSMakeRange(sep + 1, args.count - sep - 1)];
+  NSUInteger vs = [commands indexOfObject: @"--vs"];
+  if (vs == NSNotFound)
+    { err([NSString stringWithFormat: @"%@ (missing --vs)", usage]); return 2; }
+  NSArray *beforeCommand = [commands subarrayWithRange: NSMakeRange(0, vs)];
+  NSArray *afterCommand = [commands subarrayWithRange: NSMakeRange(vs + 1, commands.count - vs - 1)];
+  if (beforeCommand.count == 0 || afterCommand.count == 0)
+    { err([NSString stringWithFormat: @"%@ (the %@ command is empty)", usage,
+           beforeCommand.count ? @"after" : @"before"]); return 2; }
+
+  NSInteger pairs = 5, warmup = 1;
+  NSString *order = @"abba", *output = nil, *kindName = @"cpu", *groupBy = nil, *absoluteText = nil;
+  NSString *threshold = nil, *noiseK = nil;
+  BOOL haveSeed = NO, keepGoing = NO, force = NO;
+  unsigned long long seed = 0;
+  NSMutableArray *record = [NSMutableArray array];
+  NSSet *recordWithValue = [NSSet setWithObjects: @"--template", @"--instrument", @"--time-limit", @"--env",
+    @"--cwd", @"--sample-interval", @"--wall-threads", @"--min-free", @"--max-size", @"--leak-interval", nil];
+  NSSet *recordFlags = [NSSet setWithObjects: @"--thread-states", @"--inherit-stderr", @"--follow-children", nil];
+  for (NSUInteger i = 0; i < options.count; i++)
+    {
+      NSString *a = options[i], *v = i + 1 < options.count ? options[i + 1] : nil;
+      BOOL takes = YES;
+      if ([a isEqual: @"--keep-going"]) { keepGoing = YES; takes = NO; }
+      else if ([a isEqual: @"--force"]) { force = YES; takes = NO; }
+      else if ([recordFlags containsObject: a]) { [record addObject: a]; takes = NO; }
+      else if (v == nil)
+        { err([NSString stringWithFormat: @"%@ needs a value (or is unknown)", a]); return 2; }
+      else if ([a isEqual: @"--pairs"] || [a isEqual: @"--warmup"])
+        {
+          NSScanner *sc = [NSScanner scannerWithString: v];
+          NSInteger k;
+          BOOL isPairs = [a isEqual: @"--pairs"];
+          if (![sc scanInteger: &k] || ![sc isAtEnd] || k < (isPairs ? 1 : 0) || k > 50)
+            { err([NSString stringWithFormat: @"bad %@: give %@ to 50", a, isPairs ? @"1" : @"0"]); return 2; }
+          if (isPairs) pairs = k; else warmup = k;
+        }
+      else if ([a isEqual: @"--order"])
+        {
+          if (![@[@"abba", @"alternate", @"random"] containsObject: v])
+            { err(@"--order must be abba, alternate or random"); return 2; }
+          order = v;
+        }
+      else if ([a isEqual: @"--seed"])
+        {
+          char *end = NULL;
+          errno = 0;
+          seed = strtoull([v UTF8String], &end, 10);
+          if (!v.length || *end || errno || [v hasPrefix: @"-"]) { err(@"bad --seed: give a whole number"); return 2; }
+          haveSeed = YES;
+        }
+      else if ([a isEqual: @"--output"] || [a isEqual: @"-o"]) output = v;
+      else if ([a isEqual: @"--kind"]) kindName = v;
+      else if ([a isEqual: @"--group-by"]) groupBy = v;
+      else if ([a isEqual: @"--fail-above"]) threshold = v;
+      else if ([a isEqual: @"--fail-above-abs"]) absoluteText = v;
+      else if ([a isEqual: @"--noise-k"]) noiseK = v;
+      else if ([recordWithValue containsObject: a]) [record addObjectsFromArray: @[a, v]];
+      else if ([@[@"--repeat", @"--attach", @"--launch"] containsObject: a])
+        { err([NSString stringWithFormat: @"%@ does not apply to bench (it launches both commands itself)", a]); return 2; }
+      else
+        { err([NSString stringWithFormat: @"unknown option %@", a]); return 2; }
+      if (takes) i++;
+    }
+  if (haveSeed && ![order isEqual: @"random"])
+    { err(@"--seed applies to --order random"); return 2; }
+  GSPComparisonKind kind;
+  if (![GSPComparison kindFromString: kindName kind: &kind])
+    { err(@"--kind must be cpu, allocations, leaks, signposts, files or network"); return 2; }
+
+  GSPRecordingOptions *opts[2];
+  NSString *templates[2];
+  NSArray *roles = @[@"before", @"after"];
+  for (int r = 0; r < 2; r++)
+    {
+      NSInteger repeat = 0, ignored = -1;
+      BOOL kg = NO;
+      GSPRecordingOptions *parsed = nil;
+      NSString *parsedTemplate = nil;
+      NSArray *launch = [@[@"--launch"] arrayByAddingObjectsFromArray: r ? afterCommand : beforeCommand];
+      int status = parse_record_args([record arrayByAddingObjectsFromArray: launch], &parsed, &parsedTemplate,
+                                     &repeat, &ignored, &kg);
+      if (status >= 0)
+        return status;
+      opts[r] = parsed; templates[r] = parsedTemplate;
+      if (![opts[r].executablePath isAbsolutePath])
+        opts[r].executablePath = [[[[NSFileManager defaultManager] currentDirectoryPath]
+          stringByAppendingPathComponent: opts[r].executablePath] stringByStandardizingPath];
+    }
+  if (![[NSFileManager defaultManager] isExecutableFileAtPath: opts[0].executablePath]
+      || ![[NSFileManager defaultManager] isExecutableFileAtPath: opts[1].executablePath])
+    {
+      err([NSString stringWithFormat: @"%@ is not an executable",
+           [[NSFileManager defaultManager] isExecutableFileAtPath: opts[0].executablePath]
+             ? opts[1].executablePath : opts[0].executablePath]);
+      return 2;
+    }
+  if ([order isEqual: @"random"] && !haveSeed)
+    seed = (unsigned long long)[[NSDate date] timeIntervalSince1970] * 1000003ull ^ (unsigned long long)getpid();
+
+  NSFileManager *fm = [NSFileManager defaultManager];
+  if (output == nil)
+    {
+      NSDateFormatter *f = [NSDateFormatter new];
+      [f setDateFormat: @"yyyyMMdd-HHmmss"];
+      output = [@"bench-" stringByAppendingString: [f stringFromDate: [NSDate date]]];
+    }
+  if (![output isAbsolutePath])
+    output = [[fm currentDirectoryPath] stringByAppendingPathComponent: output];
+  NSString *setPath[2] = { [output stringByAppendingPathComponent: @"before.gstrace"],
+                           [output stringByAppendingPathComponent: @"after.gstrace"] };
+  if ([fm fileExistsAtPath: setPath[0]] || [fm fileExistsAtPath: setPath[1]])
+    {
+      if (!force)
+        { err([NSString stringWithFormat: @"%@ already holds a bench; use another --output or --force", output]); return 1; }
+      for (int r = 0; r < 2; r++)
+        if ([fm fileExistsAtPath: setPath[r]] && ![GSPRunSet isRunSetAtPath: setPath[r]])
+          { err([NSString stringWithFormat: @"refusing to replace %@: it is not a run set", setPath[r]]); return 1; }
+      for (int r = 0; r < 2; r++)
+        [fm removeItemAtPath: setPath[r] error: NULL];
+    }
+  if (![fm createDirectoryAtPath: output withIntermediateDirectories: YES attributes: nil error: NULL])
+    { err([NSString stringWithFormat: @"cannot create %@", output]); return 1; }
+
+  NSString *benchID = [[NSUUID UUID] UUIDString];
+  NSString *setID[2] = { [[NSUUID UUID] UUIDString], [[NSUUID UUID] UUIDString] };
+  NSDictionary *launch[2] = { launch_description(opts[0], templates[0]), launch_description(opts[1], templates[1]) };
+  uint64_t state = seed;
+  fprintf(stderr, "Bench %s: %ld pairs, order %s%s, %ld warm-up pair(s)\n", output.UTF8String, (long)pairs,
+          order.UTF8String, [order isEqual: @"random"] ? [[NSString stringWithFormat: @" (seed %llu)", seed] UTF8String] : "",
+          (long)warmup);
+  for (NSInteger w = 1; w <= warmup && !interrupted; w++)
+    for (NSString *role in bench_block(order, (NSUInteger)w, &state))
+      {
+        int r = (int)[roles indexOfObject: role];
+        NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+          [NSString stringWithFormat: @"gstrace-bench-warmup-%@-%ld-%@.gstrace", benchID, (long)w, role]];
+        fprintf(stderr, "Warm-up %ld of %ld: %s (discarded)\n", (long)w, (long)warmup, role.UTF8String);
+        opts[r].outputPath = dir; opts[r].overwriteExistingTrace = NO;
+        opts[r].runSetIdentifier = nil; opts[r].runSetIndex = 0;
+        record_result res;
+        int code = record_once(opts[r], templates[r], &res);
+        [fm removeItemAtPath: dir error: NULL];
+        if (code != 0 || !res.complete)
+          {
+            err([NSString stringWithFormat: @"warm-up %ld (%@) failed; nothing recorded", (long)w, role]);
+            return code ? code : 1;
+          }
+      }
+  if (interrupted)
+    return 130;
+  /* The measured pairs continue the order after the warm-up pairs, so abba
+     stays balanced across the whole sequence. */
+  NSMutableArray *entries[2] = { [NSMutableArray array], [NSMutableArray array] };
+  NSUInteger next[2] = { 1, 1 }, usable[2] = { 0, 0 }, sequence = 0;
+  int firstFailure = 0;
+  BOOL stop = NO;
+  for (NSInteger p = 1; p <= pairs && !stop && !interrupted; p++)
+    for (NSString *role in bench_block(order, (NSUInteger)(p + warmup), &state))
+      {
+        if (stop || interrupted)
+          break;
+        int r = (int)[roles indexOfObject: role];
+        NSUInteger k = next[r]++;
+        sequence++;
+        NSString *path = [GSPRunSet pathForRun: k inRunSet: setPath[r]];
+        if (k == 2)
+          [fm createDirectoryAtPath: [setPath[r] stringByAppendingPathComponent: @"runs"]
+                withIntermediateDirectories: YES attributes: nil error: NULL];
+        fprintf(stderr, "Pair %ld of %ld: %s (run %lu of that set)\n", (long)p, (long)pairs, role.UTF8String,
+                (unsigned long)k);
+        opts[r].outputPath = path; opts[r].overwriteExistingTrace = NO;
+        opts[r].runSetIdentifier = setID[r]; opts[r].runSetIndex = k;
+        record_result res;
+        int code = record_once(opts[r], templates[r], &res);
+        if (!res.started)
+          {
+            if (!firstFailure) firstFailure = code ? code : 1;
+            if (k == 1)
+              {
+                err([NSString stringWithFormat: @"the %@ command could not start; nothing to compare", role]);
+                return code ? code : 1;
+              }
+            if (!keepGoing) stop = YES;
+            continue;
+          }
+        NSMutableDictionary *entry = [run_entry(k, k == 1 ? @"." : [@"runs" stringByAppendingPathComponent:
+          [path lastPathComponent]], &res) mutableCopy];
+        entry[@"Sequence"] = @(sequence);
+        entry[@"Pair"] = @(p);
+        [entries[r] addObject: entry];
+        NSDictionary *bench = @{@"Identifier": benchID, @"Order": order, @"Seed": @(seed), @"Role": role,
+                                @"Pairs": @(pairs)};
+        NSError *error = nil;
+        if (![GSPRunSet writeRunSetAtPath: setPath[r] identifier: setID[r] launch: launch[r]
+                                requested: (NSUInteger)pairs warmup: (NSUInteger)warmup keepGoing: keepGoing
+                                     runs: entries[r] bench: bench error: &error])
+          {
+            err([NSString stringWithFormat: @"cannot write %@: %@", GSPRunSetFileName, [error localizedDescription]]);
+            return 1;
+          }
+        if (res.interrupted)
+          { stop = YES; continue; }
+        if (code == 0 && res.complete)
+          usable[r]++;
+        else
+          {
+            if (!firstFailure) firstFailure = code ? code : 1;
+            if (!keepGoing)
+              {
+                err([NSString stringWithFormat: @"pair %ld: the %@ run failed; stopping (--keep-going records the rest)",
+                     (long)p, role]);
+                stop = YES;
+              }
+          }
+      }
+  fprintf(stderr, "Bench saved to %s: before %lu, after %lu usable runs of %ld pairs%s\n", output.UTF8String,
+          (unsigned long)usable[0], (unsigned long)usable[1], (long)pairs, interrupted ? " (interrupted)" : "");
+  if (interrupted)
+    return 130;
+  if (firstFailure && !keepGoing)
+    return firstFailure;
+  NSMutableArray *diff = [@[setPath[0], setPath[1], @"--kind", kindName] mutableCopy];
+  if (threshold) [diff addObjectsFromArray: @[@"--fail-above", threshold]];
+  if (absoluteText) [diff addObjectsFromArray: @[@"--fail-above-abs", absoluteText]];
+  if (noiseK) [diff addObjectsFromArray: @[@"--noise-k", noiseK]];
+  if (groupBy) [diff addObjectsFromArray: @[@"--group-by", groupBy]];
+  [diff addObject: @"--paired"];
+  int status = cmd_diff(diff);
+  return status ? status : firstFailure;
 }
 
 static int
@@ -2530,6 +2906,8 @@ main(int argc, const char **argv)
         }
       if ([cmd isEqual: @"record"])
         return cmd_record(args);
+      if ([cmd isEqual: @"bench"])
+        return cmd_bench(args);
       if ([cmd isEqual: @"info"])
         return cmd_info(args);
       if ([cmd isEqual: @"report"])

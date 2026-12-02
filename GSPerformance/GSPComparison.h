@@ -24,7 +24,15 @@
    kind, 0.5% of the before median).  Identical runs have MAD 0, and without
    this floor any one-quantum change would look infinitely significant. */
 @property (nonatomic) double noiseFloor;
-@property (nonatomic, readonly) double spread;  /* max(beforeMAD, afterMAD, noiseFloor) */
+/* Paired rows (gstrace bench): after[i] - before[i] per pair.  before is
+   then the median of the before values, after = before + the Hodges-Lehmann
+   estimate of the differences (the median of all pairwise averages, which
+   cancels the alternating +-drift of abba blocks), and the spread is the raw
+   MAD of the differences instead of the two sides' MADs. */
+@property (nonatomic, copy) NSArray *pairedDifferences;
+@property (nonatomic) double differenceMAD;
+@property (nonatomic, readonly) BOOL isPaired;
+@property (nonatomic, readonly) double spread;  /* max(beforeMAD, afterMAD, noiseFloor); paired: max(differenceMAD, noiseFloor) */
 @property (nonatomic, readonly) double noise;   /* |delta| / spread; NAN for plain bundles */
 @property (nonatomic, readonly) BOOL isRunSetRow;
 @end
@@ -65,6 +73,13 @@ typedef NS_ENUM(NSInteger, GSPComparisonKind)
    1 us for signpost durations, 1 byte otherwise. */
 + (double) quantumForTrace: (GSPTrace *)trace kind: (GSPComparisonKind)kind;
 + (double) medianOf: (NSArray *)values;
+/* Median of the n(n+1)/2 Walsh averages (x_i + x_j) / 2, i <= j. */
++ (double) hodgesLehmannOf: (NSArray *)values;
+/* gstrace bench: beforeRuns[i] and afterRuns[i] form pair i (same count). */
++ (NSArray *) comparePairs: (NSArray *)beforeRuns with: (NSArray *)afterRuns
+                      kind: (GSPComparisonKind)kind;
++ (GSPComparisonRow *) totalForPairs: (NSArray *)beforeRuns with: (NSArray *)afterRuns
+                                kind: (GSPComparisonKind)kind;
 + (double) medianAbsoluteDeviationOf: (NSArray *)values;
 /* The regression gate.  A row regresses when it grew by more than percent
    (a row new in after counts as over); for run-set rows it must also be

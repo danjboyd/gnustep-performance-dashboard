@@ -1325,6 +1325,29 @@ top_rows(GSPCallTree *tree)
   XCTAssertEqualObjects(GSPWaitCategory(999, -1, @"x86_64"), @"other");
 }
 
+- (void) testHodgesLehmannCancelsAlternatingDrift
+{
+  /* abba blocks under a steady drift give differences that alternate in
+     sign; their plain median is still +1 with an odd count, the
+     Hodges-Lehmann estimate is 0. */
+  NSArray *abba = @[@1, @-1, @1, @-1, @1];
+  XCTAssertEqualWithAccuracy([GSPComparison medianOf: abba], 1.0, 1e-12);
+  XCTAssertEqualWithAccuracy([GSPComparison hodgesLehmannOf: abba], 0.0, 1e-12);
+  XCTAssertEqualWithAccuracy([GSPComparison hodgesLehmannOf: (@[@1, @1, @1, @1, @1])], 1.0, 1e-12);
+  /* Robust to one outlier, unlike the mean. */
+  XCTAssertEqualWithAccuracy([GSPComparison hodgesLehmannOf: (@[@2, @2, @2, @2, @40])], 2.0, 1e-12);
+  XCTAssertEqualWithAccuracy([GSPComparison hodgesLehmannOf: (@[@3])], 3.0, 1e-12);
+  GSPComparisonRow *row = [GSPComparisonRow new];
+  row.before = 100; row.after = 103; row.noiseFloor = 0.5;
+  row.beforeValues = @[@100, @100]; row.afterValues = @[@103, @103];
+  row.pairedDifferences = @[@3, @3]; row.differenceMAD = 0.2;
+  row.beforeMAD = 5; row.afterMAD = 5;   /* ignored when paired */
+  XCTAssertTrue(row.isPaired);
+  XCTAssertEqualWithAccuracy(row.spread, 0.5, 1e-12);
+  XCTAssertEqualWithAccuracy(row.noise, 6.0, 1e-12);
+  XCTAssertTrue([GSPComparison row: row regressesAbove: 2 noiseK: 3]);
+}
+
 - (void) testSignpostMatching
 {
   TraceBuilder *b = named_builder();

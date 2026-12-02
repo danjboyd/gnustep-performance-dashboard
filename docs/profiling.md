@@ -141,6 +141,57 @@ at or above the drift you measure (start at 5%). To measure it, record two
 baseline sets and diff them against each other. `RunSet.plist` records each
 run's start time and duration so you can look for a trend.
 
+### Interleaved A/B: `gstrace bench`
+
+Run sets recorded one after the other share any drift between them.
+`gstrace bench` records the two commands interleaved instead and compares
+them pair by pair:
+
+```sh
+gstrace bench --pairs 5 --kind signposts --fail-above 2 \
+  --instrument points-of-interest -- ./server-old --vs ./server-new
+```
+
+- Everything before `--` is an option. The before command follows `--`, and
+  the after command follows `--vs`. A missing `--vs` or an empty side exits 2.
+- `--pairs N` (default 5) records N runs of each command, in blocks of two,
+  after `--warmup K` warm-up blocks (default 1), which are discarded.
+- `--order abba` (the default) alternates which command goes first in each
+  block (A B, B A, A B, ...). With a steady drift, the pairs' differences
+  then alternate in sign and cancel. `--order alternate` always runs A first,
+  so a drift of d per run becomes a constant +d on every pair. `--order random
+  --seed S` draws each block's order from S, and the seed is recorded.
+- The result is two ordinary run sets, `<output>/before.gstrace` and
+  `after.gstrace` (`--output`, default `bench-<date-time>`), with the same
+  Bench identifier. Each run also records its `Sequence` (position in the
+  combined order) and `Pair`. Record options (`--template`, `--instrument`,
+  `--env`, `--cwd`, `--time-limit`, ...) apply to both commands. `--keep-going`
+  carries on after a failed run, and `--force` replaces an earlier bench in
+  the same directory.
+- bench ends with `diff --paired`, so its exit code is the diff's: 0 pass, 1
+  regression, 3 too few usable pairs.
+
+`gstrace diff` compares two sets from one bench pair by pair by default
+(`--unpaired` gives the ordinary run-set view). For each pair, d = after -
+before. The change is the Hodges-Lehmann estimate of the d values: the
+median of all pairwise averages (d_i + d_j) / 2, i <= j. It is as robust as a
+median, but it does not let the alternating +-d of abba blocks win just
+because one sign is in the majority. The spread is the raw MAD of the d
+values, floored as for run sets. A pair whose before or after run is
+unusable is left out. `--paired` on sets that do not come from one bench
+exits 2.
+
+On a fixture that gets 1% slower every run, whichever side it is on
+(`Tests/fixtures/drift.c`, 5 pairs):
+
+| | abba | alternate | sequential run sets |
+|---|---|---|---|
+| apparent change | 0.0% | +1.0% | +4.9% |
+
+With a real 3% slowdown on top, abba bench reports +3.0% (noise 6.1) and
+fails `--fail-above 2`. An unpaired diff of the same runs passes
+`--fail-above 5`.
+
 On Linux, `gstrace record --launch` propagates a program's normal exit code.
 A recorder-requested time limit or user stop remains successful when the
 program exits successfully or terminates from the requested SIGTERM. If it

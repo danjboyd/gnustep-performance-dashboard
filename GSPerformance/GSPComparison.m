@@ -19,8 +19,14 @@
 {
   return _beforeValues != nil && _afterValues != nil;
 }
+- (BOOL) isPaired
+{
+  return _pairedDifferences != nil;
+}
 - (double) spread
 {
+  if (_pairedDifferences)
+    return fmax(_differenceMAD, _noiseFloor);
   return fmax(fmax(_beforeMAD, _afterMAD), _noiseFloor);
 }
 - (double) noise
@@ -293,8 +299,46 @@ fill_run_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double quan
   row.noiseFloor = fmax(quantum, 0.005 * fabs(row.before));
 }
 
+static void
+fill_pair_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double quantum)
+{
+  NSMutableArray *d = [NSMutableArray arrayWithCapacity: before.count];
+  for (NSUInteger i = 0; i < before.count && i < after.count; i++)
+    [d addObject: @([after[i] doubleValue] - [before[i] doubleValue])];
+  row.beforeValues = before; row.afterValues = after;
+  row.pairedDifferences = d;
+  row.before = [GSPComparison medianOf: before];
+  row.after = row.before + [GSPComparison hodgesLehmannOf: d];
+  row.beforeMAD = [GSPComparison medianAbsoluteDeviationOf: before];
+  row.afterMAD = [GSPComparison medianAbsoluteDeviationOf: after];
+  row.differenceMAD = [GSPComparison medianAbsoluteDeviationOf: d];
+  row.noiseFloor = fmax(quantum, 0.005 * fabs(row.before));
+}
+
++ (double) hodgesLehmannOf: (NSArray *)values
+{
+  NSMutableArray *walsh = [NSMutableArray array];
+  for (NSUInteger i = 0; i < values.count; i++)
+    for (NSUInteger j = i; j < values.count; j++)
+      [walsh addObject: @(([values[i] doubleValue] + [values[j] doubleValue]) / 2)];
+  return [self medianOf: walsh];
+}
+
++ (NSArray *) comparePairs: (NSArray *)beforeRuns with: (NSArray *)afterRuns
+                      kind: (GSPComparisonKind)kind
+{
+  NSParameterAssert(beforeRuns.count && beforeRuns.count == afterRuns.count);
+  return [self compareRuns: beforeRuns with: afterRuns kind: kind paired: YES];
+}
+
 + (NSArray *) compareRuns: (NSArray *)beforeRuns with: (NSArray *)afterRuns
                      kind: (GSPComparisonKind)kind
+{
+  return [self compareRuns: beforeRuns with: afterRuns kind: kind paired: NO];
+}
+
++ (NSArray *) compareRuns: (NSArray *)beforeRuns with: (NSArray *)afterRuns
+                     kind: (GSPComparisonKind)kind paired: (BOOL)paired
 {
   NSParameterAssert(beforeRuns.count && afterRuns.count);
   NSMutableArray *a = [NSMutableArray array], *b = [NSMutableArray array];
@@ -321,7 +365,10 @@ fill_run_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double quan
     {
       GSPComparisonRow *row = [GSPComparisonRow new];
       row.name = name;
-      fill_run_row(row, column(a, name), column(b, name), quantum);
+      if (paired)
+        fill_pair_row(row, column(a, name), column(b, name), quantum);
+      else
+        fill_run_row(row, column(a, name), column(b, name), quantum);
       if (kind == GSPCompareSignposts)
         {
           row.beforeCount = (uint64_t)llround([self medianOf: column(ac, name)]);
@@ -341,6 +388,24 @@ fill_run_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double quan
     return [x.name compare: y.name];
   }];
   return rows;
+}
+
++ (GSPComparisonRow *) totalForPairs: (NSArray *)beforeRuns with: (NSArray *)afterRuns
+                                kind: (GSPComparisonKind)kind
+{
+  NSParameterAssert(beforeRuns.count && beforeRuns.count == afterRuns.count);
+  NSMutableArray *a = [NSMutableArray array], *b = [NSMutableArray array];
+  GSPComparisonRow *row = nil;
+  for (NSUInteger i = 0; i < beforeRuns.count; i++)
+    {
+      GSPComparisonRow *r = [self totalFor: beforeRuns[i] with: afterRuns[i] kind: kind];
+      row = row ?: r;
+      [a addObject: @(r.before)]; [b addObject: @(r.after)];
+    }
+  GSPComparisonRow *total = [GSPComparisonRow new];
+  total.name = row.name;
+  fill_pair_row(total, a, b, [self quantumForTrace: beforeRuns[0] kind: kind]);
+  return total;
 }
 
 + (GSPComparisonRow *) totalForRuns: (NSArray *)beforeRuns with: (NSArray *)afterRuns

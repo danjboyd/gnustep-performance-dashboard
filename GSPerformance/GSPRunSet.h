@@ -15,7 +15,13 @@
    TimeLimitSeconds}, RequestedRuns, WarmupRuns, KeepGoing, and Runs, an
    array of {Index, Path (relative to the bundle; "." for run 1),
    StartDate, WallSeconds, ExitCode, Capture ("complete"|"incomplete"),
-   Interrupted (stopped by Ctrl-C/SIGTERM; never usable)}.  */
+   Interrupted (stopped by Ctrl-C/SIGTERM; never usable)}.
+
+   `gstrace bench` records two run sets interleaved and adds, still format
+   version 1 (older readers ignore unknown keys): Bench = {Identifier, Order
+   (abba|alternate|random), Seed, Role (before|after), Pairs}, the same
+   Identifier in both sets; and per run Sequence (1-based position in the
+   combined A/B order) and Pair (1-based block of two that produced it).  */
 
 #import <Foundation/Foundation.h>
 
@@ -31,6 +37,9 @@ extern NSString * const GSPRunSetFileName;  /* RunSet.plist */
 @property (nonatomic, readonly) double wallSeconds;
 @property (nonatomic, readonly) int exitCode;
 @property (nonatomic, readonly) BOOL captureComplete;
+/* gstrace bench only (0 otherwise): position in the combined order, and
+   the pair (block of two) this run belongs to. */
+@property (nonatomic, readonly) NSUInteger sequence, pair;
 /* Usable means: exit 0, capture complete, not interrupted, the bundle
    exists and its Info.plist matches the set's launch.  Otherwise `problem` says why. */
 @property (nonatomic, readonly) BOOL usable;
@@ -48,6 +57,8 @@ extern NSString * const GSPRunSetFileName;  /* RunSet.plist */
 @property (nonatomic, readonly) NSUInteger requestedRuns, warmupRuns;
 @property (nonatomic, readonly, copy) NSArray *runs;         /* GSPRunSetRun, by index */
 @property (nonatomic, readonly, copy) NSArray *usableRuns;
+/* The Bench dictionary of an interleaved set (nil for record --repeat). */
+@property (nonatomic, readonly, copy) NSDictionary *bench;
 
 /* Loaded on first use and kept. */
 - (GSPTrace *) traceForRun: (GSPRunSetRun *)run error: (NSError **)error;
@@ -61,6 +72,11 @@ extern NSString * const GSPRunSetFileName;  /* RunSet.plist */
                     launch: (NSDictionary *)launch requested: (NSUInteger)requested
                     warmup: (NSUInteger)warmup keepGoing: (BOOL)keepGoing
                       runs: (NSArray *)runs error: (NSError **)error;
+/* The same, with a Bench dictionary (nil: none). */
++ (BOOL) writeRunSetAtPath: (NSString *)path identifier: (NSString *)identifier
+                    launch: (NSDictionary *)launch requested: (NSUInteger)requested
+                    warmup: (NSUInteger)warmup keepGoing: (BOOL)keepGoing
+                      runs: (NSArray *)runs bench: (NSDictionary *)bench error: (NSError **)error;
 /* The bundle path a run is recorded to (run 1 is the set itself). */
 + (NSString *) pathForRun: (NSUInteger)index inRunSet: (NSString *)path;
 @end

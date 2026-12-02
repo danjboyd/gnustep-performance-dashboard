@@ -20,6 +20,7 @@ run_set_error(NSString *message)
 @property (nonatomic) double wallSeconds;
 @property (nonatomic) int exitCode;
 @property (nonatomic) BOOL captureComplete;
+@property (nonatomic) NSUInteger sequence, pair;
 @property (nonatomic) BOOL usable;
 @property (nonatomic, copy) NSString *problem;
 @property (nonatomic, strong) GSPTrace *trace;
@@ -42,13 +43,13 @@ launch_checks(void)
 @implementation GSPRunSet
 {
   NSString *_path, *_identifier;
-  NSDictionary *_launch;
+  NSDictionary *_launch, *_bench;
   NSUInteger _requestedRuns, _warmupRuns;
   NSArray *_runs;
 }
 
 @synthesize path = _path, identifier = _identifier, launch = _launch,
-  requestedRuns = _requestedRuns, warmupRuns = _warmupRuns, runs = _runs;
+  requestedRuns = _requestedRuns, warmupRuns = _warmupRuns, runs = _runs, bench = _bench;
 
 + (BOOL) isRunSetAtPath: (NSString *)path
 {
@@ -97,6 +98,7 @@ launch_checks(void)
   set->_launch = [launch copy];
   set->_requestedRuns = [plist[@"RequestedRuns"] unsignedIntegerValue];
   set->_warmupRuns = [plist[@"WarmupRuns"] unsignedIntegerValue];
+  set->_bench = [plist[@"Bench"] isKindOfClass: [NSDictionary class]] ? [plist[@"Bench"] copy] : nil;
 
   NSMutableArray *runs = [NSMutableArray array];
   NSFileManager *fm = [NSFileManager defaultManager];
@@ -116,6 +118,8 @@ launch_checks(void)
       run.wallSeconds = [e[@"WallSeconds"] doubleValue];
       run.exitCode = e[@"ExitCode"] ? [e[@"ExitCode"] intValue] : -1;
       run.captureComplete = [e[@"Capture"] isEqual: @"complete"];
+      run.sequence = [e[@"Sequence"] isKindOfClass: [NSNumber class]] ? [e[@"Sequence"] unsignedIntegerValue] : 0;
+      run.pair = [e[@"Pair"] isKindOfClass: [NSNumber class]] ? [e[@"Pair"] unsignedIntegerValue] : 0;
       if (!run.problem)
         {
           NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
@@ -185,11 +189,22 @@ launch_checks(void)
                     warmup: (NSUInteger)warmup keepGoing: (BOOL)keepGoing
                       runs: (NSArray *)runs error: (NSError **)error
 {
-  NSDictionary *plist = @{
+  return [self writeRunSetAtPath: path identifier: identifier launch: launch requested: requested
+                          warmup: warmup keepGoing: keepGoing runs: runs bench: nil error: error];
+}
+
++ (BOOL) writeRunSetAtPath: (NSString *)path identifier: (NSString *)identifier
+                    launch: (NSDictionary *)launch requested: (NSUInteger)requested
+                    warmup: (NSUInteger)warmup keepGoing: (BOOL)keepGoing
+                      runs: (NSArray *)runs bench: (NSDictionary *)bench error: (NSError **)error
+{
+  NSMutableDictionary *plist = [@{
     @"RunSetKind": GSPRunSetKind, @"FormatVersion": @1, @"Identifier": identifier,
     @"RecorderVersion": [NSString stringWithUTF8String: PD_PRODUCT_VERSION],
     @"Launch": launch ?: @{}, @"RequestedRuns": @(requested), @"WarmupRuns": @(warmup),
-    @"KeepGoing": @(keepGoing), @"Runs": runs ?: @[]};
+    @"KeepGoing": @(keepGoing), @"Runs": runs ?: @[]} mutableCopy];
+  if (bench)
+    plist[@"Bench"] = bench;
   NSData *data = [NSPropertyListSerialization dataWithPropertyList: plist
     format: NSPropertyListXMLFormat_v1_0 options: 0 error: error];
   return data && [data writeToFile: [path stringByAppendingPathComponent: GSPRunSetFileName]

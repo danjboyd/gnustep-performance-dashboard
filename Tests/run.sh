@@ -421,6 +421,73 @@ check "diff --group-by on a non-signpost kind is a usage error" "[ $? = 2 ]"
 "$GSTRACE" report "$OUT/httpish-before.gstrace" signposts --rollup --group-by route >/dev/null 2>&1
 check "an unknown --group-by is a usage error" "[ $? = 2 ]"
 
+# gstrace bench: the two commands interleaved (abba by default), compared
+# pair by pair.  drift gets 1% slower every run, whichever side it is on: abba
+# cancels that, alternate leaves +1% (B always one run later), and two
+# sequential run sets leave about +5%.
+cc -O2 -I"$ROOT/Runtime/include" "$ROOT/Tests/fixtures/drift.c" -o "$OUT/drift" \
+  -L"$ROOT/Runtime/obj" -lgsperf -Wl,-rpath,"$ROOT/Runtime/obj" || exit 1
+bench_drift() {   # bench_drift <name> <bench options...> -- <before> --vs <after>
+  bench_name=$1; shift
+  rm -f "$OUT/drift-$bench_name.count"
+  "$GSTRACE" bench --pairs 5 --warmup 0 --force --output "$OUT/bench-$bench_name" \
+    --instrument points-of-interest --kind signposts --env DRIFT_FILE="$OUT/drift-$bench_name.count" "$@" \
+    >"$OUT/bench-$bench_name.txt" 2>"$OUT/bench-$bench_name.err"
+}
+work_pct() { grep 'drift / PointsOfInterest / Work' "$1" | grep -o -E -- '-?[0-9.]+%' | tail -1 | tr -d '%'; }
+bench_drift abba --order abba -- "$OUT/drift" --vs "$OUT/drift"
+check "bench --order abba: a steady 1%/run drift cancels (paired change within 0.4%)" \
+  "grep -q '^Paired comparison' '$OUT/bench-abba.txt' && awk -v p=\$(work_pct '$OUT/bench-abba.txt') 'BEGIN { exit !(p > -0.4 && p < 0.4) }'"
+bench_drift alternate --order alternate -- "$OUT/drift" --vs "$OUT/drift"
+check "bench --order alternate: the same drift leaves about +1%" \
+  "awk -v p=\$(work_pct '$OUT/bench-alternate.txt') 'BEGIN { exit !(p > 0.6 && p < 1.4) }'"
+rm -f "$OUT/drift-seq.count"
+for side in before after; do
+  record drift-seq-$side --repeat 5 --warmup 0 --instrument points-of-interest \
+    --env DRIFT_FILE="$OUT/drift-seq.count" --launch "$OUT/drift"
+done
+"$GSTRACE" diff "$OUT/drift-seq-before.gstrace" "$OUT/drift-seq-after.gstrace" --kind signposts \
+  >"$OUT/drift-seq.txt" 2>/dev/null
+check "two sequential run sets show the drift, about +5%" \
+  "awk -v p=\$(work_pct '$OUT/drift-seq.txt') 'BEGIN { exit !(p > 4 && p < 6) }'"
+check "bench run sets: one Bench identifier, roles, and abba Sequence/Pair numbering" "python3 -c '
+import plistlib, sys
+a = plistlib.load(open(sys.argv[1] + \"/before.gstrace/RunSet.plist\", \"rb\"))
+b = plistlib.load(open(sys.argv[1] + \"/after.gstrace/RunSet.plist\", \"rb\"))
+order = sorted([(r[\"Sequence\"], \"A\", r[\"Pair\"]) for r in a[\"Runs\"]] + [(r[\"Sequence\"], \"B\", r[\"Pair\"]) for r in b[\"Runs\"]])
+ok = (a[\"Bench\"][\"Identifier\"] == b[\"Bench\"][\"Identifier\"] and a[\"Bench\"][\"Role\"] == \"before\"
+      and b[\"Bench\"][\"Role\"] == \"after\" and a[\"Bench\"][\"Order\"] == \"abba\"
+      and \"\".join(x[1] for x in order) == \"ABBAABBAAB\" and [x[2] for x in order] == [1,1,2,2,3,3,4,4,5,5])
+sys.exit(0 if ok else 1)
+' '$OUT/bench-abba'"
+# A real 3% slowdown on the after side, on top of the drift: paired abba
+# catches it at --fail-above 2 and names the row.
+bench_drift slow --order abba --fail-above 2 -- "$OUT/drift" --vs /usr/bin/env DRIFT_SLOWDOWN_PERCENT=3 "$OUT/drift"
+check "bench gates a 3% slowdown under drift at --fail-above 2 (exit 1, row named)" \
+  "[ $? = 1 ] && grep -q 'drift / PointsOfInterest / Work' '$OUT/bench-slow.err' && awk -v p=\$(work_pct '$OUT/bench-slow.txt') 'BEGIN { exit !(p > 2.5 && p < 3.5) }'"
+bench_drift rand1 --order random --seed 7 --pairs 4 -- "$OUT/drift" --vs "$OUT/drift"
+bench_drift rand2 --order random --seed 7 --pairs 4 -- "$OUT/drift" --vs "$OUT/drift"
+check "bench --order random --seed: the order is recorded and reproducible" "python3 -c '
+import plistlib, sys
+def order(d):
+    a = plistlib.load(open(d + \"/before.gstrace/RunSet.plist\", \"rb\"))
+    b = plistlib.load(open(d + \"/after.gstrace/RunSet.plist\", \"rb\"))
+    return a[\"Bench\"][\"Seed\"], \"\".join(x[1] for x in sorted([(r[\"Sequence\"], \"A\") for r in a[\"Runs\"]] + [(r[\"Sequence\"], \"B\") for r in b[\"Runs\"]]))
+x, y = order(sys.argv[1]), order(sys.argv[2])
+sys.exit(0 if x == y and x[0] == 7 and len(x[1]) == 8 else 1)
+' '$OUT/bench-rand1' '$OUT/bench-rand2'"
+"$GSTRACE" diff "$OUT/bench-abba/before.gstrace" "$OUT/bench-abba/after.gstrace" --kind signposts --unpaired \
+  >"$OUT/bench-unpaired.txt" 2>/dev/null
+check "diff --unpaired on bench sets gives the run-set view" "grep -q '^Run-set comparison' '$OUT/bench-unpaired.txt'"
+"$GSTRACE" bench -- "$OUT/drift" >/dev/null 2>&1
+check "bench without --vs is a usage error" "[ $? = 2 ]"
+"$GSTRACE" bench -- "$OUT/drift" --vs >/dev/null 2>&1
+check "bench with an empty side is a usage error" "[ $? = 2 ]"
+"$GSTRACE" diff "$OUT/drift-seq-before.gstrace" "$OUT/drift-seq-after.gstrace" --paired >/dev/null 2>&1
+check "diff --paired on sets that are not from one bench is a usage error" "[ $? = 2 ]"
+"$GSTRACE" diff "$OUT/bench-abba/before.gstrace" "$OUT/bench-alternate/after.gstrace" --paired >/dev/null 2>&1
+check "diff --paired on sets from two different benches is a usage error" "[ $? = 2 ]"
+
 # --within: restrict call trees to time inside matching intervals on the
 # same thread.  "Where do /db requests wait" is the shared NSLock under
 # query_database; /json requests never take that path.

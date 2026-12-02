@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `gstrace bench [options] -- <before...> --vs <after...>` records two
+  commands interleaved (abba by default; alternate or seeded random) into
+  two run sets that share a Bench identifier, then diffs them pair by pair.
+  The paired change is the Hodges-Lehmann estimate of the per-pair
+  differences. A steady drift cancels: on a fixture drifting 1% per run,
+  abba shows 0.0%, alternate +1.0%, and sequential run sets +4.9%.
+  `diff --paired`/`--unpaired` choose the comparison for bench sets.
 - The app has a Thread States lane: one row per thread, with sleeping time
   coloured by wait kind (lock, socket/poll, sleep, other) where blocked
   observations exist, plus a legend and hover details. The timeline's tracks
