@@ -29,6 +29,10 @@
   its ELF header and shown by `gstrace info`.
 - The agent reads its settings straight from the environment, so settings
   such as `GSP_LEAK_EXPLAIN` also take effect inside a bash target.
+- Source lines on Linux use `llvm-addr2line` when installed (override with
+  `GSP_ADDR2LINE`): binutils `addr2line` 2.44 misnames a header `static inline`
+  in clang DWARF 5 builds after its caller. `make -C Runtime` with no target
+  builds the runtime instead of only creating `obj/`.
 - `gstrace export --format collapsed --table allocations` folds allocation
   stacks weighted by total allocated bytes (every allocation in the
   recording, freed or not).

@@ -34,7 +34,13 @@ including when N is 0; each such sample is flagged in the trace. For CPU-bound c
 it is usually zero; for allocation-heavy code it is roughly the share of time
 spent in the allocator. Those samples keep full callers only where code is
 built with `-fno-omit-frame-pointer`.
-`addr2line` from binutils enables source-line lookup. Stripped binaries can
+`addr2line` enables source-line lookup: on Linux `llvm-addr2line` when it is
+installed (`/usr/bin/llvm-addr2line`, a versioned `llvm-addr2line-N` or
+`/usr/lib/llvm-N/bin`, newest first), otherwise binutils' `/usr/bin/addr2line`.
+Prefer LLVM's for clang-built code: binutils `addr2line` 2.44 and earlier drops
+an inlined function whose code is split into several ranges (DWARF 5, clang's
+default), so a `static inline` from a header is shown under its caller's
+name. `GSP_ADDR2LINE=/absolute/path` chooses the tool. Stripped binaries can
 still expose Objective-C method names, but that is not a replacement for
 keeping the matching executable and debug files.
 
@@ -241,8 +247,13 @@ and call-tree filters. Each sample or allocation contributes self weight only
 to its leaf after those filters. Unknown locations remain explicit buckets;
 no source line is guessed from a nearby symbol. Optimized builds can move or
 combine instructions, so line attribution follows their DWARF mappings.
+Instructions the compiler maps to line 0 (code merged from several lines,
+common at `-O2`; about a fifth of the line rows in a clang `-O2` build) have no
+source line, so their samples show `[source unavailable]` even though the
+function's other lines resolve.
 
-Source lookup uses a persistent `addr2line -a -i -f -C` session per image,
+Source lookup uses a persistent `addr2line -a -i -f -C` session per image
+(either tool),
 with at most 32 persistent helpers, and caches answers by recorded image
 identity, verified local debug-file identity and offset. Helpers have bounded
 response size and read time; missing tools/debug information or broken helpers

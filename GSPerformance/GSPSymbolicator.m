@@ -1183,8 +1183,9 @@ is_agent(GSPSymbol *s)
   return [self symbolForAddress: address];
 }
 
-/* addr2line on Linux; on Windows llvm-addr2line (MSYS2's clang ships it)
-   or binutils' addr2line from PATH.  */
+/* On Linux llvm-addr2line when installed, else binutils addr2line;
+   GSP_ADDR2LINE (an absolute path) chooses one.  On Windows llvm-addr2line
+   (MSYS2's clang ships it) or binutils' addr2line from PATH.  */
 + (NSString *) executableSearchPathInEnvironment: (NSDictionary *)environment
 {
   NSString *path = environment[@"PATH"];
@@ -1226,8 +1227,36 @@ is_agent(GSPSymbol *s)
                 break;
             }
 #else
-          if ([fm isExecutableFileAtPath: @"/usr/bin/addr2line"])
-            path = @"/usr/bin/addr2line";
+          /* llvm-addr2line first: binutils addr2line (2.44 and earlier)
+             drops an inlined subroutine whose ranges are a DWARF 5 range
+             list (clang's default) and gives its line to the caller, so a
+             header inline takes its caller's name.  */
+          NSMutableArray *candidates = [NSMutableArray arrayWithObject: @"/usr/bin/llvm-addr2line"];
+          /* Versioned installs, newest first: [version, path] pairs. */
+          NSMutableArray *versioned = [NSMutableArray array];
+          for (NSString *name in [fm contentsOfDirectoryAtPath: @"/usr/bin" error: NULL])
+            if ([name hasPrefix: @"llvm-addr2line-"])
+              [versioned addObject: @[[name substringFromIndex: 15],
+                [@"/usr/bin" stringByAppendingPathComponent: name]]];
+          for (NSString *name in [fm contentsOfDirectoryAtPath: @"/usr/lib" error: NULL])
+            if ([name hasPrefix: @"llvm-"])
+              [versioned addObject: @[[name substringFromIndex: 5],
+                [NSString stringWithFormat: @"/usr/lib/%@/bin/llvm-addr2line", name]]];
+          [versioned sortUsingComparator: ^NSComparisonResult(NSArray *a, NSArray *b) {
+            return [b[0] compare: a[0] options: NSNumericSearch];
+          }];
+          for (NSArray *pair in versioned)
+            [candidates addObject: pair[1]];
+          [candidates addObject: @"/usr/bin/addr2line"];
+          NSString *chosen = [[[NSProcessInfo processInfo] environment] objectForKey: @"GSP_ADDR2LINE"];
+          if ([chosen isAbsolutePath])
+            candidates = [NSMutableArray arrayWithObject: chosen];
+          for (NSString *c in candidates)
+            if ([fm isExecutableFileAtPath: c])
+              {
+                path = c;
+                break;
+              }
 #endif
         }
     }

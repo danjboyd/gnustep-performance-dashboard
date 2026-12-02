@@ -135,6 +135,38 @@ physical=native_top[('--physical-frames',)]
 assert physical==moved_top[('--physical-frames',)],(physical,moved_top)
 assert not any('[inline]' in row['symbol'] for row in physical),physical
 assert [(r['symbol'],r['self'],r['total']) for r in physical]==[('real_caller',10,10)],physical
+# A static inline defined in a header, inlined by clang -O2 with DWARF 5
+# ranges (Trellis's TRChildStyle). binutils addr2line 2.44 drops that frame
+# and names its header line after the caller; the symbolicator prefers
+# llvm-addr2line, which reads the range list.
+llvm_tools=[t for t in ['/usr/bin/llvm-addr2line',*sorted(Path('/usr/bin').glob('llvm-addr2line-*')),
+                        *sorted(Path('/usr/lib').glob('llvm-*/bin/llvm-addr2line'))] if os.access(t,os.X_OK)]
+if not llvm_tools or not os.access('/usr/bin/clang',os.X_OK):
+    print('SKIP header inline naming: needs clang and llvm-addr2line', flush=True)
+else:
+    header_image=out/'header-inline'
+    run(['/usr/bin/clang','-O2','-gdwarf-5','-no-pie',ROOT/'Tests/fixtures/header-inline/layout.c',
+         ROOT/'Tests/fixtures/header-inline/storage.c','-o',header_image])
+    header_names={row.split()[-1]:int(row.split()[0],16) for row in run(['nm','--defined-only',header_image]).splitlines() if len(row.split())>=3}
+    body=run(['objdump','-d','--no-show-raw-insn',header_image]).split('<layout_node>:',1)[1].split('\n\n',1)[0].splitlines()
+    call=next(i for i,row in enumerate(body) if 'call' in row and '<style_storage>' in row)
+    header_return=int(body[call+1].split(':')[0],16)
+    header_trace=out/'header-inline.gstrace'
+    trace(header_trace,header_image,[header_names['style_storage']],caller=header_return)
+    def header_tree(tool):
+        env=dict(os.environ,GSP_ADDR2LINE=str(tool))
+        return run([CLI,'report',header_trace,'calltree','--lines'],env=env)
+    text=header_tree(llvm_tools[0])
+    rows=[row for row in text.splitlines() if '[inline]' in row]
+    assert len(rows)==2 and 'layout_flex [inline]' in rows[0] and 'layout.c:6' in rows[0],text
+    assert 'child_style [inline]' in rows[1] and 'style.h:12' in rows[1],text
+    assert text.index('layout_node') < text.index('layout_flex [inline]') < text.index('child_style [inline]') < text.index('style_storage'),text
+    # Control: binutils on the same trace, which shows the reported failure
+    # while that bug lasts (printed, not asserted, so a fixed binutils passes).
+    if os.access('/usr/bin/addr2line',os.X_OK):
+        control=header_tree('/usr/bin/addr2line')
+        print('header inline under binutils addr2line:',
+              'misnamed (known binutils limit)' if 'child_style [inline]' not in control else 'named', flush=True)
 # Compile a small framework consumer for protocol lifetime and timing probes.
 flags=shlex.split(run(['gnustep-config','--objc-flags']))
 libs=shlex.split(run(['gnustep-config','--base-libs']))

@@ -207,7 +207,10 @@ static NSTimeInterval defaultFirstTimeout = 30, defaultLaterTimeout = 3;
             {
               NSString *unknownFunction = [self readLineBefore: deadline];
               NSString *unknownLine = [self readLineBefore: deadline];
-              if (![unknownFunction isEqual: @"??"] || ![unknownLine hasPrefix: @"??:"])
+              /* binutils prints ?? for the marker; llvm-addr2line names
+                 the nearest symbol (such as _end).  Either way it has no
+                 source line.  */
+              if (!unknownFunction || ![unknownLine hasPrefix: @"??:"])
                 { [self close]; return nil; }
               if (_oneShot)
                 {
