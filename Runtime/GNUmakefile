@@ -22,6 +22,10 @@ AGENT_SRCS = gsp_runtime.c gsp_unwind.c gsp_sampler.c gsp_alloc.c \
 AGENT_OBJS = $(AGENT_SRCS:%.c=$(OBJDIR)/%.o)
 API_OBJS = $(OBJDIR)/gsp_signpost_api.o
 
+# `make -C Runtime` with no target builds everything (all is defined below,
+# per platform); without this the first rule, $(OBJDIR), was the default.
+.DEFAULT_GOAL := all
+
 UNAME := $(shell uname -s 2>/dev/null)
 WINDOWS := $(findstring MINGW,$(UNAME))$(findstring MSYS,$(UNAME))
 
