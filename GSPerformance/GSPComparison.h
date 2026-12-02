@@ -70,6 +70,11 @@ typedef NS_ENUM(NSInteger, GSPComparisonKind)
    (a row new in after counts as over); for run-set rows it must also be
    outside noise: |delta| > noiseK x spread.  Plain rows ignore noiseK. */
 + (BOOL) row: (GSPComparisonRow *)row regressesAbove: (double)percent noiseK: (double)noiseK;
+/* The same, also requiring the change (after - before, in the row's unit:
+   seconds or bytes) to exceed `absolute`; NAN disables that floor.  All
+   gates must pass: percent, absolute floor, and (run sets) the noise test. */
++ (BOOL) row: (GSPComparisonRow *)row regressesAbove: (double)percent absolute: (double)absolute
+      noiseK: (double)noiseK;
 + (BOOL) kindFromString: (NSString *)s kind: (GSPComparisonKind *)kind;
 /* Row keys for GSPCompareSignposts: nil or "name" (default), "message", or
    "message-prefix:<sep>", as for GSPSignpostRollupAnalysis. */

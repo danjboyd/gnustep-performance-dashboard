@@ -1288,6 +1288,22 @@ top_rows(GSPCallTree *tree)
                              [[GSPComparison compare: t with: after kind: GSPCompareSignposts].firstObject after], 1e-12);
 }
 
+- (void) testAbsoluteFloorJoinsThePercentGate
+{
+  GSPComparisonRow *row = [GSPComparisonRow new];
+  row.before = 180e-6; row.after = 230e-6;   /* +27.8%, +50 us */
+  XCTAssertTrue([GSPComparison row: row regressesAbove: 20 noiseK: 3]);
+  XCTAssertTrue([GSPComparison row: row regressesAbove: 20 absolute: NAN noiseK: 3]);
+  XCTAssertFalse([GSPComparison row: row regressesAbove: 20 absolute: 0.5e-3 noiseK: 3]);
+  XCTAssertTrue([GSPComparison row: row regressesAbove: 20 absolute: 40e-6 noiseK: 3]);
+  XCTAssertFalse([GSPComparison row: row regressesAbove: 30 absolute: 40e-6 noiseK: 3]);
+  row.before = 8e-3; row.after = 16e-3;      /* +100%, +8 ms */
+  XCTAssertTrue([GSPComparison row: row regressesAbove: 20 absolute: 0.5e-3 noiseK: 3]);
+  row.before = 0; row.after = 0.2e-3;        /* new row: the floor still applies */
+  XCTAssertFalse([GSPComparison row: row regressesAbove: 20 absolute: 0.5e-3 noiseK: 3]);
+  XCTAssertTrue([GSPComparison row: row regressesAbove: 20 absolute: 0.1e-3 noiseK: 3]);
+}
+
 - (void) testSignpostMatching
 {
   TraceBuilder *b = named_builder();

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `gstrace diff --fail-above-abs <value><unit>` (for example `0.5ms` or
+  `64KiB`) also requires each gated change to exceed an absolute amount, so
+  sub-millisecond routes do not fail on large percentages of tiny changes.
+  It works for single traces and run sets, where the noise test still
+  applies, and the gate's error names the rows that failed.
 - Blocked stacks (`--wall-threads blocked`): the per-pass budget of new
   stack walks now follows demand (`GSP_BLOCKED_UNWIND_BUDGET` is the base,
   `GSP_BLOCKED_UNWIND_MAX` the ceiling, default 64), and each pass stops

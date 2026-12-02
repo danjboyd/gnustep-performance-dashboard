@@ -107,6 +107,7 @@ usage(void)
       @"  diff <before> <after> [--kind cpu|allocations|leaks|signposts|files|network]\n"
       @"       [--limit n] [--fail-above percent]   compare two traces (exit 1 above the limit)\n"
       @"       [--group-by name|message|message-prefix:<sep>]   signposts: rows per interval message\n"
+      @"       [--fail-above-abs <value><unit>]   also require the change to exceed this (0.5ms, 64KiB)\n"
       @"       [--noise-k k] [--run n]   run sets: medians, gate also needs |change| > k x noise\n"
       @"                            (default k 3; exit 3 with fewer than 3 usable runs a side)\n"
       @"\n"
@@ -2159,9 +2160,33 @@ format_run_row(GSPComparisonKind kind, GSPComparisonRow *r)
 }
 
 /* Exit: 0 pass, 1 gated regression or load failure, 3 too few usable runs. */
+/* --fail-above-abs: a number with a unit, in seconds for time kinds or
+   bytes for byte kinds.  NAN and *ok = NO on a malformed or mismatched value. */
+static double
+parse_absolute(NSString *text, BOOL time, BOOL *ok)
+{
+  *ok = NO;
+  const char *c = [text UTF8String];
+  char *rest = NULL;
+  double v = strtod(c, &rest);
+  if (rest == c || !isfinite(v) || v < 0)
+    return NAN;
+  NSString *unit = [[NSString stringWithUTF8String: rest]
+    stringByTrimmingCharactersInSet: [NSCharacterSet whitespaceCharacterSet]];
+  NSDictionary *units = time
+    ? @{@"ns": @1e-9, @"us": @1e-6, @"\u00b5s": @1e-6, @"ms": @1e-3, @"s": @1.0}
+    : @{@"B": @1.0, @"KB": @1024.0, @"KiB": @1024.0, @"MB": @1048576.0, @"MiB": @1048576.0,
+        @"GB": @1073741824.0, @"GiB": @1073741824.0};
+  NSNumber *scale = units[unit];
+  if (!scale)
+    return NAN;
+  *ok = YES;
+  return v * [scale doubleValue];
+}
+
 static int
 diff_run_sets(NSArray *before, NSArray *after, GSPComparisonKind kind, NSUInteger limit,
-              double threshold, double noiseK)
+              double threshold, double absolute, double noiseK)
 {
   BOOL gating = !isnan(threshold);
   if (before.count == 0 || after.count == 0 || (gating && (before.count < 3 || after.count < 3)))
@@ -2184,8 +2209,12 @@ diff_run_sets(NSArray *before, NSArray *after, GSPComparisonKind kind, NSUIntege
        @"Sets recorded sequentially; between-set drift is not modelled, so keep --fail-above at or above it.\n",
        (unsigned long)before.count, (unsigned long)after.count]);
   if (gating)
-    out([NSString stringWithFormat: @"Gate: %@ more than %.1f%% AND noise above %.1f.\n",
-         kind == GSPCompareSignposts ? @"any interval p95 grew" : @"the total grew", threshold, noiseK]);
+    out([NSString stringWithFormat: @"Gate: %@ more than %.1f%%%@ AND noise above %.1f.\n",
+         kind == GSPCompareSignposts ? @"any interval p95 grew" : @"the total grew", threshold,
+         isnan(absolute) ? @"" : [NSString stringWithFormat: @" AND by more than %@",
+           [GSPComparison kindIsTime: kind] ? GSPFormatDuration(absolute)
+                                            : [GSPAllocationAnalysis formatBytes: (uint64_t)absolute]],
+         noiseK]);
   out([NSString stringWithFormat: @"%11@ %10@ %11@ %10@ %12@ %8@ %6@  %@\n",
        @"Before med", @"+-MAD", @"After med", @"+-MAD", @"Change", @"%", @"noise", @"Name"]);
   BOOL failed = NO;
@@ -2195,13 +2224,18 @@ diff_run_sets(NSArray *before, NSArray *after, GSPComparisonKind kind, NSUIntege
       total = [GSPComparison totalForRuns: before with: after kind: kind];
       total.name = @"(total)";
       out(format_run_row(kind, total));
-      failed = [GSPComparison row: total regressesAbove: threshold noiseK: noiseK];
+      failed = [GSPComparison row: total regressesAbove: threshold absolute: absolute noiseK: noiseK];
     }
   NSUInteger shown = 0;
+  NSMutableArray *failing = [NSMutableArray array];
   for (GSPComparisonRow *r in [GSPComparison compareRuns: before with: after kind: kind])
     {
-      if (kind == GSPCompareSignposts && [GSPComparison row: r regressesAbove: threshold noiseK: noiseK])
-        failed = YES;
+      if (kind == GSPCompareSignposts
+          && [GSPComparison row: r regressesAbove: threshold absolute: absolute noiseK: noiseK])
+        {
+          failed = YES;
+          [failing addObject: [NSString stringWithFormat: @"%@ (%+.1f%%, noise %.1f)", r.name, r.percentChange, r.noise]];
+        }
       if (shown++ < limit)   /* the signpost gate still examines every row */
         out(format_run_row(kind, r));
     }
@@ -2211,8 +2245,9 @@ diff_run_sets(NSArray *before, NSArray *after, GSPComparisonKind kind, NSUIntege
         err([NSString stringWithFormat: @"total median grew by %.1f%% (more than %.1f%%) and is %.1f x the noise (more than %.1f)",
              total.percentChange, threshold, total.noise, noiseK]);
       else
-        err([NSString stringWithFormat: @"a signpost p95 median grew by more than %.1f%% and more than %.1f x the noise",
-             threshold, noiseK]);
+        err([NSString stringWithFormat: @"a signpost p95 median grew by more than %.1f%%%@ and more than %.1f x the noise: %@",
+             threshold, isnan(absolute) ? @"" : [NSString stringWithFormat: @", by more than %@,", GSPFormatDuration(absolute)],
+             noiseK, [failing componentsJoinedByString: @"; "]]);
       return 1;
     }
   return 0;
@@ -2223,9 +2258,9 @@ cmd_diff(NSArray *args)
 {
   NSString *kindName = @"cpu";
   NSUInteger limit = 25;
-  double threshold = NAN, noiseK = 3;
+  double threshold = NAN, noiseK = 3, absolute = NAN;
   NSUInteger runIndex = 0;
-  NSString *groupBy = nil;
+  NSString *groupBy = nil, *absoluteText = nil;
   NSMutableArray *paths = [NSMutableArray array];
 
   for (NSUInteger i = 0; i < [args count]; i++)
@@ -2234,6 +2269,7 @@ cmd_diff(NSArray *args)
       NSString *v = i + 1 < [args count] ? [args objectAtIndex: i + 1] : nil;
       if ([a isEqual: @"--kind"] && v) { kindName = v; i++; }
       else if ([a isEqual: @"--group-by"] && v) { groupBy = v; i++; }
+      else if ([a isEqual: @"--fail-above-abs"] && v) { absoluteText = v; i++; }
       else if ([a isEqual: @"--limit"] && v) { limit = (NSUInteger)[v intValue]; i++; }
       else if ([a isEqual: @"--fail-above"] && v) { threshold = [v doubleValue]; i++; }
       else if ([a isEqual: @"--noise-k"] && v)
@@ -2253,7 +2289,7 @@ cmd_diff(NSArray *args)
   GSPComparisonKind kind;
   if ([paths count] != 2 || ![GSPComparison kindFromString: kindName kind: &kind])
     {
-      err(@"diff <before.gstrace> <after.gstrace> [--kind cpu|allocations|leaks|signposts|files|network] [--limit n] [--fail-above percent] [--noise-k k] [--run n] [--group-by name|message|message-prefix:<sep>]");
+      err(@"diff <before.gstrace> <after.gstrace> [--kind cpu|allocations|leaks|signposts|files|network] [--limit n] [--fail-above percent [--fail-above-abs 0.5ms|64KiB]] [--noise-k k] [--run n] [--group-by name|message|message-prefix:<sep>]");
       return 2;
     }
   if (groupBy && kind != GSPCompareSignposts)
@@ -2261,13 +2297,26 @@ cmd_diff(NSArray *args)
   if (groupBy && !GSPSignpostGroupingIsValid(groupBy))
     { err(@"--group-by must be name, message or message-prefix:<separator>"); return 2; }
   [GSPComparison setSignpostGrouping: groupBy];
+  if (absoluteText)
+    {
+      BOOL ok, time = [GSPComparison kindIsTime: kind];
+      if (isnan(threshold))
+        { err(@"--fail-above-abs needs --fail-above: a row fails only above both"); return 2; }
+      absolute = parse_absolute(absoluteText, time, &ok);
+      if (!ok)
+        {
+          err(time ? @"--fail-above-abs needs a time for this kind, such as 0.5ms (ns, us, ms, s)"
+                   : @"--fail-above-abs needs a size for this kind, such as 64KiB (B, KiB, MiB, GiB)");
+          return 2;
+        }
+    }
   BOOL beforeIsSet = NO, afterIsSet = NO;
   NSArray *beforeRuns = diff_side(paths[0], runIndex, @"Before", &beforeIsSet);
   NSArray *afterRuns = diff_side(paths[1], runIndex, @"After", &afterIsSet);
   if (beforeRuns == nil || afterRuns == nil)
     return 1;
   if (beforeIsSet || afterIsSet)
-    return diff_run_sets(beforeRuns, afterRuns, kind, limit, threshold, noiseK);
+    return diff_run_sets(beforeRuns, afterRuns, kind, limit, threshold, absolute, noiseK);
   GSPTrace *before = beforeRuns[0];
   GSPTrace *after = afterRuns[0];
   if (kind == GSPCompareLeaks
@@ -2297,8 +2346,8 @@ cmd_diff(NSArray *args)
       NSMutableArray *failing = [NSMutableArray array];
       for (GSPComparisonRow *row in [GSPComparison compare: before with: after kind: kind])
         {
-          BOOL regression = row.after > row.before && (row.before == 0 || row.percentChange > threshold);
-          if (!isnan(threshold) && regression)
+          BOOL regression = [GSPComparison row: row regressesAbove: threshold absolute: absolute noiseK: 0];
+          if (regression)
             {
               failed = YES;
               [failing addObject: [NSString stringWithFormat: @"%@ (%@)", row.name,
@@ -2311,8 +2360,9 @@ cmd_diff(NSArray *args)
             (unsigned long long)row.beforeCount, (unsigned long long)row.afterCount,
             GSPFormatDuration(row.beforeTotal), GSPFormatDuration(row.afterTotal), row.name]);
         }
-      if (failed) err([NSString stringWithFormat: @"a signpost p95 regression exceeds %.1f%% (new nonzero intervals also fail): %@",
-        threshold, [failing componentsJoinedByString: @"; "]]);
+      if (failed) err([NSString stringWithFormat: @"a signpost p95 regression exceeds %.1f%%%@ (new nonzero intervals also fail): %@",
+        threshold, isnan(absolute) ? @"" : [NSString stringWithFormat: @" and %@", GSPFormatDuration(absolute)],
+        [failing componentsJoinedByString: @"; "]]);
       return failed ? 1 : 0;
     }
   BOOL time = [GSPComparison kindIsTime: kind];
@@ -2335,10 +2385,12 @@ cmd_diff(NSArray *args)
       out([NSString stringWithFormat: @"%12@ %12@ %@%12@ %@  %@\n", fmt(r.before), fmt(r.after),
            r.delta < 0 ? @"-" : @"+", fmt(r.delta), pct, r.name]);
     }
-  if (!isnan(threshold) && !isnan(total.percentChange) && total.percentChange > threshold)
+  if (!isnan(threshold) && !isnan(total.percentChange) && total.percentChange > threshold
+      && (isnan(absolute) || total.after - total.before > absolute))
     {
-      err([NSString stringWithFormat: @"total grew by %.1f%%, more than %.1f%%",
-           total.percentChange, threshold]);
+      err([NSString stringWithFormat: @"total grew by %.1f%%, more than %.1f%%%@",
+           total.percentChange, threshold,
+           isnan(absolute) ? @"" : [NSString stringWithFormat: @", and by %@ (more than %@)", fmt(total.delta), fmt(absolute)]]);
       return 1;
     }
   return 0;

@@ -367,7 +367,15 @@ fill_run_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double quan
 
 + (BOOL) row: (GSPComparisonRow *)row regressesAbove: (double)percent noiseK: (double)noiseK
 {
+  return [self row: row regressesAbove: percent absolute: NAN noiseK: noiseK];
+}
+
++ (BOOL) row: (GSPComparisonRow *)row regressesAbove: (double)percent absolute: (double)absolute
+      noiseK: (double)noiseK
+{
   if (isnan(percent) || !(row.after > row.before))
+    return NO;
+  if (!isnan(absolute) && !(row.after - row.before > absolute))
     return NO;
   if (row.before != 0 && !(row.percentChange > percent))
     return NO;

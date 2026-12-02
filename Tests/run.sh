@@ -396,6 +396,24 @@ for route, v in by.items():
   --group-by message --fail-above 50 >"$OUT/httpish-route-diff.txt" 2>"$OUT/httpish-route-diff.err"
 check "diff --kind signposts --group-by message gates per route: /db fails, /json does not" \
   "[ $? = 1 ] && grep -q 'Request / /db (+' '$OUT/httpish-route-diff.err' && ! grep -q 'Request / /json (' '$OUT/httpish-route-diff.err'"
+"$GSTRACE" diff "$OUT/httpish-before.gstrace" "$OUT/httpish-after.gstrace" --kind signposts \
+  --group-by message --fail-above 5 --fail-above-abs 0.5ms >/dev/null 2>"$OUT/httpish-route-abs.err"
+check "--fail-above-abs 0.5ms: /db still fails, sub-millisecond routes do not" \
+  "[ $? = 1 ] && grep -q 'Request / /db (+' '$OUT/httpish-route-abs.err' && ! grep -q -E 'Request / /(file|json) \\(' '$OUT/httpish-route-abs.err'"
+"$GSTRACE" diff "$OUT/httpish-before.gstrace" "$OUT/httpish-after.gstrace" --kind signposts \
+  --group-by message --fail-above 5 --fail-above-abs 1KiB >/dev/null 2>&1
+check "--fail-above-abs with a size on a time kind is a usage error" "[ $? = 2 ]"
+"$GSTRACE" diff "$OUT/httpish-before.gstrace" "$OUT/httpish-after.gstrace" --kind signposts --fail-above-abs 1ms >/dev/null 2>&1
+check "--fail-above-abs without --fail-above is a usage error" "[ $? = 2 ]"
+for side in before after; do
+  db_us=2000; [ $side = after ] && db_us=4000
+  record httpish-set-$side --repeat 3 --warmup 0 --instrument points-of-interest --env HTTPISH_SIGNPOSTS=1 \
+    --env HTTPISH_DB_US=$db_us --launch "$OUT/httpish" 0.7 3 4
+done
+"$GSTRACE" diff "$OUT/httpish-set-before.gstrace" "$OUT/httpish-set-after.gstrace" --kind signposts \
+  --group-by message --fail-above 10 --fail-above-abs 0.5ms >"$OUT/httpish-set-abs.txt" 2>"$OUT/httpish-set-abs.err"
+check "run sets: --group-by and --fail-above-abs gate per route, after the noise test (/db only)" \
+  "[ $? = 1 ] && grep -q 'AND by more than 500.00' '$OUT/httpish-set-abs.txt' && grep -q 'Request / /db (+' '$OUT/httpish-set-abs.err' && ! grep -q -E 'Request / /(file|json) \\(' '$OUT/httpish-set-abs.err'"
 "$GSTRACE" report "$OUT/httpish-before.gstrace" signposts --group-by message >/dev/null 2>&1
 check "--group-by without --rollup is a usage error" "[ $? = 2 ]"
 "$GSTRACE" diff "$OUT/httpish-before.gstrace" "$OUT/httpish-after.gstrace" --group-by message >/dev/null 2>&1

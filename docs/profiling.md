@@ -120,6 +120,18 @@ by more than `--noise-k k` × that spread (default 3). Gating on noise needs at
 least 3 usable runs on each side; with fewer, `diff` exits 3. Two plain
 bundles keep the single-run behaviour.
 
+`--fail-above-abs <value><unit>` adds an absolute floor: a row fails only
+when its change is above `--fail-above` **and** above this amount, in the
+kind's own unit (a time such as `0.5ms`, `200us` or `1s` for CPU, wall and
+signpost kinds; a size such as `64KiB` or `2MiB` for allocations, leaks,
+files and network). It needs `--fail-above`. With run sets, all three gates
+must pass: percentage, absolute floor, and noise. The floor does not change
+how noise is measured. Use it for fast intervals, where a few microseconds
+of real but harmless change is a large percentage, for example
+`--kind signposts --group-by message --fail-above 20 --fail-above-abs 0.5ms`.
+It applies to every row the percentage gate checks: each signpost row (each
+group with `--group-by`) and the total for the other kinds.
+
 Sets are recorded one after the other, not interleaved, so drift between
 the two recordings (heat, page cache, other load) is not cancelled, and the
 noise test does not model it: it only sees the spread within each set. On
