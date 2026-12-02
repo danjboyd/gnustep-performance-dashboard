@@ -17,6 +17,11 @@
 #  include <sys/wait.h>
 #  include <GSPerformance/gsp_capture.h>
 #endif
+#if defined(_WIN32)
+#  include <fcntl.h>
+#  include <io.h>
+#  include <windows.h>
+#endif
 
 #ifndef PD_PRODUCT_VERSION
 #error "The build must supply the effective package version."
@@ -1624,18 +1629,31 @@ cmd_report(NSArray *args)
   return 2;
 }
 
+/* export --output writes a partial file beside the destination and moves
+   it into place at the end, so an interrupted or failed export never leaves
+   a partial file at the final path.  Paths are native: GNUstep's are UTF-16
+   on Windows, so the wide calls are used there. */
+#if defined(_WIN32)
+typedef wchar_t export_char;
+#  define export_unlink _wunlink
+#else
+typedef char export_char;
+#  define export_unlink unlink
+#endif
+
 /* Removed by the signal handler if an export to --output is interrupted. */
-static char *volatile export_partial_path;
+static export_char *volatile export_partial_path;
 
 static void
 export_interrupted(int sig)
 {
   if (export_partial_path)
-    unlink(export_partial_path);
+    export_unlink(export_partial_path);
   signal(sig, SIG_DFL);
   raise(sig);
 }
 
+#if !defined(_WIN32)
 static mode_t
 current_umask(void)
 {
@@ -1643,13 +1661,97 @@ current_umask(void)
   umask(mask);
   return mask;
 }
+#endif
+
+/* Creates the partial file for output and sets *path to its native path
+   (the caller frees it).  NULL with errno set on failure. */
+static FILE *
+open_export_partial(NSString *output, export_char **path)
+{
+  NSString *dir = [output stringByDeletingLastPathComponent];
+  NSString *stem = [([dir length] ? dir : @".") stringByAppendingPathComponent:
+    [NSString stringWithFormat: @".%@.partial-", [output lastPathComponent]]];
+#if defined(_WIN32)
+  /* No mkstemp: try names until one is new, created exclusively. */
+  int pid = [[NSProcessInfo processInfo] processIdentifier];
+  for (unsigned attempt = 0; attempt < 100; attempt++)
+    {
+      NSString *name = [stem stringByAppendingFormat: @"%d-%u", pid, attempt];
+      const wchar_t *native = (const wchar_t *)[name fileSystemRepresentation];
+      size_t bytes = (wcslen(native) + 1) * sizeof(wchar_t);
+      wchar_t *p = malloc(bytes);
+      if (p == NULL)
+        return NULL;
+      memcpy(p, native, bytes);
+      int fd = _wopen(p, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+      if (fd < 0)
+        {
+          int e = errno;
+          free(p);
+          if (e == EEXIST)
+            continue;
+          errno = e;
+          return NULL;
+        }
+      FILE *f = _fdopen(fd, "wb");
+      if (f == NULL)
+        {
+          int e = errno;
+          _close(fd);
+          _wunlink(p);
+          free(p);
+          errno = e;
+          return NULL;
+        }
+      *path = p;
+      return f;
+    }
+  errno = EEXIST;
+  return NULL;
+#else
+  char *p = strdup([[stem stringByAppendingString: @"XXXXXX"] fileSystemRepresentation]);
+  int fd = p ? mkstemp(p) : -1;
+  FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
+  if (f == NULL)
+    {
+      int e = errno;
+      if (fd >= 0) { close(fd); unlink(p); }
+      free(p);
+      errno = e;
+      return NULL;
+    }
+  /* mkstemp creates it 0600; an export is an ordinary file. */
+  fchmod(fd, 0644 & ~current_umask());
+  *path = p;
+  return f;
+#endif
+}
+
+/* Moves the partial file over output.  nil on success, else the cause. */
+static NSString *
+commit_export_partial(export_char *path, NSString *output)
+{
+#if defined(_WIN32)
+  /* rename does not replace an existing file on Windows. */
+  if (MoveFileExW(path, (const wchar_t *)[output fileSystemRepresentation],
+                  MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    return nil;
+  return [NSString stringWithFormat: @"Windows error %lu", (unsigned long)GetLastError()];
+#else
+  if (rename(path, [output fileSystemRepresentation]) == 0)
+    return nil;
+  return [NSString stringWithUTF8String: strerror(errno)];
+#endif
+}
 
 static int
 cmd_export(NSArray *args)
 {
   signal(SIGINT, export_interrupted);
   signal(SIGTERM, export_interrupted);
+#if defined(SIGHUP)
   signal(SIGHUP, export_interrupted);
+#endif
   NSString *format = nil, *table = nil, *output = nil;
   GSPExportOptions options = 0;
   int pid = 0;
@@ -1736,22 +1838,13 @@ cmd_export(NSArray *args)
         }
       return 0;
     }
-  /* Write beside the destination and rename at the end, so an interrupted or
-     failed export never leaves a partial file at the final path. */
-  NSString *dir = [output stringByDeletingLastPathComponent];
-  NSString *temp = [([dir length] ? dir : @".") stringByAppendingPathComponent:
-    [NSString stringWithFormat: @".%@.partial-XXXXXX", [output lastPathComponent]]];
-  char *path = strdup([temp fileSystemRepresentation]);
-  int fd = path ? mkstemp(path) : -1;
-  FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
+  export_char *path = NULL;
+  FILE *f = open_export_partial(output, &path);
   if (f == NULL)
     {
       err([NSString stringWithFormat: @"cannot write %@: %s", output, strerror(errno)]);
-      if (fd >= 0) { close(fd); unlink(path); }
-      free(path);
       return 1;
     }
-  fchmod(fd, 0644 & ~current_umask());
   export_partial_path = path;
   BOOL ok = [GSPExporter writeTrace: t process: p format: format table: table
                             options: options toStream: f error: &error];
@@ -1761,16 +1854,17 @@ cmd_export(NSArray *args)
       error = [NSError errorWithDomain: @"gstrace" code: 1 userInfo:
         @{NSLocalizedDescriptionKey: [NSString stringWithFormat: @"cannot write %@: %s", output, strerror(errno)]}];
     }
-  if (ok && rename(path, [output fileSystemRepresentation]) != 0)
+  NSString *moveFailure = ok ? commit_export_partial(path, output) : nil;
+  if (moveFailure != nil)
     {
       ok = NO;
       error = [NSError errorWithDomain: @"gstrace" code: 1 userInfo:
-        @{NSLocalizedDescriptionKey: [NSString stringWithFormat: @"cannot write %@: %s", output, strerror(errno)]}];
+        @{NSLocalizedDescriptionKey: [NSString stringWithFormat: @"cannot write %@: %@", output, moveFailure]}];
     }
   export_partial_path = NULL;
   if (!ok)
     {
-      unlink(path);
+      export_unlink(path);
       free(path);
       err([error localizedDescription]);
       return 1;
