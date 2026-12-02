@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `gstrace export --format collapsed --table allocations` folds allocation
+  stacks weighted by total allocated bytes (every allocation in the
+  recording, freed or not). A collapsed export with nothing to fold, such
+  as the default CPU table of an Allocations trace, is now an error instead
+  of an empty file. `--table` with any other format, or an unknown table,
+  is a usage error (exit 2).
+- CSV and collapsed exports stream to the output as they are produced, so
+  memory no longer grows with the number of rows (5.6 M allocation rows:
+  28.9 s and 2.8 GB before, 4.1 s and the trace's own 1.27 GB after). With
+  `--output`, the export is written beside the destination and renamed at
+  the end, so an interrupted export leaves no partial file.
 - Threads named after they start (`-[NSThread setName:]`, as thread pools
   do) are reported under their names in `report threads`, `--thread <name>`
   and the app's thread list, through a new rename record that older readers

@@ -4,10 +4,13 @@
    json       summary and tables (stable schema, for scripts and tests)
    chrome     Chrome Trace Event JSON: opens in Perfetto UI and chrome://tracing
    speedscope speedscope.app sampled profiles, one per thread
-   collapsed  folded stacks for flamegraph.pl / inferno
+   collapsed  folded stacks for flamegraph.pl / inferno; table samples (CPU
+              sample weight, the default) or allocations (total allocated bytes
+              per stack: every allocation in the recording, freed or not)
    csv        one table (samples, allocations, signposts, signpost-rollup, hangs, leaks) */
 
 #import <Foundation/Foundation.h>
+#include <stdio.h>
 
 @class GSPTrace;
 @class GSPProcess;
@@ -29,7 +32,7 @@ typedef NS_OPTIONS(NSUInteger, GSPExportOptions)
 + (NSData *) exportTrace: (GSPTrace *)trace
                  process: (GSPProcess *)process
                   format: (NSString *)format
-                   table: (NSString *)table      /* csv only */
+                   table: (NSString *)table      /* csv and collapsed */
                    error: (NSError **)error;
 + (NSData *) exportTrace: (GSPTrace *)trace
                  process: (GSPProcess *)process
@@ -37,6 +40,22 @@ typedef NS_OPTIONS(NSUInteger, GSPExportOptions)
                    table: (NSString *)table
                  options: (GSPExportOptions)options
                    error: (NSError **)error;
+
+/* The same, written to a stream as it is produced (csv and collapsed do not
+   hold the whole export in memory).  NO on failure, with *error set. */
++ (BOOL) writeTrace: (GSPTrace *)trace
+            process: (GSPProcess *)process
+             format: (NSString *)format
+              table: (NSString *)table
+           toStream: (FILE *)stream
+              error: (NSError **)error;
++ (BOOL) writeTrace: (GSPTrace *)trace
+            process: (GSPProcess *)process
+             format: (NSString *)format
+              table: (NSString *)table
+            options: (GSPExportOptions)options
+           toStream: (FILE *)stream
+              error: (NSError **)error;
 
 + (NSDictionary *) summaryOfTrace: (GSPTrace *)trace process: (GSPProcess *)process;
 + (NSDictionary *) summaryOfTrace: (GSPTrace *)trace process: (GSPProcess *)process

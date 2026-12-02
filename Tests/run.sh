@@ -493,6 +493,35 @@ for f in chrome speedscope; do
 done
 "$GSTRACE" export "$OUT/cburn.gstrace" --format collapsed -o "$OUT/cburn.folded" 2>/dev/null
 check "export collapsed has hot_inner stacks" "grep -q 'hot_outer;hot_inner ' '$OUT/cburn.folded'"
+# Allocation exports at scale: folded allocation stacks, streamed CSV.
+cc -O2 -g -fno-omit-frame-pointer "$ROOT/Tests/fixtures/allocstorm.c" -o "$OUT/allocstorm" || exit 1
+record allocstorm --template Allocations --launch "$OUT/allocstorm" 300000 4
+"$GSTRACE" export "$OUT/allocstorm.gstrace" --format collapsed --table allocations \
+  -o "$OUT/allocstorm.folded" 2>"$OUT/allocstorm-folded.err"
+check "export collapsed --table allocations: stacks weighted by allocated bytes" \
+  "grep -q 'storm;nest;.*make_node [0-9]' '$OUT/allocstorm.folded' && grep -q 'make_buffer [0-9]' '$OUT/allocstorm.folded'"
+"$GSTRACE" export "$OUT/allocstorm.gstrace" --format csv --table allocations -o "$OUT/allocstorm.csv" 2>/dev/null
+check "collapsed allocation bytes add up to the CSV's allocation sizes" \
+  "[ \"\$(awk '{s+=\$NF} END {print s}' '$OUT/allocstorm.folded')\" = \"\$(awk -F, 'NR>1 {s+=\$4} END {print s}' '$OUT/allocstorm.csv')\" ]"
+check "allocations CSV has one row per allocation, attributed to its site" "[ \$(grep -c ',make_[a-z]*$' '$OUT/allocstorm.csv') = 300000 ]"
+rm -f "$OUT/allocstorm-cpu.folded"
+"$GSTRACE" export "$OUT/allocstorm.gstrace" --format collapsed -o "$OUT/allocstorm-cpu.folded" \
+  2>"$OUT/allocstorm-cpu.err"
+check "collapsed with no CPU samples is an error naming --table allocations, and writes no file" \
+  "[ $? = 1 ] && grep -q -- '--table allocations' '$OUT/allocstorm-cpu.err' && [ ! -e '$OUT/allocstorm-cpu.folded' ]"
+"$GSTRACE" export "$OUT/allocstorm.gstrace" --format collapsed --table leaks >/dev/null 2>&1
+check "collapsed --table other than samples/allocations is a usage error" "[ $? = 2 ]"
+check "interrupted export leaves no file at --output and no partial file" "python3 -c '
+import glob, os, signal, subprocess, sys, time
+out = sys.argv[2] + \"/allocstorm-int.csv\"
+p = subprocess.Popen([sys.argv[1], \"export\", sys.argv[2] + \"/allocstorm.gstrace\", \"--format\", \"csv\",
+                      \"--table\", \"allocations\", \"-o\", out], stderr=subprocess.DEVNULL)
+deadline = time.time() + 30
+while time.time() < deadline and p.poll() is None and not glob.glob(sys.argv[2] + \"/.allocstorm-int.csv.partial-*\"):
+    time.sleep(0.005)
+p.send_signal(signal.SIGINT); p.wait()
+sys.exit(0 if not os.path.exists(out) and not glob.glob(sys.argv[2] + \"/.allocstorm-int.csv.partial-*\") else 1)
+' '$GSTRACE' '$OUT'"
 "$GSTRACE" symbolicate "$OUT/cburn.gstrace" --embed >/dev/null 2>&1
 check "symbolicate --embed writes symbols plist" "ls '$OUT/cburn.gstrace'/symbols-*.plist >/dev/null 2>&1"
 check "embedded symbols still resolve" "'$GSTRACE' report '$OUT/cburn.gstrace' top --limit 1 2>/dev/null | grep -q hot_inner"

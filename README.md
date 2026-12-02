@@ -158,6 +158,8 @@ gstrace report trace.gstrace network [--events]
 gstrace export trace.gstrace --format chrome -o trace.json    # Perfetto UI
 gstrace export trace.gstrace --format speedscope -o p.speedscope.json
 gstrace export trace.gstrace --format collapsed | flamegraph.pl > fg.svg
+# allocation flame graph, weighted by total allocated bytes
+gstrace export trace.gstrace --format collapsed --table allocations | flamegraph.pl > alloc.svg
 gstrace export trace.gstrace --format csv --table allocations
 
 gstrace symbolicate trace.gstrace --embed   # store symbol names in the bundle

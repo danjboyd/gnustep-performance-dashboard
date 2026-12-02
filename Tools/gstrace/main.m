@@ -9,6 +9,10 @@
 #include <signal.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
 #if defined(__linux__)
 #  include <sys/wait.h>
 #  include <GSPerformance/gsp_capture.h>
@@ -87,6 +91,8 @@ usage(void)
       @"    --hide-known   leave out leaks GNUstep is known to have (leaks report)\n"
       @"  export <trace> --format <json|chrome|speedscope|collapsed|csv> [--table <name>]\n"
       @"         [--output <file>] [--pid <pid>] [--physical-frames]\n"
+      @"         csv tables: samples (default), allocations, signposts, signpost-rollup, hangs, leaks, logs, io\n"
+      @"         collapsed tables: samples (CPU weight, default), allocations (total allocated bytes per stack)\n"
       @"         --physical-frames: json top functions without [inline] frames\n"
       @"  symbolicate <trace> [--embed] [address...]\n"
       @"  diff <before> <after> [--kind cpu|allocations|leaks|signposts|files|network]\n"
@@ -1618,9 +1624,32 @@ cmd_report(NSArray *args)
   return 2;
 }
 
+/* Removed by the signal handler if an export to --output is interrupted. */
+static char *volatile export_partial_path;
+
+static void
+export_interrupted(int sig)
+{
+  if (export_partial_path)
+    unlink(export_partial_path);
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+
+static mode_t
+current_umask(void)
+{
+  mode_t mask = umask(022);
+  umask(mask);
+  return mask;
+}
+
 static int
 cmd_export(NSArray *args)
 {
+  signal(SIGINT, export_interrupted);
+  signal(SIGTERM, export_interrupted);
+  signal(SIGHUP, export_interrupted);
   NSString *format = nil, *table = nil, *output = nil;
   GSPExportOptions options = 0;
   int pid = 0;
@@ -1660,6 +1689,29 @@ cmd_export(NSArray *args)
       err(@"export needs --format");
       return 2;
     }
+  if (![[GSPExporter formats] containsObject: format])
+    {
+      err([NSString stringWithFormat: @"unknown format %@; choose one of: %@", format,
+           [[GSPExporter formats] componentsJoinedByString: @", "]]);
+      return 2;
+    }
+  if (table != nil && !([format isEqual: @"csv"] || [format isEqual: @"collapsed"]))
+    {
+      err(@"--table applies to --format csv and collapsed only");
+      return 2;
+    }
+  if (table != nil && [format isEqual: @"collapsed"]
+      && !([table isEqual: @"samples"] || [table isEqual: @"allocations"]))
+    {
+      err(@"collapsed --table must be samples or allocations");
+      return 2;
+    }
+  if (table != nil && [format isEqual: @"csv"] && ![[GSPExporter csvTables] containsObject: table])
+    {
+      err([NSString stringWithFormat: @"unknown table %@; choose one of: %@", table,
+           [[GSPExporter csvTables] componentsJoinedByString: @", "]]);
+      return 2;
+    }
   GSPTrace *t = open_trace([args objectAtIndex: 0]);
   if (t == nil)
     return 1;
@@ -1667,20 +1719,63 @@ cmd_export(NSArray *args)
   if (p == nil)
     return 1;
   NSError *error = nil;
-  NSData *d = [GSPExporter exportTrace: t process: p format: format table: table
-                                options: options error: &error];
-  if (d == nil)
+  if (output == nil || [output isEqual: @"-"])
     {
+      BOOL ok = [GSPExporter writeTrace: t process: p format: format table: table
+                                options: options toStream: stdout error: &error];
+      if (fflush(stdout) != 0 && ok)
+        {
+          ok = NO;
+          error = [NSError errorWithDomain: @"gstrace" code: 1 userInfo:
+            @{NSLocalizedDescriptionKey: [NSString stringWithFormat: @"cannot write output: %s", strerror(errno)]}];
+        }
+      if (!ok)
+        {
+          err([error localizedDescription]);
+          return 1;
+        }
+      return 0;
+    }
+  /* Write beside the destination and rename at the end, so an interrupted or
+     failed export never leaves a partial file at the final path. */
+  NSString *dir = [output stringByDeletingLastPathComponent];
+  NSString *temp = [([dir length] ? dir : @".") stringByAppendingPathComponent:
+    [NSString stringWithFormat: @".%@.partial-XXXXXX", [output lastPathComponent]]];
+  char *path = strdup([temp fileSystemRepresentation]);
+  int fd = path ? mkstemp(path) : -1;
+  FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
+  if (f == NULL)
+    {
+      err([NSString stringWithFormat: @"cannot write %@: %s", output, strerror(errno)]);
+      if (fd >= 0) { close(fd); unlink(path); }
+      free(path);
+      return 1;
+    }
+  fchmod(fd, 0644 & ~current_umask());
+  export_partial_path = path;
+  BOOL ok = [GSPExporter writeTrace: t process: p format: format table: table
+                            options: options toStream: f error: &error];
+  if (fclose(f) != 0 && ok)
+    {
+      ok = NO;
+      error = [NSError errorWithDomain: @"gstrace" code: 1 userInfo:
+        @{NSLocalizedDescriptionKey: [NSString stringWithFormat: @"cannot write %@: %s", output, strerror(errno)]}];
+    }
+  if (ok && rename(path, [output fileSystemRepresentation]) != 0)
+    {
+      ok = NO;
+      error = [NSError errorWithDomain: @"gstrace" code: 1 userInfo:
+        @{NSLocalizedDescriptionKey: [NSString stringWithFormat: @"cannot write %@: %s", output, strerror(errno)]}];
+    }
+  export_partial_path = NULL;
+  if (!ok)
+    {
+      unlink(path);
+      free(path);
       err([error localizedDescription]);
       return 1;
     }
-  if (output == nil || [output isEqual: @"-"])
-    fwrite([d bytes], 1, [d length], stdout);
-  else if (![d writeToFile: output atomically: YES])
-    {
-      err([NSString stringWithFormat: @"cannot write %@", output]);
-      return 1;
-    }
+  free(path);
   return 0;
 }
 

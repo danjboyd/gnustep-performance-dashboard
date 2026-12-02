@@ -1809,6 +1809,62 @@ top_rows(GSPCallTree *tree)
   XCTAssertNil([GSPExporter exportTrace: t process: nil format: @"bogus" table: nil error: &error]);
 }
 
+- (void) testAllocationExportsFoldAndStream
+{
+  TraceBuilder *b = named_builder();
+  uint64_t one[] = { A_HELPER + 0x10, A_RUN + 0x10, A_MAIN + 0x10 };
+  uint64_t two[] = { A_COMPUTE + 0x10, A_RUN + 0x10, A_MAIN + 0x10 };
+  [b stack: 1 frames: one count: 3];
+  [b stack: 2 frames: two count: 3];
+  [b allocAt: b.start + MS address: 0x10000 size: 32 stack: 1];
+  [b allocAt: b.start + 2 * MS address: 0x20000 size: 64 stack: 1];
+  [b allocAt: b.start + 3 * MS address: 0x30000 size: 128 stack: 2];
+  [b freeAt: b.start + 4 * MS address: 0x10000];
+  [b end: b.start + 5 * MS];
+  GSPTrace *t = [self traceFrom: b name: @"alloc-export" instruments: nil];
+  NSError *error = nil;
+  /* Total allocated bytes per stack, freed or not; root first. */
+  NSString *folded = [[NSString alloc] initWithData:
+    [GSPExporter exportTrace: t process: nil format: @"collapsed" table: @"allocations" error: &error]
+                                           encoding: NSUTF8StringEncoding];
+  XCTAssertEqualObjects(folded, @"main;-[Worker_run];-[Worker_compute] 128\nmain;-[Worker_run];helper 96\n",
+                        @"%@", error);
+  /* No CPU samples: an error, not an empty export. */
+  error = nil;
+  XCTAssertNil([GSPExporter exportTrace: t process: nil format: @"collapsed" table: nil error: &error]);
+  XCTAssertTrue([[error localizedDescription] rangeOfString: @"--table allocations"].location != NSNotFound,
+                @"%@", error);
+  XCTAssertNil([GSPExporter exportTrace: t process: nil format: @"collapsed" table: @"leaks" error: NULL]);
+  /* The streaming writer and the NSData API produce the same CSV. */
+  NSData *csv = [GSPExporter exportTrace: t process: nil format: @"csv" table: @"allocations" error: NULL];
+  NSString *text = [[NSString alloc] initWithData: csv encoding: NSUTF8StringEncoding];
+  NSArray *rows = [[text stringByTrimmingCharactersInSet: [NSCharacterSet newlineCharacterSet]]
+                    componentsSeparatedByString: @"\n"];
+  XCTAssertEqual([rows count], (NSUInteger)4, @"%@", text);
+  XCTAssertEqualObjects([rows objectAtIndex: 0], @"time,free_time,address,size,category,tid,responsible");
+  XCTAssertTrue([[rows objectAtIndex: 1] hasPrefix: @"0.001000,0.004000,0x10000,32,"], @"%@", text);
+  XCTAssertTrue([[rows objectAtIndex: 2] hasPrefix: @"0.002000,,0x20000,64,"], @"%@", text);
+  XCTAssertTrue([[rows objectAtIndex: 3] hasSuffix: @",-[Worker compute]"], @"%@", text);
+  char *buffer = NULL;
+  size_t length = 0;
+  FILE *f = open_memstream(&buffer, &length);
+  XCTAssertTrue([GSPExporter writeTrace: t process: nil format: @"csv" table: @"allocations"
+                               toStream: f error: NULL]);
+  fclose(f);
+  XCTAssertEqualObjects([NSData dataWithBytes: buffer length: length], csv);
+  free(buffer);
+  /* An allocations trace recorded without stacks cannot be folded. */
+  TraceBuilder *bare = named_builder();
+  [bare allocAt: bare.start + MS address: 0x10000 size: 32 stack: 0];
+  [bare end: bare.start + 2 * MS];
+  GSPTrace *nostacks = [self traceFrom: bare name: @"alloc-nostacks" instruments: nil];
+  error = nil;
+  XCTAssertNil([GSPExporter exportTrace: nostacks process: nil format: @"collapsed" table: @"allocations"
+                                 error: &error]);
+  XCTAssertTrue([[error localizedDescription] rangeOfString: @"without stacks"].location != NSNotFound,
+                @"%@", error);
+}
+
 - (void) testTemplatesAndEnvironment
 {
   XCTAssertEqualObjects([[GSPTemplate templateNamed: @"time-profiler"] name], @"Time Profiler");
