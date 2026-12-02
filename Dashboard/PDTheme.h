@@ -26,6 +26,11 @@
 + (NSColor *) okColor;
 + (NSColor *) logColor;
 + (NSColor *) zombieColor;
+/* Thread States lane: 0 running, 1 disk wait, 2..5 sleeping by wait kind
+   (lock, socket/poll, sleep, other), 6 sleeping with no recorded kind,
+   7 other or unknown state. */
++ (NSColor *) threadStateColor: (NSUInteger)category;
++ (NSString *) threadStateName: (NSUInteger)category;
 
 + (NSColor *) color: (NSColor *)c alpha: (CGFloat)a;
 + (NSFont *) smallFont;

@@ -22,13 +22,21 @@ clang $(gnustep-config --objc-flags) -fobjc-arc -fblocks -Wno-protocol \
   $(gnustep-config --gui-libs) -Wl,-rpath,"$ROOT/GSPerformance/obj" -Wl,-rpath,"$TRELLIS_ROOT/obj" -o "$OUT/checks"
 # A trace whose worker threads are named after they start (rename records).
 renamed=""
+states=""
 if [ -x Tools/gstrace/obj/gstrace ] && [ -f Runtime/obj/libgsperf.so ]; then
   clang $(gnustep-config --objc-flags) -fobjc-arc -O1 -IRuntime/include Tests/fixtures/httpish.m \
     -o "$OUT/httpish" $(gnustep-config --base-libs) -LRuntime/obj -lgsperf -Wl,-rpath,"$ROOT/Runtime/obj"
   Tools/gstrace/obj/gstrace record --force --min-free 0 -o "$OUT/renamed.gstrace" \
     --instrument time-profiler --launch "$OUT/httpish" 1 3 2 >"$OUT/renamed-record.log" 2>&1
   renamed="$OUT/renamed.gstrace"
+  # Thread states with blocked observations, for the Thread States lane.
+  Tools/gstrace/obj/gstrace record --force --min-free 0 -o "$OUT/states.gstrace" \
+    --wall-threads blocked --thread-states --instrument time-profiler \
+    --launch "$OUT/httpish" 1.5 4 6 >"$OUT/states-record.log" 2>&1
+  states="$OUT/states.gstrace"
 fi
+# PD_OPEN_TRACE_STATES_TRACE overrides the lane's trace (e.g. a large one to time).
+states=${PD_OPEN_TRACE_STATES_TRACE:-$states}
 display_file=$(mktemp)
 Xvfb -displayfd 3 -screen 0 1280x900x24 -nolisten tcp -ac 3>"$display_file" >"$OUT/xvfb.log" 2>&1 &
 xpid=$!
@@ -46,7 +54,8 @@ for theme in Adwaita Sombre; do
   } >"$OUT/config-$theme"
   chmod 600 "$OUT/config-$theme"
   env GNUSTEP_CONFIG_FILE="$OUT/config-$theme" PD_OPEN_TRACE_SAMPLE="$ROOT/Tests/data/sample.gstrace" \
-    PD_OPEN_TRACE_RENAMED="$renamed" \
+    PD_OPEN_TRACE_RENAMED="$renamed" PD_OPEN_TRACE_STATES="$states" PD_OPEN_TRACE_STATES_PNG="$OUT/states-$theme.png" \
     "$OUT/checks" -GSTheme "$theme" >"$OUT/$theme.log" 2>&1 || { cat "$OUT/$theme.log"; exit 1; }
+  grep -h 'Thread States redraw' "$OUT/$theme.log" || :
   tail -1 "$OUT/$theme.log"
 done

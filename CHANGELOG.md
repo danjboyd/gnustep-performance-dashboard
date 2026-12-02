@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The app has a Thread States lane: one row per thread, with sleeping time
+  coloured by wait kind (lock, socket/poll, sleep, other) where blocked
+  observations exist, plus a legend and hover details. The timeline's tracks
+  now scroll vertically (wheel over the track names, or Shift+wheel), so
+  traces with many threads keep every row reachable.
 - Frames in unexported functions of libraries with only `.dynsym`, such as
   Debian's libc without debug symbols, are labelled `~export+0xN` after the
   nearest preceding exported function instead of `libc.so.6+0x9a700`. The `~`

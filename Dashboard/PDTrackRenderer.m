@@ -5,6 +5,8 @@
 #include <GSPerformance/gsp_format.h>
 #include <GSPerformance/gsp_signpost.h>
 #include <math.h>
+#include <stdlib.h>
+#import <GSPerformance/GSPSyscallNames.h>
 
 #define TRACK_HEIGHT 64.0
 
@@ -18,6 +20,19 @@
   NSMutableDictionary *_signpostLanes;   /* name -> color index */
   double _peakCPU;
   GSPCallTree *_preparedCPUTree;
+  NSMutableDictionary *_stateSegments;   /* tid -> NSData of state_segment */
+  NSMutableDictionary *_waitSpans;       /* tid -> NSData of state_segment (categories 2..5) */
+  BOOL _waitKindsRecorded;
+}
+
+/* One span of a thread's state, in seconds relative to the trace start. */
+typedef struct state_segment { double start, end; uint32_t category; int32_t syscall; } state_segment;
+
+static int
+compare_segments(const void *a, const void *b)
+{
+  double x = ((const state_segment *)a)->start, y = ((const state_segment *)b)->start;
+  return x < y ? -1 : x > y;
 }
 
 - (instancetype) initWithTrace: (GSPTrace *)trace
@@ -69,6 +84,18 @@
     }
   if ([tracks count] == 0)
     [tracks addObject: GSPInstrumentTimeProfiler];
+  /* Thread States: a legend row, then one row per thread with observations. */
+  if (_process.threadStateCount > 0)
+    {
+      NSMutableSet *seen = [NSMutableSet set];
+      for (NSUInteger i = 0; i < _process.threadStateCount; i++)
+        if (_process.threadStates[i].polls)
+          [seen addObject: @(_process.threadStates[i].tid)];
+      [tracks addObject: @"states"];
+      for (GSPThreadInfo *t in [_process sortedThreads])
+        if ([seen containsObject: @(t.tid)])
+          [tracks addObject: [NSString stringWithFormat: @"states:%u", t.tid]];
+    }
 
   /* Threads that used at least 2% of the CPU get their own sub-track
      under the Time Profiler, as in Apple Instruments.  */
@@ -130,6 +157,8 @@
 
 - (void) invalidate
 {
+  _stateSegments = nil;
+  _waitSpans = nil;
   _preparedCPUTree = nil;
   _hangs = nil;
   _allocs = nil;
@@ -209,8 +238,22 @@
   return [_tracks count];
 }
 
+- (uint32_t) stateThreadForTrack: (NSUInteger)track
+{
+  NSString *ident = [self instrumentForTrack: track];
+  return [ident hasPrefix: @"states:"] ? (uint32_t)[[ident substringFromIndex: 7] intValue] : 0;
+}
+
 - (NSString *) timeline: (PDTimelineView *)view titleOfTrack: (NSUInteger)track
 {
+  uint32_t stateTid = [self stateThreadForTrack: track];
+  if (stateTid)
+    {
+      GSPThreadInfo *t = [_process.threads objectForKey: @(stateTid)];
+      return [@"    " stringByAppendingString: t ? t.displayName : [NSString stringWithFormat: @"Thread %u", stateTid]];
+    }
+  if ([[self instrumentForTrack: track] isEqual: @"states"])
+    return @"Thread States";
   uint32_t tid = [self threadForTrack: track];
   if (tid)
     {
@@ -233,8 +276,13 @@
 - (NSString *) timeline: (PDTimelineView *)view subtitleOfTrack: (NSUInteger)track
 {
   NSString *ident = [self instrumentForTrack: track];
-  if ([self threadForTrack: track])
+  if ([self threadForTrack: track] || [self stateThreadForTrack: track])
     return nil;
+  if ([ident isEqual: @"states"])
+    {
+      [self buildStateSegments];
+      return _waitKindsRecorded ? @"sleeping split by wait kind" : @"wait kinds need --wall-threads blocked";
+    }
   if ([ident isEqual: GSPInstrumentTimeProfiler] || [ident isEqual: GSPInstrumentSystemProfiler])
     return [NSString stringWithFormat: @"%@ CPU", GSPFormatDuration([self cpuSeconds])];
   if ([ident isEqual: GSPInstrumentHangs])
@@ -283,7 +331,192 @@
 
 - (CGFloat) timeline: (PDTimelineView *)view heightOfTrack: (NSUInteger)track
 {
+  if ([self stateThreadForTrack: track])
+    return 26.0;
+  if ([[self instrumentForTrack: track] isEqual: @"states"])
+    return 52.0;
   return [self threadForTrack: track] ? 36.0 : TRACK_HEIGHT;
+}
+
+/* Per thread: state segments from the poll batches (a batch runs from its
+   first poll to the next batch's first poll, or one nominal interval past
+   its last poll when the next is far away), and the spans of blocked
+   observations with their wait kind, which refine sleeping time. */
+- (void) buildStateSegments
+{
+  if (_stateSegments)
+    return;
+  _stateSegments = [NSMutableDictionary dictionary];
+  _waitSpans = [NSMutableDictionary dictionary];
+  _waitKindsRecorded = _process.blockedWallSamplesEnabled;
+  double interval = (_process.threadStateIntervalMicroseconds ?: 10000) / 1e6;
+  NSMutableDictionary *byThread = [NSMutableDictionary dictionary];
+  for (NSUInteger i = 0; i < _process.threadStateCount; i++)
+    {
+      const GSPThreadStateEvent *e = &_process.threadStates[i];
+      if (!e->polls)
+        continue;
+      uint32_t c = e->state == 'R' ? 0 : e->state == 'D' ? 1 : e->state == 'S' ? 6 : 7;
+      state_segment seg = { [_trace relativeTime: e->firstTime], [_trace relativeTime: e->time], c, -1 };
+      NSMutableData *d = byThread[@(e->tid)];
+      if (!d) { d = [NSMutableData data]; byThread[@(e->tid)] = d; }
+      [d appendBytes: &seg length: sizeof(seg)];
+    }
+  for (NSNumber *tid in byThread)
+    {
+      NSMutableData *d = byThread[tid];
+      state_segment *seg = d.mutableBytes;
+      NSUInteger n = d.length / sizeof(*seg);
+      qsort(seg, n, sizeof(*seg), compare_segments);
+      for (NSUInteger i = 0; i < n; i++)
+        {
+          double natural = seg[i].end + interval;
+          seg[i].end = i + 1 < n && seg[i + 1].start <= natural + interval
+            ? MAX(seg[i].end, seg[i + 1].start) : natural;
+        }
+      _stateSegments[tid] = d;
+    }
+  NSArray *categories = GSPWaitCategories();
+  for (NSUInteger i = 0; i < _process.sampleCount; i++)
+    {
+      const GSPSample *sm = &_process.samples[i];
+      if (sm->kind != GSP_SAMPLE_BLOCKED)
+        continue;
+      GSPSampleMetadata m = [_process metadataForSample: sm];
+      NSUInteger k = [categories indexOfObject: GSPWaitCategory(m.waitKind, m.syscallNumber, _trace.machine)];
+      double end = [_trace relativeTime: sm->time];
+      state_segment span = { end - m.durationNS / 1e9, end, (uint32_t)(2 + (k == NSNotFound ? 3 : k)),
+                             m.syscallNumber };
+      NSMutableData *d = _waitSpans[@(sm->tid)];
+      if (!d) { d = [NSMutableData data]; _waitSpans[@(sm->tid)] = d; }
+      [d appendBytes: &span length: sizeof(span)];
+    }
+  for (NSMutableData *d in _waitSpans.allValues)
+    qsort(d.mutableBytes, d.length / sizeof(state_segment), sizeof(state_segment), compare_segments);
+}
+
+static NSUInteger
+first_overlapping(const state_segment *seg, NSUInteger n, double start)
+{
+  /* Segments are sorted by start and do not overlap much; back up from the
+     first that starts at or after `start` to any that still reaches it. */
+  NSUInteger lo = 0, hi = n;
+  while (lo < hi)
+    {
+      NSUInteger mid = lo + (hi - lo) / 2;
+      if (seg[mid].start < start) lo = mid + 1; else hi = mid;
+    }
+  while (lo > 0 && seg[lo - 1].end > start)
+    lo--;
+  return lo;
+}
+
+/* Adds each segment's overlap with every pixel column to that column's
+   per-category totals (sign -1 removes it). */
+static void
+accumulate(double *columns, NSUInteger width, double start, double perPixel,
+           const state_segment *seg, NSUInteger n, double end, int sign, BOOL fromSleeping)
+{
+  for (NSUInteger i = first_overlapping(seg, n, start); i < n && seg[i].start < end; i++)
+    {
+      double a = MAX(seg[i].start, start), b = MIN(seg[i].end, end);
+      if (b <= a)
+        continue;
+      NSUInteger c0 = (NSUInteger)((a - start) / perPixel), c1 = (NSUInteger)((b - start) / perPixel);
+      for (NSUInteger c = c0; c <= c1 && c < width; c++)
+        {
+          double l = MAX(a, start + c * perPixel), r = MIN(b, start + (c + 1) * perPixel);
+          if (r <= l)
+            continue;
+          columns[c * 8 + seg[i].category] += sign * (r - l);
+          if (fromSleeping)
+            columns[c * 8 + 6] -= r - l;   /* refine "sleeping, kind not recorded" */
+        }
+    }
+}
+
+/* One row: per pixel column, the dominant category; runs of equal columns
+   are one rectangle, so cost is bounded by events in view plus width. */
+- (void) drawStates: (NSRect)r from: (double)start to: (double)end thread: (uint32_t)tid
+{
+  [self buildStateSegments];
+  NSData *segments = _stateSegments[@(tid)];
+  NSUInteger width = (NSUInteger)MAX(1, r.size.width);
+  double perPixel = (end - start) / width;
+  double *columns = calloc(width * 8, sizeof(double));
+  accumulate(columns, width, start, perPixel, segments.bytes, segments.length / sizeof(state_segment), end, 1, NO);
+  NSData *spans = _waitSpans[@(tid)];
+  accumulate(columns, width, start, perPixel, spans.bytes, spans.length / sizeof(state_segment), end, 1, YES);
+  NSInteger runCategory = -1;
+  NSUInteger runStart = 0;
+  for (NSUInteger c = 0; c <= width; c++)
+    {
+      NSInteger best = -1;
+      if (c < width)
+        {
+          double top = 0;
+          for (NSUInteger k = 0; k < 8; k++)
+            if (columns[c * 8 + k] > top + 1e-12) { top = columns[c * 8 + k]; best = (NSInteger)k; }
+        }
+      if (best != runCategory)
+        {
+          if (runCategory >= 0)
+            {
+              [[PDTheme threadStateColor: (NSUInteger)runCategory] set];
+              NSRectFill(NSMakeRect(r.origin.x + runStart, r.origin.y + 2, c - runStart, r.size.height - 4));
+            }
+          runCategory = best;
+          runStart = c;
+        }
+    }
+  free(columns);
+}
+
+- (void) drawStateLegend: (NSRect)r
+{
+  [self buildStateSegments];
+  NSUInteger order[] = { 0, 2, 3, 4, 5, 6, 1, 7 };
+  CGFloat x = r.origin.x + 8, y = r.origin.y + 4;
+  NSDictionary *attrs = @{ NSFontAttributeName: [PDTheme smallFont],
+                           NSForegroundColorAttributeName: [PDTheme textColor] };
+  for (NSUInteger i = 0; i < 8; i++)
+    {
+      NSUInteger k = order[i];
+      if (!_waitKindsRecorded && k >= 2 && k <= 5)
+        continue;
+      NSString *label = k >= 2 && k <= 5 ? [@"sleeping: " stringByAppendingString: [PDTheme threadStateName: k]]
+                                         : [PDTheme threadStateName: k];
+      NSSize size = [label sizeWithAttributes: attrs];
+      if (x + 16 + size.width > NSMaxX(r))
+        { x = r.origin.x + 8; y += 20; }
+      [[PDTheme threadStateColor: k] set];
+      NSRectFill(NSMakeRect(x, y + 3, 10, 10));
+      [label drawAtPoint: NSMakePoint(x + 14, y) withAttributes: attrs];
+      x += 14 + size.width + 16;
+    }
+}
+
+- (NSString *) describeStateOfThread: (uint32_t)tid atTime: (double)seconds
+{
+  [self buildStateSegments];
+  NSData *spans = _waitSpans[@(tid)];
+  const state_segment *w = spans.bytes;
+  NSUInteger wn = spans.length / sizeof(*w);
+  for (NSUInteger i = first_overlapping(w, wn, seconds); i < wn && w[i].start <= seconds; i++)
+    if (seconds < w[i].end)
+      {
+        NSString *call = w[i].syscall >= 0 ? GSPSyscallName(w[i].syscall, _trace.machine) : nil;
+        return [NSString stringWithFormat: @"sleeping: %@%@ (observed %@)", [PDTheme threadStateName: w[i].category],
+          call ? [NSString stringWithFormat: @", %@", call] : @"", GSPFormatDuration(w[i].end - w[i].start)];
+      }
+  NSData *segments = _stateSegments[@(tid)];
+  const state_segment *s = segments.bytes;
+  NSUInteger n = segments.length / sizeof(*s);
+  for (NSUInteger i = first_overlapping(s, n, seconds); i < n && s[i].start <= seconds; i++)
+    if (seconds < s[i].end)
+      return [NSString stringWithFormat: @"%@ (%@)", [PDTheme threadStateName: s[i].category],
+        GSPFormatDuration(s[i].end - s[i].start)];
+  return nil;
 }
 
 static void
@@ -623,7 +856,11 @@ draw_label(NSString *s, NSPoint p, NSColor *color)
   NSString *ident = [self instrumentForTrack: track];
   if (end <= start)
     return;
-  if ([self threadForTrack: track])
+  if ([self stateThreadForTrack: track])
+    [self drawStates: rect from: start to: end thread: [self stateThreadForTrack: track]];
+  else if ([ident isEqual: @"states"])
+    [self drawStateLegend: rect];
+  else if ([self threadForTrack: track])
     [self drawCPU: rect from: start to: end thread: [self threadForTrack: track]];
   else if ([ident isEqual: GSPInstrumentTimeProfiler] || [ident isEqual: GSPInstrumentSystemProfiler])
     [self drawCPU: rect from: start to: end];
@@ -650,6 +887,8 @@ draw_label(NSString *s, NSPoint p, NSColor *color)
 {
   NSString *ident = [self instrumentForTrack: track];
   GSPTime t = [self abs: seconds];
+  if ([self stateThreadForTrack: track])
+    return [self describeStateOfThread: [self stateThreadForTrack: track] atTime: seconds];
   if ([ident isEqual: GSPInstrumentPointsOfInterest])
     {
       for (GSPSignpost *s in _process.signposts)

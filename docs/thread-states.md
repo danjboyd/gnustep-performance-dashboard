@@ -33,7 +33,18 @@ immediately; unchanged observations flush about once a second and at stop.
 Readers can distinguish long observation gaps using the batch endpoints,
 counts and nominal interval; they must not interpolate scheduler transitions.
 
-The state track retains events for a future GUI lane. It does not add
+In the app, a **Thread States** lane follows the instrument tracks when a
+trace has thread states. It has a legend row, then one row per thread, with
+running, disk wait and other states in fixed colours. Sleeping time is
+coloured by wait kind where blocked observations cover it, and grey
+("kind not recorded") where they do not. Hovering shows the state, the wait
+kind, the leaf syscall when known, and the observed span. When zoomed out,
+each pixel column shows its dominant state, so a row costs the events in view
+plus the row width. On a 60 s, 57-thread httpish trace, all 58 lane rows draw
+in about 2.5 ms. With many threads the tracks scroll vertically: use the
+wheel over the track names, or Shift+wheel.
+
+The state track retains events for that lane. It does not add
 wchan names, a Waits view, or all-thread wall signals. R is ambiguous, and a
 10 ms proc observation cannot classify a particular wall sample as blocked
 or running. The separate opt-in `--wall-threads blocked` path uses cooperative wait

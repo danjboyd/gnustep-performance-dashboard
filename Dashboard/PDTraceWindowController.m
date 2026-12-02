@@ -356,7 +356,10 @@ push_button(NSString *title, NSRect frame, id target, SEL action)
     return;
   _renderer.process = p;
   [_timeline reloadData];
-  [_detail showInstrument: [_renderer instrumentForTrack: _timeline.selectedTrack]];
+  NSString *ident = [_renderer instrumentForTrack: _timeline.selectedTrack];
+  if ([ident hasPrefix: @"states"] || [ident hasPrefix: @"thread:"])
+    ident = [_renderer instrumentForTrack: 0];   /* sub-rows have no detail view of their own */
+  [_detail showInstrument: ident];
 }
 
 - (NSString *) targetName
@@ -753,6 +756,8 @@ push_button(NSString *title, NSRect frame, id target, SEL action)
 {
   uint32_t tid = [_renderer threadForTrack: track];
   NSString *ident = [_renderer instrumentForTrack: track];
+  if ([ident hasPrefix: @"states"])
+    return;   /* Thread States has no detail view of its own; keep the current one. */
   if (tid)
     {
       NSString *tp = [_renderer.trackIdentifiers containsObject: GSPInstrumentTimeProfiler]

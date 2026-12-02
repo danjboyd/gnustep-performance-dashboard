@@ -19,6 +19,7 @@
   BOOL _dragMoved;
   NSString *_hover;
   NSPoint _hoverPoint;
+  CGFloat _trackOffset;   /* vertical scroll of the tracks below the ruler */
 }
 
 + (CGFloat) headerWidth { return HEADER_WIDTH; }
@@ -67,6 +68,44 @@
   NSRect b = [self bounds];
   [_scroller setFrame: NSMakeRect(HEADER_WIDTH, NSMaxY(b) - SCROLLER_HEIGHT,
                                   b.size.width - HEADER_WIDTH, SCROLLER_HEIGHT)];
+}
+
+- (CGFloat) totalTrackHeight
+{
+  CGFloat total = 0;
+  NSUInteger n = [_dataSource numberOfTracksInTimeline: self];
+  for (NSUInteger i = 0; i < n; i++)
+    total += [_dataSource timeline: self heightOfTrack: i];
+  return total;
+}
+
+- (CGFloat) maxTrackOffset
+{
+  return MAX(0, [self totalTrackHeight] - [self graphRect].size.height);
+}
+
+- (CGFloat) trackOffset { return _trackOffset; }
+
+- (void) setTrackOffset: (CGFloat)offset
+{
+  offset = MAX(0, MIN(offset, [self maxTrackOffset]));
+  if (offset != _trackOffset)
+    {
+      _trackOffset = offset;
+      [self setNeedsDisplay: YES];
+    }
+}
+
+- (void) scrollToTrack: (NSUInteger)track
+{
+  CGFloat top = 0;
+  for (NSUInteger i = 0; i < track; i++)
+    top += [_dataSource timeline: self heightOfTrack: i];
+  CGFloat h = [_dataSource timeline: self heightOfTrack: track], view = [self graphRect].size.height;
+  if (top < _trackOffset)
+    [self setTrackOffset: top];
+  else if (top + h > _trackOffset + view)
+    [self setTrackOffset: top + h - view];
 }
 
 - (NSRect) graphRect
@@ -304,12 +343,17 @@ nice_step(double minStep)
 
   [[PDTheme viewBackground] set];
   NSRectFill([self bounds]);
-  [self drawRuler: g];
+  _trackOffset = MAX(0, MIN(_trackOffset, [self maxTrackOffset]));
 
-  CGFloat y = RULER_HEIGHT;
+  CGFloat y = RULER_HEIGHT - _trackOffset;
   for (NSUInteger i = 0; i < n; i++)
     {
       CGFloat h = [_dataSource timeline: self heightOfTrack: i];
+      if (y + h <= RULER_HEIGHT || y >= NSMaxY(g))
+        {
+          y += h;   /* scrolled out of view: skip its drawing */
+          continue;
+        }
       NSRect header = NSMakeRect(0, y, HEADER_WIDTH, h);
       NSRect track = NSMakeRect(HEADER_WIDTH, y, g.size.width, h);
 
@@ -339,6 +383,19 @@ nice_step(double minStep)
       [[PDTheme gridColor] set];
       NSRectFill(NSMakeRect(0, y + h - 1, NSMaxX(track), 1));
       y += h;
+    }
+  /* The ruler stays put; tracks scrolled above it pass underneath. */
+  [[PDTheme viewBackground] set];
+  NSRectFill(NSMakeRect(0, 0, NSMaxX([self bounds]), RULER_HEIGHT));
+  [self drawRuler: g];
+  y = MIN(y, NSMaxY(g));
+  if (_trackOffset > 0 || [self maxTrackOffset] > 0)
+    {
+      /* a thin indicator of where the visible tracks are */
+      CGFloat total = [self totalTrackHeight], view = g.size.height;
+      CGFloat barH = MAX(12, view * view / total), barY = RULER_HEIGHT + (view - barH) * _trackOffset / MAX(1, total - view);
+      [[PDTheme color: [PDTheme textColor] alpha: 0.25] set];
+      NSRectFill(NSMakeRect(NSMaxX([self bounds]) - 4, barY, 3, barH));
     }
   [[PDTheme gridColor] set];
   NSRectFill(NSMakeRect(HEADER_WIDTH - 1, 0, 1, y));
@@ -391,7 +448,9 @@ nice_step(double minStep)
 - (NSInteger) trackAtY: (CGFloat)y
 {
   NSUInteger n = [_dataSource numberOfTracksInTimeline: self];
-  CGFloat top = RULER_HEIGHT;
+  if (y < RULER_HEIGHT)
+    return -1;
+  CGFloat top = RULER_HEIGHT - _trackOffset;
   for (NSUInteger i = 0; i < n; i++)
     {
       CGFloat h = [_dataSource timeline: self heightOfTrack: i];
@@ -506,6 +565,13 @@ nice_step(double minStep)
     {
       if (dy != 0)
         [self zoomBy: dy > 0 ? 0.8 : 1.25 around: [self timeForX: p.x]];
+      return;
+    }
+  /* Over the track names, or with Shift, the wheel scrolls the tracks. */
+  if ((p.x < HEADER_WIDTH || ([event modifierFlags] & NSShiftKeyMask)) && dy != 0
+      && [self maxTrackOffset] > 0)
+    {
+      [self setTrackOffset: _trackOffset - dy * 24];
       return;
     }
   CGFloat d = dx != 0 ? dx : dy;

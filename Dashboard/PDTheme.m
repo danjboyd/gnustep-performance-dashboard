@@ -71,6 +71,28 @@ with_alpha(NSColor *c, CGFloat a)
 + (NSColor *) logColor { return rgb(0.55, 0.55, 0.60); }
 + (NSColor *) zombieColor { return rgb(0.60, 0.30, 0.75); }
 
++ (NSColor *) threadStateColor: (NSUInteger)category
+{
+  switch (category)
+    {
+    case 0: return rgb(0.25, 0.65, 0.30);   /* running */
+    case 1: return rgb(0.93, 0.45, 0.13);   /* disk wait */
+    case 2: return rgb(0.86, 0.22, 0.20);   /* lock */
+    case 3: return rgb(0.20, 0.50, 0.90);   /* socket/poll */
+    case 4: return rgb(0.95, 0.75, 0.20);   /* sleep */
+    case 5: return rgb(0.60, 0.30, 0.75);   /* other wait */
+    case 6: return rgb(0.62, 0.62, 0.66);   /* sleeping, kind not recorded */
+    default: return rgb(0.40, 0.40, 0.42);  /* other or unknown state */
+    }
+}
+
++ (NSString *) threadStateName: (NSUInteger)category
+{
+  static NSString *names[] = { @"running", @"disk wait", @"lock", @"socket/poll", @"sleep",
+                               @"other wait", @"sleeping (kind not recorded)", @"other state" };
+  return names[category < 8 ? category : 7];
+}
+
 + (NSColor *) hangColor: (NSInteger)severity
 {
   switch (severity)

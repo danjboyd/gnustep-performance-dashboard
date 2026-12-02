@@ -5,6 +5,9 @@
 #import <objc/runtime.h>
 #import "Dashboard/PDAppController.h"
 #import "Dashboard/PDTraceWindowController.h"
+#import "Dashboard/PDTrackRenderer.h"
+#import "Dashboard/PDTimelineView.h"
+#import "Dashboard/PDTheme.h"
 #include <os/signpost.h>
 #include <stdarg.h>
 #include <string.h>
@@ -170,6 +173,136 @@ int main(int argc, const char **argv)
             [NSString stringWithFormat: @"renamed threads appear by name in the thread menu (%@)",
               [titles componentsJoinedByString: @", "]]);
           [[named window] close];
+        }
+      /* Thread States lane: sleeping time coloured by wait kind, a legend,
+         a hover description, and a bounded redraw. */
+      const char *states = getenv("PD_OPEN_TRACE_STATES");
+      if (states && *states)
+        {
+          NSError *error = nil;
+          PDTraceWindowController *w = [[PDTraceWindowController alloc]
+            initWithTracePath: [NSString stringWithUTF8String: states] error: &error];
+          PDTrackRenderer *renderer = [w valueForKey: @"_renderer"];
+          PDTimelineView *timeline = [w valueForKey: @"_timeline"];
+          NSArray *tracks = renderer.trackIdentifiers;
+          NSUInteger header = [tracks indexOfObject: @"states"];
+          NSInteger worker = -1, client = -1;
+          for (NSUInteger i = 0; i < tracks.count; i++)
+            {
+              NSString *title = [renderer timeline: timeline titleOfTrack: i];
+              if ([tracks[i] hasPrefix: @"states:"] && [title rangeOfString: @"http-worker-0"].location != NSNotFound) worker = (NSInteger)i;
+              if ([tracks[i] hasPrefix: @"states:"] && [title rangeOfString: @"load-client-0"].location != NSNotFound) client = (NSInteger)i;
+            }
+          check(w != nil && header != NSNotFound && worker >= 0 && client >= 0
+                && [[renderer timeline: timeline titleOfTrack: header] isEqual: @"Thread States"]
+                && [[renderer timeline: timeline subtitleOfTrack: header] isEqual: @"sleeping split by wait kind"],
+            @"Thread States lane with a legend row and one row per thread");
+          /* Hover text names the wait kind: the workers' lock, the clients' sockets. */
+          NSCountedSet *workerKinds = [NSCountedSet set], *clientKinds = [NSCountedSet set];
+          for (double t = 0.05; t < timeline.duration; t += 0.003)
+            {
+              NSString *a = [renderer timeline: timeline describeTrack: (NSUInteger)worker atTime: t];
+              NSString *b = [renderer timeline: timeline describeTrack: (NSUInteger)client atTime: t];
+              if (a) [workerKinds addObject: [[a componentsSeparatedByString: @" ("] firstObject]];
+              if (b) [clientKinds addObject: [[b componentsSeparatedByString: @" ("] firstObject]];
+            }
+          NSString *(^top)(NSCountedSet *) = ^NSString *(NSCountedSet *set) {
+            NSString *best = nil;
+            for (NSString *k in set) if (!best || [set countForObject: k] > [set countForObject: best]) best = k;
+            return best;
+          };
+          check([top(workerKinds) hasPrefix: @"sleeping: lock"] && [top(clientKinds) hasPrefix: @"sleeping: socket/poll"],
+            [NSString stringWithFormat: @"hover names the wait kind (worker mostly %@, client mostly %@)",
+              top(workerKinds), top(clientKinds)]);
+          /* Pixels: the worker row shows the lock colour, the client row the socket colour. */
+          [[w window] setFrame: NSMakeRect(0, 0, 1200, 880) display: YES];
+          [[w window] orderFront: nil];
+          [timeline zoomToFit: nil];
+          [[w window] display];
+          NSUInteger (^countColour)(NSInteger, NSColor *) = ^NSUInteger (NSInteger track, NSColor *want) {
+            CGFloat y = [PDTimelineView rulerHeight];
+            for (NSInteger i = 0; i < track; i++) y += [renderer timeline: timeline heightOfTrack: (NSUInteger)i];
+            CGFloat h = [renderer timeline: timeline heightOfTrack: (NSUInteger)track];
+            [timeline scrollToTrack: (NSUInteger)track];
+            [[w window] display];
+            y -= timeline.trackOffset;
+            NSRect visible = [timeline visibleRect];
+            [timeline lockFocus];
+            [timeline drawRect: visible];
+            NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithFocusedViewRect: visible];
+            [timeline unlockFocus];
+            if (getenv("PD_OPEN_TRACE_STATES_PNG") && track == worker)
+              [[rep representationUsingType: NSPNGFileType properties: @{}]
+                writeToFile: [NSString stringWithUTF8String: getenv("PD_OPEN_TRACE_STATES_PNG")] atomically: YES];
+            NSColor *c = [want colorUsingColorSpaceName: NSCalibratedRGBColorSpace];
+            NSUInteger hits = 0;
+            NSInteger row = (NSInteger)(y - NSMinY(visible) + h / 2);
+            if (row < 0 || row >= rep.pixelsHigh)
+              return (NSUInteger)0;
+            for (NSInteger x = (NSInteger)[PDTimelineView headerWidth]; x < rep.pixelsWide; x++)
+              {
+                NSColor *p = [[rep colorAtX: x y: row] colorUsingColorSpaceName: NSCalibratedRGBColorSpace];
+                if (fabs(p.redComponent - c.redComponent) < 0.04 && fabs(p.greenComponent - c.greenComponent) < 0.04
+                    && fabs(p.blueComponent - c.blueComponent) < 0.04)
+                  hits++;
+              }
+            return hits;
+          };
+          NSUInteger lockPixels = countColour(worker, [PDTheme threadStateColor: 2]);
+          NSUInteger socketPixels = countColour(client, [PDTheme threadStateColor: 3]);
+          check(lockPixels > 50 && socketPixels > 50,
+            [NSString stringWithFormat: @"rows are coloured by wait kind (%lu lock px on a worker, %lu socket px on a client)",
+              (unsigned long)lockPixels, (unsigned long)socketPixels]);
+          /* Redraw cost: worst of repeated full redraws, zoomed out and in. */
+          /* A frame is the visible part; also time drawing every track at once
+             (all rows, as if the window were tall enough). */
+          double worst = 0, worstAll = 0;
+          [timeline scrollToTrack: header];   /* frames that include the lane */
+          for (int zoom = 0; zoom < 4; zoom++)
+            {
+              if (zoom == 0) [timeline zoomToFit: nil]; else [timeline zoomIn: nil];
+              for (int k = 0; k < 5; k++)
+                {
+                  NSDate *t0 = [NSDate date];
+                  [timeline display];
+                  worst = MAX(worst, -[t0 timeIntervalSinceNow]);
+                  /* every track: a view tall enough to show them all */
+                  NSRect saved = [timeline frame];
+                  CGFloat offset = timeline.trackOffset, tall = [PDTimelineView rulerHeight] + 15;
+                  for (NSUInteger i = 0; i < tracks.count; i++) tall += [renderer timeline: timeline heightOfTrack: i];
+                  [timeline setFrameSize: NSMakeSize(saved.size.width, tall)];
+                  timeline.trackOffset = 0;
+                  t0 = [NSDate date];
+                  [timeline lockFocus];
+                  [timeline drawRect: [timeline bounds]];
+                  [timeline unlockFocus];
+                  worstAll = MAX(worstAll, -[t0 timeIntervalSinceNow]);
+                  [timeline setFrame: saved];
+                  timeline.trackOffset = offset;
+                }
+            }
+          /* The lane's own share: drawing only its rows, zoomed out (most merging). */
+          double lane = 0, others = 0;
+          [timeline zoomToFit: nil];
+          NSRect strip = NSMakeRect([PDTimelineView headerWidth], 0, NSWidth([timeline bounds]) - [PDTimelineView headerWidth], 20);
+          [timeline lockFocus];
+          for (NSUInteger i = 0; i < tracks.count; i++)
+            {
+              NSDate *t0 = [NSDate date];
+              [renderer timeline: timeline drawTrack: i inRect: strip from: 0 to: timeline.duration];
+              double spent = -[t0 timeIntervalSinceNow];
+              if ([tracks[i] hasPrefix: @"states"]) lane += spent; else others += spent;
+            }
+          [timeline unlockFocus];
+          printf("Thread States redraw: worst %.1f ms visible frame, %.1f ms all %lu tracks, over 20 redraws at 4 zooms (%.1f s trace);"
+                 " zoomed out, the lane's %lu rows take %.1f ms and the other tracks %.1f ms\n",
+                 worst * 1e3, worstAll * 1e3, (unsigned long)tracks.count, timeline.duration,
+                 (unsigned long)(tracks.count - header), lane * 1e3, others * 1e3);
+          worst = MAX(worst, worstAll);
+          double limit = getenv("PD_OPEN_TRACE_STATES_MAX_MS") ? atof(getenv("PD_OPEN_TRACE_STATES_MAX_MS")) : 250;
+          check(worst * 1e3 < limit, [NSString stringWithFormat: @"timeline redraw with the lane stays under %.0f ms (worst %.1f ms)",
+                                        limit, worst * 1e3]);
+          [[w window] close];
         }
       printf("All %u OpenTrace checks passed.\n", checks);
       exit(0);
