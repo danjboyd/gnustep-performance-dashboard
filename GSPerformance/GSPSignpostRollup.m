@@ -29,7 +29,11 @@ percentile(NSMutableData *data, unsigned percent)
 {
   NSMutableData *_durations;
 }
-- (NSArray *) identity { return @[_subsystem ?: @"", _category ?: @"", _name ?: @""]; }
+- (NSArray *) identity
+{
+  NSArray *base = @[_subsystem ?: @"", _category ?: @"", _name ?: @""];
+  return _group ? [base arrayByAddingObject: _group] : base;
+}
 - (double) meanNS { return _count ? _totalNS / (double)_count : 0; }
 - (void) addDuration: (uint64_t)duration
 {
@@ -135,15 +139,43 @@ in_windows(uint64_t time, NSData *data)
   return lo < data.length / sizeof(*windows) && windows[lo].start <= time;
 }
 
-static GSPSignpostRollup *
-row_for(NSMutableDictionary *by, GSPSignpost *post)
+BOOL
+GSPSignpostGroupingIsValid(NSString *grouping)
 {
-  NSArray *key = @[post.subsystem ?: @"", post.category ?: @"", post.name ?: @""];
+  return grouping == nil || [grouping isEqual: @"name"] || [grouping isEqual: @"message"]
+    || ([grouping hasPrefix: @"message-prefix:"] && grouping.length > [@"message-prefix:" length]);
+}
+
+NSString *
+GSPSignpostGroupForMessage(NSString *grouping, NSString *message)
+{
+  if (grouping == nil || [grouping isEqual: @"name"])
+    return nil;
+  if (message.length == 0)
+    return @"(no message)";
+  if ([grouping hasPrefix: @"message-prefix:"])
+    {
+      NSString *separator = [grouping substringFromIndex: [@"message-prefix:" length]];
+      /* Search after the first character, so "/db/users/3" with "/" is "/db". */
+      NSRange r = [message rangeOfString: separator options: 0
+                                   range: NSMakeRange(1, message.length - 1)];
+      if (r.location != NSNotFound)
+        return [message substringToIndex: r.location];
+    }
+  return message;
+}
+
+static GSPSignpostRollup *
+row_for(NSMutableDictionary *by, GSPSignpost *post, NSString *grouping)
+{
+  NSString *group = GSPSignpostGroupForMessage(grouping,
+    post.beginMessage.length ? post.beginMessage : post.endMessage);
+  NSArray *key = @[post.subsystem ?: @"", post.category ?: @"", post.name ?: @"", group ?: [NSNull null]];
   GSPSignpostRollup *row = by[key];
   if (!row)
     {
       row = [GSPSignpostRollup new];
-      row.subsystem = key[0]; row.category = key[1]; row.name = key[2];
+      row.subsystem = key[0]; row.category = key[1]; row.name = key[2]; row.group = group;
       row.eventCounts = @{};
       by[key] = row;
     }
@@ -154,6 +186,7 @@ row_for(NSMutableDictionary *by, GSPSignpost *post)
 {
   NSArray *_rows;
   BOOL _allocationsRecorded, _cpuRecorded;
+  NSString *_grouping;
   uint64_t _clippedCount, _truncatedCount, _unmatchedEndCount, _overallP95NS;
 }
 - (NSArray *) rows { return _rows; }
@@ -163,12 +196,24 @@ row_for(NSMutableDictionary *by, GSPSignpost *post)
 - (uint64_t) truncatedCount { return _truncatedCount; }
 - (uint64_t) unmatchedEndCount { return _unmatchedEndCount; }
 - (uint64_t) overallP95NS { return _overallP95NS; }
+- (NSString *) grouping { return _grouping; }
 
 - (instancetype) initWithTrace: (GSPTrace *)trace process: (GSPProcess *)process
                          start: (GSPTime)start end: (GSPTime)end
                        threads: (NSSet *)threads exclusive: (BOOL)exclusive
 {
+  return [self initWithTrace: trace process: process start: start end: end
+                     threads: threads exclusive: exclusive grouping: nil];
+}
+
+- (instancetype) initWithTrace: (GSPTrace *)trace process: (GSPProcess *)process
+                         start: (GSPTime)start end: (GSPTime)end
+                       threads: (NSSet *)threads exclusive: (BOOL)exclusive
+                      grouping: (NSString *)grouping
+{
   if ((self = [super init]) == nil) return nil;
+  NSParameterAssert(GSPSignpostGroupingIsValid(grouping));
+  _grouping = [grouping isEqual: @"name"] ? nil : [grouping copy];
   GSPTime lower = start ?: process.startTime;
   GSPTime upper = end ?: process.endTime;
   NSParameterAssert(lower <= upper);
@@ -227,7 +272,7 @@ row_for(NSMutableDictionary *by, GSPSignpost *post)
             || (post.endTime == lower && post.beginTime < post.endTime)) continue;
         uint64_t begin = MAX(lower, post.beginTime), finish = MIN(upper, post.endTime);
         if (finish < begin) continue;
-        GSPSignpostRollup *row = row_for(by, post);
+        GSPSignpostRollup *row = row_for(by, post, _grouping);
         if (post.beginTime < lower || post.endTime > upper) { row.clippedCount++; _clippedCount++; }
         if (post.isOpen) { row.truncatedCount++; _truncatedCount++; }
         NSMutableData *cuts = [NSMutableData data];
@@ -275,7 +320,7 @@ row_for(NSMutableDictionary *by, GSPSignpost *post)
   for (GSPSignpost *post in process.unmatchedSignpostEnds)
     if ((!threads || [threads containsObject: @(post.tid)]) && post.beginTime >= lower
         && (end ? post.beginTime < upper : post.beginTime <= upper))
-      { row_for(by, post).unmatchedEndCount++; _unmatchedEndCount++; }
+      { row_for(by, post, _grouping).unmatchedEndCount++; _unmatchedEndCount++; }
   for (GSPSignpostRollup *row in by.allValues) [row finish];
   _overallP95NS = percentile(allDurations, 95);
   _rows = by.allValues;

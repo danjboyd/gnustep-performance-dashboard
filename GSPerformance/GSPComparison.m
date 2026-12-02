@@ -32,7 +32,22 @@
 }
 @end
 
+/* How signpost rows are keyed for GSPCompareSignposts (see
+   GSPSignpostRollupAnalysis); nil groups by name. */
+static NSString *signpost_grouping;
+
 @implementation GSPComparison
+
++ (void) setSignpostGrouping: (NSString *)grouping
+{
+  NSParameterAssert(GSPSignpostGroupingIsValid(grouping));
+  signpost_grouping = [grouping isEqual: @"name"] ? nil : [grouping copy];
+}
+
++ (NSString *) signpostGrouping
+{
+  return signpost_grouping;
+}
 
 + (BOOL) kindFromString: (NSString *)s kind: (GSPComparisonKind *)kind
 {
@@ -124,7 +139,7 @@ collect_paths(GSPCallTreeNode *node, NSString *prefix, double interval, NSMutabl
     case GSPCompareSignposts:
       {
         GSPSignpostRollupAnalysis *analysis = [[GSPSignpostRollupAnalysis alloc]
-          initWithTrace: trace process: p start: start end: end threads: nil exclusive: NO];
+          initWithTrace: trace process: p start: start end: end threads: nil exclusive: NO grouping: signpost_grouping];
         for (GSPSignpostRollup *row in analysis.rows)
           v[[row.identity componentsJoinedByString: @" / "]] = @(row.p95NS / 1e9);
         break;
@@ -156,9 +171,9 @@ collect_paths(GSPCallTreeNode *node, NSString *prefix, double interval, NSMutabl
   if (kind == GSPCompareSignposts)
     {
       GSPSignpostRollupAnalysis *left = [[GSPSignpostRollupAnalysis alloc] initWithTrace: before
-        process: before.targetProcess start: beforeStart end: beforeEnd threads: nil exclusive: NO];
+        process: before.targetProcess start: beforeStart end: beforeEnd threads: nil exclusive: NO grouping: signpost_grouping];
       GSPSignpostRollupAnalysis *right = [[GSPSignpostRollupAnalysis alloc] initWithTrace: after
-        process: after.targetProcess start: afterStart end: afterEnd threads: nil exclusive: NO];
+        process: after.targetProcess start: afterStart end: afterEnd threads: nil exclusive: NO grouping: signpost_grouping];
       NSMutableDictionary *a = [NSMutableDictionary dictionary], *b = [NSMutableDictionary dictionary];
       for (GSPSignpostRollup *row in left.rows) a[row.identity] = row;
       for (GSPSignpostRollup *row in right.rows) b[row.identity] = row;
@@ -247,7 +262,7 @@ collect_paths(GSPCallTreeNode *node, NSString *prefix, double interval, NSMutabl
     return [self valuesFor: trace kind: kind];
   NSMutableDictionary *v = [NSMutableDictionary dictionary];
   GSPSignpostRollupAnalysis *analysis = [[GSPSignpostRollupAnalysis alloc] initWithTrace: trace
-    process: trace.targetProcess start: 0 end: 0 threads: nil exclusive: NO];
+    process: trace.targetProcess start: 0 end: 0 threads: nil exclusive: NO grouping: signpost_grouping];
   for (GSPSignpostRollup *row in analysis.rows)
     {
       NSString *name = [row.identity componentsJoinedByString: @" / "];
@@ -367,9 +382,9 @@ fill_run_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double quan
   if (kind == GSPCompareSignposts)
     {
       GSPSignpostRollupAnalysis *a = [[GSPSignpostRollupAnalysis alloc] initWithTrace: before
-        process: before.targetProcess start: 0 end: 0 threads: nil exclusive: NO];
+        process: before.targetProcess start: 0 end: 0 threads: nil exclusive: NO grouping: signpost_grouping];
       GSPSignpostRollupAnalysis *b = [[GSPSignpostRollupAnalysis alloc] initWithTrace: after
-        process: after.targetProcess start: 0 end: 0 threads: nil exclusive: NO];
+        process: after.targetProcess start: 0 end: 0 threads: nil exclusive: NO grouping: signpost_grouping];
       GSPComparisonRow *row = [GSPComparisonRow new];
       row.name = @"All intervals (pooled p95)";
       row.before = a.overallP95NS / 1e9; row.after = b.overallP95NS / 1e9;

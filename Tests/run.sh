@@ -362,6 +362,47 @@ check "trace records the target architecture" \
 check "partial blocked leaves name their syscall" \
   "'$GSTRACE' report '$OUT/httpish.gstrace' calltree --kind wall-blocked --thread all 2>/dev/null | grep -E -q '\\([a-z][a-z0-9_]*, syscall [0-9]+\\)'"
 
+# Per-route latency: one "Request" interval per request, the route in the
+# message.  The after run makes only /db slower (4 ms query instead of 2 ms).
+for side in before after; do
+  db_us=2000; [ $side = after ] && db_us=4000
+  record httpish-$side --instrument points-of-interest --env HTTPISH_SIGNPOSTS=1 \
+    --env HTTPISH_DB_US=$db_us --launch "$OUT/httpish" 1.5 3 4
+done
+"$GSTRACE" report "$OUT/httpish-before.gstrace" signposts --rollup --group-by message \
+  >"$OUT/httpish-routes.txt" 2>/dev/null
+check "signposts --rollup --group-by message: one row per route, counts match the server's own" "python3 -c '
+import re, sys
+own = {m.group(1): int(m.group(2)) for m in re.finditer(r\"^(/\\w+) +(\\d+) requests\", open(sys.argv[1]).read(), re.M)}
+rows = {m.group(2): int(m.group(1)) for m in re.finditer(r\"^ *(\\d+) .* / Request / (/\\w+)\$\", open(sys.argv[2]).read(), re.M)}
+sys.exit(0 if set(own) == {\"/json\", \"/db\", \"/file\"} and own == rows else 1)
+' '$OUT/httpish-before.log' '$OUT/httpish-routes.txt'"
+check "per-route p50/p95 match nearest-rank percentiles of the exported intervals" "'$GSTRACE' export '$OUT/httpish-before.gstrace' --format csv --table signposts 2>/dev/null | python3 -c '
+import csv, math, re, sys
+by = {}
+for r in csv.DictReader(sys.stdin):
+    if r[\"name\"] == \"Request\": by.setdefault(r[\"begin_message\"], []).append(round(float(r[\"duration\"]) * 1e9))
+unit = {\"s\": 1e9, \"ms\": 1e6, \"\\u00b5s\": 1e3, \"ns\": 1}
+text = open(sys.argv[1]).read()
+for route, v in by.items():
+    v.sort(); n = len(v); rank = lambda p: v[max(0, math.ceil(n * p / 100) - 1)]
+    t = [l for l in text.splitlines() if l.endswith(\"/ Request / \" + route)][0].split()
+    p50, p95 = float(t[5]) * unit[t[6]], float(t[7]) * unit[t[8]]
+    # The report shows 2 decimals of its unit; CSV durations are whole microseconds.
+    if abs(p50 - rank(50)) > 0.005 * unit[t[6]] + 1000 or abs(p95 - rank(95)) > 0.005 * unit[t[8]] + 1000:
+        sys.exit(1)
+' '$OUT/httpish-routes.txt'"
+"$GSTRACE" diff "$OUT/httpish-before.gstrace" "$OUT/httpish-after.gstrace" --kind signposts \
+  --group-by message --fail-above 50 >"$OUT/httpish-route-diff.txt" 2>"$OUT/httpish-route-diff.err"
+check "diff --kind signposts --group-by message gates per route: /db fails, /json does not" \
+  "[ $? = 1 ] && grep -q 'Request / /db (+' '$OUT/httpish-route-diff.err' && ! grep -q 'Request / /json (' '$OUT/httpish-route-diff.err'"
+"$GSTRACE" report "$OUT/httpish-before.gstrace" signposts --group-by message >/dev/null 2>&1
+check "--group-by without --rollup is a usage error" "[ $? = 2 ]"
+"$GSTRACE" diff "$OUT/httpish-before.gstrace" "$OUT/httpish-after.gstrace" --group-by message >/dev/null 2>&1
+check "diff --group-by on a non-signpost kind is a usage error" "[ $? = 2 ]"
+"$GSTRACE" report "$OUT/httpish-before.gstrace" signposts --rollup --group-by route >/dev/null 2>&1
+check "an unknown --group-by is a usage error" "[ $? = 2 ]"
+
 # A preload of the user's own goes after the agent, not instead of it.
 rm -f "$OUT/preload.mark"
 record preload --instrument time-profiler --env LD_PRELOAD="$OUT/libpreloadmark.so" \

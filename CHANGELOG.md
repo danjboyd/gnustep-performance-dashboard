@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `report signposts --rollup` and `diff --kind signposts` take
+  `--group-by name|message|message-prefix:<sep>`, giving one row per
+  interval message, such as a server's route, or per message prefix
+  (`/db/users/3` with `/` is `/db`). In the diff, `--fail-above` gates each
+  route separately and the error names the routes that failed.
 - Embedded symbol snapshots preserve unnamed frame labels, so moving a trace
   between hosts does not change its call-tree labels by consulting different
   local libraries. Existing readers can open the same sidecar format.

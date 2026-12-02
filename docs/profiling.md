@@ -349,6 +349,23 @@ can therefore equal the maximum. Zero-duration intervals remain in the
 count and distribution. `--sort` accepts `total` (default), `p95`, `max`
 and `count`. `--limit` limits displayed rows.
 
+`--group-by` splits rows by the interval's message, for servers that name
+one interval per request and put the route in the message:
+
+```sh
+gstrace report srv.gstrace signposts --rollup --group-by message            # "/json", "/db", ...
+gstrace report srv.gstrace signposts --rollup --group-by 'message-prefix:?' # "GET /db?id=4" -> "GET /db"
+gstrace diff before.gstrace after.gstrace --kind signposts --group-by message-prefix:/ --fail-above 10
+```
+
+`name` (the default) keys rows by subsystem, category and name only.
+`message` adds the begin message (the end message if the begin has none).
+`message-prefix:<sep>` adds the message up to the first `<sep>` after its
+first character, so `/db/users/3` with `/` is `/db`; a message without
+`<sep>` is used whole. Intervals with no message are grouped as
+`(no message)`. In `diff --kind signposts`, each group is a separate row,
+and `--fail-above` gates each one.
+
 Intervals use half-open windows `[begin, end)`. An allocation, CPU sample or
 event exactly at the begin belongs to the interval; one exactly at the end
 does not. The recording's final zero-duration intervals are still counted.

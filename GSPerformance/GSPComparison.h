@@ -71,5 +71,9 @@ typedef NS_ENUM(NSInteger, GSPComparisonKind)
    outside noise: |delta| > noiseK x spread.  Plain rows ignore noiseK. */
 + (BOOL) row: (GSPComparisonRow *)row regressesAbove: (double)percent noiseK: (double)noiseK;
 + (BOOL) kindFromString: (NSString *)s kind: (GSPComparisonKind *)kind;
+/* Row keys for GSPCompareSignposts: nil or "name" (default), "message", or
+   "message-prefix:<sep>", as for GSPSignpostRollupAnalysis. */
++ (void) setSignpostGrouping: (NSString *)grouping;
++ (NSString *) signpostGrouping;
 + (BOOL) kindIsTime: (GSPComparisonKind)kind;
 @end

@@ -1228,6 +1228,66 @@ top_rows(GSPCallTree *tree)
   XCTAssertEqual(row.maxNS, 10 * MS); XCTAssertEqual(row.totalNS, 29 * MS);
 }
 
+- (void) testSignpostRollupGroupsByMessage
+{
+  TraceBuilder *b = named_builder();
+  [b string: 1 value: "Request"]; [b string: 2 value: "PointsOfInterest"];
+  /* Routes with ids, the way a server names requests; the end carries no message. */
+  const char *routes[] = { "/db/users/1", "/db/users/2", "/json", "/db/orders/9", "/json", "" };
+  uint64_t durations[] = { 10, 30, 2, 20, 4, 1 };
+  for (unsigned i = 0; i < 6; i++)
+    {
+      uint64_t start = b.start + (i * 50 + 1) * MS;
+      [b signpostAt: start kind: GSP_SIGNPOST_BEGIN spid: i + 1 name: 1 category: 2 message: routes[i]];
+      [b signpostAt: start + durations[i] * MS kind: GSP_SIGNPOST_END spid: i + 1 name: 1 category: 2 message: NULL];
+    }
+  [b end: b.start + 400 * MS];
+  GSPTrace *t = [self traceFrom: b name: @"signpost-groups" instruments: nil];
+  NSDictionary *(^rows)(NSString *) = ^NSDictionary *(NSString *grouping) {
+    GSPSignpostRollupAnalysis *a = [[GSPSignpostRollupAnalysis alloc] initWithTrace: t
+      process: t.targetProcess start: 0 end: 0 threads: nil exclusive: NO grouping: grouping];
+    NSMutableDictionary *by = [NSMutableDictionary dictionary];
+    for (GSPSignpostRollup *row in a.rows)
+      by[row.group ?: @"<name>"] = @[@(row.count), @(row.p95NS / MS), @(row.totalNS / MS)];
+    return by;
+  };
+  XCTAssertEqualObjects(rows(nil), (@{@"<name>": @[@6, @30, @67]}));
+  XCTAssertEqualObjects(rows(@"name"), rows(nil));
+  XCTAssertEqualObjects(rows(@"message"), (@{@"/db/users/1": @[@1, @10, @10], @"/db/users/2": @[@1, @30, @30],
+    @"/json": @[@2, @4, @6], @"/db/orders/9": @[@1, @20, @20], @"(no message)": @[@1, @1, @1]}));
+  /* The separator is searched after the first character: "/db/users/1" -> "/db". */
+  XCTAssertEqualObjects(rows(@"message-prefix:/"), (@{@"/db": @[@3, @30, @60], @"/json": @[@2, @4, @6],
+    @"(no message)": @[@1, @1, @1]}));
+  XCTAssertEqualObjects(GSPSignpostGroupForMessage(@"message-prefix:?", @"GET /db?id=4"), @"GET /db");
+  XCTAssertEqualObjects(GSPSignpostGroupForMessage(@"message-prefix:?", @"GET /json"), @"GET /json");
+  XCTAssertTrue(GSPSignpostGroupingIsValid(nil) && GSPSignpostGroupingIsValid(@"message-prefix:/"));
+  XCTAssertFalse(GSPSignpostGroupingIsValid(@"message-prefix:") || GSPSignpostGroupingIsValid(@"route"));
+
+  /* diff --kind signposts keys rows the same way, so each route gates on its own. */
+  TraceBuilder *slow = named_builder();
+  [slow string: 1 value: "Request"]; [slow string: 2 value: "PointsOfInterest"];
+  for (unsigned i = 0; i < 6; i++)
+    {
+      uint64_t start = slow.start + (i * 50 + 1) * MS;
+      uint64_t d = durations[i] * (strncmp(routes[i], "/json", 5) ? 1 : 3);
+      [slow signpostAt: start kind: GSP_SIGNPOST_BEGIN spid: i + 1 name: 1 category: 2 message: routes[i]];
+      [slow signpostAt: start + d * MS kind: GSP_SIGNPOST_END spid: i + 1 name: 1 category: 2 message: NULL];
+    }
+  [slow end: slow.start + 400 * MS];
+  GSPTrace *after = [self traceFrom: slow name: @"signpost-groups-slow" instruments: nil];
+  [GSPComparison setSignpostGrouping: @"message-prefix:/"];
+  NSArray *diff = [GSPComparison compare: t with: after kind: GSPCompareSignposts];
+  [GSPComparison setSignpostGrouping: nil];
+  XCTAssertEqual(diff.count, (NSUInteger)1);
+  GSPComparisonRow *row = diff.firstObject;
+  XCTAssertTrue([row.name hasSuffix: @"/ Request / /json"], @"%@", row.name);
+  XCTAssertEqualWithAccuracy(row.percentChange, 200.0, 1e-9);
+  /* By name only, the slower /json requests do not move the pooled p95. */
+  XCTAssertEqual([GSPComparison compare: t with: after kind: GSPCompareSignposts].count, (NSUInteger)1);
+  XCTAssertEqualWithAccuracy([[GSPComparison compare: t with: after kind: GSPCompareSignposts].firstObject before],
+                             [[GSPComparison compare: t with: after kind: GSPCompareSignposts].firstObject after], 1e-12);
+}
+
 - (void) testSignpostMatching
 {
   TraceBuilder *b = named_builder();

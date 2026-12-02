@@ -92,6 +92,7 @@ usage(void)
       @"    --invert  --separate-threads  --hide-system  --flatten-recursion\n"
       @"    --charge-to-caller <symbol>  --prune <symbol>  --focus <symbol>\n"
       @"    --depth <n>  --min-percent <p>  --limit <n>  --by-stack  --persistent  --lines  --by-line  --events\n    --rollup [--exclusive] [--sort total|p95|max|count] (signposts)\n"
+      @"    --group-by name|message|message-prefix:<sep>   signposts --rollup rows per interval message\n"
       @"    --symbol-summary   show unresolved display frames by module\n"
       @"    --hide-known   leave out leaks GNUstep is known to have (leaks report)\n"
       @"  export <trace> --format <json|chrome|speedscope|collapsed|csv> [--table <name>]\n"
@@ -102,6 +103,7 @@ usage(void)
       @"  symbolicate <trace> [--embed] [address...]\n"
       @"  diff <before> <after> [--kind cpu|allocations|leaks|signposts|files|network]\n"
       @"       [--limit n] [--fail-above percent]   compare two traces (exit 1 above the limit)\n"
+      @"       [--group-by name|message|message-prefix:<sep>]   signposts: rows per interval message\n"
       @"       [--noise-k k] [--run n]   run sets: medians, gate also needs |change| > k x noise\n"
       @"                            (default k 3; exit 3 with fewer than 3 usable runs a side)\n"
       @"\n"
@@ -633,7 +635,7 @@ typedef struct report_opts
   int pid;
   NSMutableSet *threads;
   NSMutableArray *threadSelectors;
-  NSString *sampleKind, *rollupSort;
+  NSString *sampleKind, *rollupSort, *groupBy;
   double rangeStart, rangeEnd;
   BOOL haveRange;
   GSPCallTreeOptions treeOptions;
@@ -1214,26 +1216,30 @@ report_signpost_rollup(GSPTrace *trace, GSPProcess *process, report_opts *option
   GSPTime start, end;
   range_for(trace, options, &start, &end);
   GSPSignpostRollupAnalysis *analysis = [[GSPSignpostRollupAnalysis alloc] initWithTrace: trace
-    process: process start: start end: end threads: options->threads exclusive: options->exclusive];
-  out([NSString stringWithFormat: @"Signpost interval rollup (%@; nearest-rank percentiles; begin-thread selection)\n",
-    options->exclusive ? @"exclusive" : @"inclusive"]);
+    process: process start: start end: end threads: options->threads exclusive: options->exclusive
+    grouping: options->groupBy];
+  out([NSString stringWithFormat: @"Signpost interval rollup (%@; nearest-rank percentiles; begin-thread selection%@)\n",
+    options->exclusive ? @"exclusive" : @"inclusive",
+    analysis.grouping ? [NSString stringWithFormat: @"; grouped by %@", analysis.grouping] : @""]);
   out([NSString stringWithFormat: @"Clipped intervals: %llu; unmatched begins: %llu; unmatched ends: %llu; truncated intervals: %llu.\n",
     (unsigned long long)analysis.clippedCount, (unsigned long long)analysis.truncatedCount,
     (unsigned long long)analysis.unmatchedEndCount, (unsigned long long)analysis.truncatedCount]);
   out(@"CPU is weighted sampled ms; all-thread CPU/allocations/events are time-window correlations.\n");
-  out(@"Count       Total        Mean         P50         P95         Max         Min  CPU all(ms) CPU own(ms)    Alloc count   Alloc bytes  Subsystem / Category / Name\n");
+  out([NSString stringWithFormat: @"Count       Total        Mean         P50         P95         Max         Min  CPU all(ms) CPU own(ms)    Alloc count   Alloc bytes  Subsystem / Category / Name%@\n",
+    analysis.grouping ? @" / Message" : @""]);
   NSUInteger limit = options->limit ?: NSUIntegerMax;
   for (GSPSignpostRollup *row in [analysis rowsSortedBy: options->rollupSort ?: @"total"])
     {
       if (!limit--) break;
-      out([NSString stringWithFormat: @"%5llu %11@ %11@ %11@ %11@ %11@ %11@ %12@ %11@ %14@ %13@  %@ / %@ / %@\n",
+      out([NSString stringWithFormat: @"%5llu %11@ %11@ %11@ %11@ %11@ %11@ %12@ %11@ %14@ %13@  %@ / %@ / %@%@\n",
         (unsigned long long)row.count, GSPFormatDuration(row.totalNS / 1e9), GSPFormatDuration(row.meanNS / 1e9),
         GSPFormatDuration(row.p50NS / 1e9), GSPFormatDuration(row.p95NS / 1e9), GSPFormatDuration(row.maxNS / 1e9), GSPFormatDuration(row.minNS / 1e9),
         analysis.cpuRecorded ? [NSString stringWithFormat: @"%.3f", row.cpuAllMilliseconds] : @"n/a",
         analysis.cpuRecorded ? [NSString stringWithFormat: @"%.3f", row.cpuOwnMilliseconds] : @"n/a",
         analysis.allocationsRecorded ? [NSString stringWithFormat: @"%llu", (unsigned long long)row.allocationCount] : @"n/a",
         analysis.allocationsRecorded ? [NSString stringWithFormat: @"%llu", (unsigned long long)row.allocationBytes] : @"n/a",
-        row.subsystem, row.category, row.name]);
+        row.subsystem, row.category, row.name,
+        row.group ? [@" / " stringByAppendingString: row.group] : @""]);
       NSMutableArray *events = [NSMutableArray array];
       for (NSString *name in [row.eventCounts.allKeys sortedArrayUsingSelector: @selector(compare:)])
         [events addObject: [NSString stringWithFormat: @"%@=%@", name, row.eventCounts[name]]];
@@ -1507,6 +1513,7 @@ cmd_report(NSArray *args)
           return 2;
         }
       else if ([a isEqual: @"--sort"]) o.rollupSort = v;
+      else if ([a isEqual: @"--group-by"]) o.groupBy = v;
       else if ([a isEqual: @"--pid"]) o.pid = [v intValue];
       else if ([a isEqual: @"--thread"])
         {
@@ -1542,8 +1549,10 @@ cmd_report(NSArray *args)
     }
 
   if ((o.rollup && ![kind isEqual: @"signposts"])
-      || ((o.exclusive || o.rollupSort) && !o.rollup))
-    { err(@"--rollup, --exclusive and --sort require signposts --rollup"); return 2; }
+      || ((o.exclusive || o.rollupSort || o.groupBy) && !o.rollup))
+    { err(@"--rollup, --exclusive, --sort and --group-by require signposts --rollup"); return 2; }
+  if (o.groupBy && !GSPSignpostGroupingIsValid(o.groupBy))
+    { err(@"--group-by must be name, message or message-prefix:<separator>"); return 2; }
   if (o.rollupSort && ![@[@"total", @"p95", @"max", @"count"] containsObject: o.rollupSort])
     { err(@"--sort must be total, p95, max or count"); return 2; }
   if ((o.rollup || [kind isEqual: @"display"]) && o.haveRange && (!isfinite(o.rangeStart) || !isfinite(o.rangeEnd)
@@ -2035,6 +2044,7 @@ cmd_diff(NSArray *args)
   NSUInteger limit = 25;
   double threshold = NAN, noiseK = 3;
   NSUInteger runIndex = 0;
+  NSString *groupBy = nil;
   NSMutableArray *paths = [NSMutableArray array];
 
   for (NSUInteger i = 0; i < [args count]; i++)
@@ -2042,6 +2052,7 @@ cmd_diff(NSArray *args)
       NSString *a = [args objectAtIndex: i];
       NSString *v = i + 1 < [args count] ? [args objectAtIndex: i + 1] : nil;
       if ([a isEqual: @"--kind"] && v) { kindName = v; i++; }
+      else if ([a isEqual: @"--group-by"] && v) { groupBy = v; i++; }
       else if ([a isEqual: @"--limit"] && v) { limit = (NSUInteger)[v intValue]; i++; }
       else if ([a isEqual: @"--fail-above"] && v) { threshold = [v doubleValue]; i++; }
       else if ([a isEqual: @"--noise-k"] && v)
@@ -2061,9 +2072,14 @@ cmd_diff(NSArray *args)
   GSPComparisonKind kind;
   if ([paths count] != 2 || ![GSPComparison kindFromString: kindName kind: &kind])
     {
-      err(@"diff <before.gstrace> <after.gstrace> [--kind cpu|allocations|leaks|signposts|files|network] [--limit n] [--fail-above percent] [--noise-k k] [--run n]");
+      err(@"diff <before.gstrace> <after.gstrace> [--kind cpu|allocations|leaks|signposts|files|network] [--limit n] [--fail-above percent] [--noise-k k] [--run n] [--group-by name|message|message-prefix:<sep>]");
       return 2;
     }
+  if (groupBy && kind != GSPCompareSignposts)
+    { err(@"--group-by applies to diff --kind signposts"); return 2; }
+  if (groupBy && !GSPSignpostGroupingIsValid(groupBy))
+    { err(@"--group-by must be name, message or message-prefix:<separator>"); return 2; }
+  [GSPComparison setSignpostGrouping: groupBy];
   BOOL beforeIsSet = NO, afterIsSet = NO;
   NSArray *beforeRuns = diff_side(paths[0], runIndex, @"Before", &beforeIsSet);
   NSArray *afterRuns = diff_side(paths[1], runIndex, @"After", &afterIsSet);
@@ -2082,7 +2098,10 @@ cmd_diff(NSArray *args)
     }
   if (kind == GSPCompareSignposts)
     {
-      out(@"Signpost comparison: per-name p95 (nearest rank); --fail-above gates any interval name.\n");
+      out([GSPComparison signpostGrouping]
+        ? [NSString stringWithFormat: @"Signpost comparison: per-name and %@ p95 (nearest rank); --fail-above gates each row.\n",
+            [GSPComparison signpostGrouping]]
+        : @"Signpost comparison: per-name p95 (nearest rank); --fail-above gates any interval name.\n");
       for (GSPTrace *trace in @[before, after])
         {
           NSUInteger open = 0;
@@ -2094,10 +2113,16 @@ cmd_diff(NSArray *args)
       out(@" Before p95    After p95   Change(%) Before count After count Before total  After total  Name\n");
       BOOL failed = NO;
       NSUInteger shown = 0;
+      NSMutableArray *failing = [NSMutableArray array];
       for (GSPComparisonRow *row in [GSPComparison compare: before with: after kind: kind])
         {
           BOOL regression = row.after > row.before && (row.before == 0 || row.percentChange > threshold);
-          if (!isnan(threshold) && regression) failed = YES;
+          if (!isnan(threshold) && regression)
+            {
+              failed = YES;
+              [failing addObject: [NSString stringWithFormat: @"%@ (%@)", row.name,
+                row.before == 0 ? @"new" : [NSString stringWithFormat: @"%+.1f%%", row.percentChange]]];
+            }
           if (shown++ >= limit) continue; /* The gate still examines every row. */
           out([NSString stringWithFormat: @"%11@ %11@ %11@ %12llu %11llu %12@ %12@  %@\n",
             GSPFormatDuration(row.before), GSPFormatDuration(row.after),
@@ -2105,7 +2130,8 @@ cmd_diff(NSArray *args)
             (unsigned long long)row.beforeCount, (unsigned long long)row.afterCount,
             GSPFormatDuration(row.beforeTotal), GSPFormatDuration(row.afterTotal), row.name]);
         }
-      if (failed) err([NSString stringWithFormat: @"a signpost p95 regression exceeds %.1f%% (new nonzero intervals also fail)", threshold]);
+      if (failed) err([NSString stringWithFormat: @"a signpost p95 regression exceeds %.1f%% (new nonzero intervals also fail): %@",
+        threshold, [failing componentsJoinedByString: @"; "]]);
       return failed ? 1 : 0;
     }
   BOOL time = [GSPComparison kindIsTime: kind];

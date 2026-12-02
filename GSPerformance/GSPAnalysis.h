@@ -168,6 +168,9 @@ typedef struct GSPAllocationRecord
    CPU values are weighted sampled ms, not scheduled elapsed time. */
 @interface GSPSignpostRollup : NSObject
 @property (nonatomic, copy) NSString *subsystem, *category, *name;
+/* With message grouping: the interval's message (or its prefix); nil when
+   rows are grouped by name only.  Part of identity when set. */
+@property (nonatomic, copy) NSString *group;
 @property (nonatomic) uint64_t count, totalNS, minNS, maxNS, p50NS, p95NS;
 @property (nonatomic, readonly) double meanNS;
 @property (nonatomic) uint64_t clippedCount, truncatedCount, unmatchedEndCount;
@@ -177,10 +180,27 @@ typedef struct GSPAllocationRecord
 @property (nonatomic, readonly) NSArray *identity;
 @end
 
+/* How rollup rows are keyed, after subsystem, category and name:
+     nil or "name"               name only (the default)
+     "message"                   also the interval's begin message (end
+                                 message when the begin has none)
+     "message-prefix:<sep>"      also the message up to the first <sep>
+                                 after its first character ("/db/users/3"
+                                 with "/" is "/db"; the whole message when
+                                 there is no <sep>)
+   An interval without a message is grouped as "(no message)". */
+BOOL GSPSignpostGroupingIsValid(NSString *grouping);
+NSString *GSPSignpostGroupForMessage(NSString *grouping, NSString *message);
+
 @interface GSPSignpostRollupAnalysis : NSObject
 - (instancetype) initWithTrace: (GSPTrace *)trace process: (GSPProcess *)process
                          start: (GSPTime)start end: (GSPTime)end
                        threads: (NSSet *)threads exclusive: (BOOL)exclusive;
+- (instancetype) initWithTrace: (GSPTrace *)trace process: (GSPProcess *)process
+                         start: (GSPTime)start end: (GSPTime)end
+                       threads: (NSSet *)threads exclusive: (BOOL)exclusive
+                      grouping: (NSString *)grouping;
+@property (nonatomic, readonly) NSString *grouping;   /* nil = by name */
 @property (nonatomic, readonly) NSArray *rows; /* default total descending */
 @property (nonatomic, readonly) BOOL allocationsRecorded, cpuRecorded;
 @property (nonatomic, readonly) uint64_t clippedCount, truncatedCount, unmatchedEndCount;

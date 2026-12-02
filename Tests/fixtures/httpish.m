@@ -11,7 +11,9 @@
 
    httpish [seconds] [workers] [clients]   (default 3 6 8)
    HTTPISH_SIGNPOSTS=1 adds one "Request" interval per request (category
-   PointsOfInterest, message = route) so a profile can split by request.  */
+   PointsOfInterest, message = route) so a profile can split by request.
+   HTTPISH_DB_US sets the /db "query" time in microseconds (default 2000),
+   to make one route slower for comparisons.  */
 #import <Foundation/Foundation.h>
 #include <os/signpost.h>
 #include <arpa/inet.h>
@@ -31,6 +33,7 @@ static atomic_bool stopping;
 static NSLock *database;
 static os_log_t requests;
 static BOOL signposts;
+static useconds_t queryMicroseconds = 2000;
 static NSString *scratch;
 static const char *routes[] = { "/json", "/db", "/file" };
 static atomic_ullong served[3], totalNS[3];
@@ -57,7 +60,7 @@ __attribute__((noinline)) static NSData *
 query_database(int seed)
 {
   [database lock];
-  usleep(2000);   /* the "query": every /db request serializes here */
+  usleep(queryMicroseconds);   /* the "query": every /db request serializes here */
   NSString *row = [NSString stringWithFormat: @"{\"seed\":%d}", seed];
   [database unlock];
   return [row dataUsingEncoding: NSUTF8StringEncoding];
@@ -152,6 +155,8 @@ main(int argc, char **argv)
       double seconds = argc > 1 ? atof(argv[1]) : 3;
       int workers = argc > 2 ? atoi(argv[2]) : 6, clients = argc > 3 ? atoi(argv[3]) : 8;
       signposts = getenv("HTTPISH_SIGNPOSTS") && atoi(getenv("HTTPISH_SIGNPOSTS"));
+      if (getenv("HTTPISH_DB_US"))
+        queryMicroseconds = (useconds_t)atoi(getenv("HTTPISH_DB_US"));
       requests = os_log_create("org.gnustep.httpish", OS_LOG_CATEGORY_POINTS_OF_INTEREST);
       database = [NSLock new];
       scratch = [NSTemporaryDirectory() stringByAppendingPathComponent:
