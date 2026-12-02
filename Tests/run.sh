@@ -564,6 +564,18 @@ printf 'stale export that must not survive\n%.0s' $(seq 1 20000) >"$OUT/allocsto
 "$GSTRACE" export "$OUT/allocstorm.gstrace" --format csv --table allocations -o "$OUT/allocstorm-replace.csv" 2>/dev/null
 check "export -o over an existing file replaces it with the new export, no partial left" \
   "cmp -s '$OUT/allocstorm.csv' '$OUT/allocstorm-replace.csv' && ! ls '$OUT'/.allocstorm-replace.csv.partial-* >/dev/null 2>&1"
+"$GSTRACE" report "$OUT/allocstorm.gstrace" top --weight count --persistent --limit 3 >"$OUT/allocstorm-live.txt" 2>/dev/null
+check "top --weight count --persistent: allocations still alive by site (25000 make_node, 12500 make_label)" \
+  "grep -E -q '^ +25000 .* make_node ' '$OUT/allocstorm-live.txt' && grep -E -q '^ +12500 .* make_label ' '$OUT/allocstorm-live.txt'"
+"$GSTRACE" report "$OUT/allocstorm.gstrace" calltree --weight bytes >"$OUT/allocstorm-tree.txt" 2>/dev/null
+check "calltree --weight bytes: an allocation-weighted tree with the per-site leaves" \
+  "grep -q '^Allocations: .* allocated' '$OUT/allocstorm-tree.txt' && grep -q ' make_buffer ' '$OUT/allocstorm-tree.txt'"
+"$GSTRACE" export "$OUT/allocstorm.gstrace" --format collapsed --table allocations --weight count \
+  -o "$OUT/allocstorm-count.folded" 2>/dev/null
+check "collapsed --weight count adds up to one per allocation" \
+  "[ \$(awk '{s+=\$NF} END {print s}' '$OUT/allocstorm-count.folded') = \$((\$(wc -l < '$OUT/allocstorm.csv') - 1)) ]"
+"$GSTRACE" report "$OUT/allocstorm.gstrace" calltree --persistent >/dev/null 2>&1
+check "calltree --persistent without --weight is a usage error" "[ $? = 2 ]"
 rm -f "$OUT/allocstorm-cpu.folded"
 "$GSTRACE" export "$OUT/allocstorm.gstrace" --format collapsed -o "$OUT/allocstorm-cpu.folded" \
   2>"$OUT/allocstorm-cpu.err"

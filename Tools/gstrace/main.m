@@ -93,6 +93,7 @@ usage(void)
       @"    --charge-to-caller <symbol>  --prune <symbol>  --focus <symbol>\n"
       @"    --depth <n>  --min-percent <p>  --limit <n>  --by-stack  --persistent  --lines  --by-line  --events\n    --rollup [--exclusive] [--sort total|p95|max|count] (signposts)\n"
       @"    --group-by name|message|message-prefix:<sep>   signposts --rollup rows per interval message\n"
+      @"    --weight bytes|count [--persistent]   calltree/top over allocation stacks instead of samples\n"
       @"    --symbol-summary   show unresolved display frames by module\n"
       @"    --hide-known   leave out leaks GNUstep is known to have (leaks report)\n"
       @"  export <trace> --format <json|chrome|speedscope|collapsed|csv> [--table <name>]\n"
@@ -100,6 +101,7 @@ usage(void)
       @"         csv tables: samples (default), allocations, signposts, signpost-rollup, hangs, leaks, logs, io\n"
       @"         collapsed tables: samples (CPU weight, default), allocations (total allocated bytes per stack)\n"
       @"         --physical-frames: json top functions without [inline] frames\n"
+      @"         collapsed --table allocations [--weight bytes|count] [--persistent]   (still alive at the end)\n"
       @"  symbolicate <trace> [--embed] [address...]\n"
       @"  diff <before> <after> [--kind cpu|allocations|leaks|signposts|files|network]\n"
       @"       [--limit n] [--fail-above percent]   compare two traces (exit 1 above the limit)\n"
@@ -635,7 +637,7 @@ typedef struct report_opts
   int pid;
   NSMutableSet *threads;
   NSMutableArray *threadSelectors;
-  NSString *sampleKind, *rollupSort, *groupBy;
+  NSString *sampleKind, *rollupSort, *groupBy, *weight;
   double rangeStart, rangeEnd;
   BOOL haveRange;
   GSPCallTreeOptions treeOptions;
@@ -1002,11 +1004,33 @@ report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
   NSMutableDictionary *partial = [NSMutableDictionary dictionary];
   double interval = wall ? (p.wallIntervalMicroseconds ?: 10000)
                          : (p.sampleIntervalMicroseconds ?: 1000);
-  NSString *(^formatWeight)(uint64_t) = ^NSString *(uint64_t weight) {
-    return GSPFormatDuration(blocked ? weight / 1e9 : weight * interval / 1e6);
-  };
+  BOOL allocations = o->weight != nil, byCount = [o->weight isEqual: @"count"];
+  NSString *(^formatWeight)(uint64_t) = allocations
+    ? (byCount ? ^NSString *(uint64_t weight) { return [NSString stringWithFormat: @"%llu", (unsigned long long)weight]; }
+               : byte_formatter())
+    : ^NSString *(uint64_t weight) {
+        return GSPFormatDuration(blocked ? weight / 1e9 : weight * interval / 1e6);
+      };
   tree.options = opts;
-  for (NSUInteger i = 0; i < p.sampleCount; i++)
+  if (allocations)
+    {
+      /* Allocation stacks: allocations made in the range; --persistent keeps
+         those still alive at its end. */
+      GSPAllocationAnalysis *a = [[GSPAllocationAnalysis alloc] initWithProcess: p];
+      for (NSUInteger i = 0; i < a.recordCount; i++)
+        {
+          const GSPAllocationRecord *r = &a.records[i];
+          if (e && (r->allocTime < s || r->allocTime > e))
+            continue;
+          if (o->threads && ![o->threads containsObject: [NSNumber numberWithUnsignedInt: r->tid]])
+            continue;
+          if (o->persistent && r->freeTime && (!e || r->freeTime <= e))
+            continue;
+          GSPWeightedStack w = { r->stack, r->tid, byCount ? 1 : r->size };
+          [in appendBytes: &w length: sizeof(w)];
+        }
+    }
+  for (NSUInteger i = 0; !allocations && i < p.sampleCount; i++)
     {
       const GSPSample *sm = &p.samples[i];
       GSPSampleMetadata metadata = [p metadataForSample: sm];
@@ -1050,10 +1074,17 @@ report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
   [tree buildFromStacks: [in bytes] count: [in length] / sizeof(GSPWeightedStack)];
   if (tree.totalWeight == 0)
     {
-      out(blocked ? @"No full blocked stacks recorded.\n" : wall ? @"No wall samples recorded.\n"
+      out(allocations ? (p.allocationEventCount ? @"No allocations match (range, thread or --persistent).\n"
+                                                : @"No allocations recorded (use the Allocations or Leaks template).\n")
+          : blocked ? @"No full blocked stacks recorded.\n" : wall ? @"No wall samples recorded.\n"
                : @"No CPU samples (record with the Time Profiler template).\n");
       return 0;
     }
+  if (allocations)
+    out([NSString stringWithFormat: @"Allocations: %@ %@%@, process %d\n\n", formatWeight(tree.totalWeight),
+         byCount ? @"allocations" : @"allocated", o->persistent ? @" still alive at the end (persistent)" : @"",
+         p.pid]);
+  else
   out([NSString stringWithFormat: @"%@: %@ of %@, process %d\n\n",
        blocked ? @"Full blocked caller stacks" : running ? @"Wall running (CPU ticks)" : wall ? @"Wall samples" : @"Time Profiler", formatWeight(tree.totalWeight),
        blocked ? @"observed blocked time" : running ? @"running time (recorded CPU interval)" : wall ? @"sampled thread wall time" : @"CPU time", p.pid]);
@@ -1514,6 +1545,7 @@ cmd_report(NSArray *args)
         }
       else if ([a isEqual: @"--sort"]) o.rollupSort = v;
       else if ([a isEqual: @"--group-by"]) o.groupBy = v;
+      else if ([a isEqual: @"--weight"]) o.weight = v;
       else if ([a isEqual: @"--pid"]) o.pid = [v intValue];
       else if ([a isEqual: @"--thread"])
         {
@@ -1553,6 +1585,14 @@ cmd_report(NSArray *args)
     { err(@"--rollup, --exclusive, --sort and --group-by require signposts --rollup"); return 2; }
   if (o.groupBy && !GSPSignpostGroupingIsValid(o.groupBy))
     { err(@"--group-by must be name, message or message-prefix:<separator>"); return 2; }
+  if (o.weight && ![@[@"bytes", @"count"] containsObject: o.weight])
+    { err(@"--weight must be bytes or count"); return 2; }
+  if (o.weight && !([kind isEqual: @"calltree"] || [kind isEqual: @"top"]))
+    { err(@"--weight applies to calltree and top (allocation stacks)"); return 2; }
+  if (o.weight && ![o.sampleKind isEqual: @"cpu"])
+    { err(@"--weight weights allocation stacks; it cannot be combined with --kind"); return 2; }
+  if (o.persistent && ([kind isEqual: @"calltree"] || [kind isEqual: @"top"]) && !o.weight)
+    { err(@"--persistent with calltree or top needs --weight bytes|count"); return 2; }
   if (o.rollupSort && ![@[@"total", @"p95", @"max", @"count"] containsObject: o.rollupSort])
     { err(@"--sort must be total, p95, max or count"); return 2; }
   if ((o.rollup || [kind isEqual: @"display"]) && o.haveRange && (!isfinite(o.rangeStart) || !isfinite(o.rangeEnd)
@@ -1761,7 +1801,8 @@ cmd_export(NSArray *args)
 #if defined(SIGHUP)
   signal(SIGHUP, export_interrupted);
 #endif
-  NSString *format = nil, *table = nil, *output = nil;
+  NSString *format = nil, *table = nil, *output = nil, *weight = nil;
+  BOOL persistent = NO;
   GSPExportOptions options = 0;
   int pid = 0;
 
@@ -1780,6 +1821,12 @@ cmd_export(NSArray *args)
           continue;
         }
       NSString *v = i + 1 < [args count] ? [args objectAtIndex: i + 1] : nil;
+      if ([a isEqual: @"--persistent"])
+        {
+          persistent = YES;
+          i--;   /* a flag: takes no value */
+          continue;
+        }
       if (v == nil)
         {
           err([NSString stringWithFormat: @"%@ needs a value", a]);
@@ -1787,6 +1834,7 @@ cmd_export(NSArray *args)
         }
       if ([a isEqual: @"--format"]) format = v;
       else if ([a isEqual: @"--table"]) table = v;
+      else if ([a isEqual: @"--weight"]) weight = v;
       else if ([a isEqual: @"--output"] || [a isEqual: @"-o"]) output = v;
       else if ([a isEqual: @"--pid"]) pid = [v intValue];
       else
@@ -1823,17 +1871,33 @@ cmd_export(NSArray *args)
            [[GSPExporter csvTables] componentsJoinedByString: @", "]]);
       return 2;
     }
+  if ((weight || persistent) && !([format isEqual: @"collapsed"] && [table isEqual: @"allocations"]))
+    {
+      err(@"--weight and --persistent apply to --format collapsed --table allocations");
+      return 2;
+    }
+  if (weight && ![@[@"bytes", @"count"] containsObject: weight])
+    {
+      err(@"--weight must be bytes or count");
+      return 2;
+    }
   GSPTrace *t = open_trace([args objectAtIndex: 0]);
   if (t == nil)
     return 1;
   GSPProcess *p = pick_process(t, pid);
   if (p == nil)
     return 1;
+  BOOL (^write)(FILE *, NSError **) = ^BOOL (FILE *stream, NSError **e) {
+    if (weight || persistent)
+      return [GSPExporter writeAllocationStacks: t process: p weight: weight persistent: persistent
+                                       toStream: stream error: e];
+    return [GSPExporter writeTrace: t process: p format: format table: table
+                           options: options toStream: stream error: e];
+  };
   NSError *error = nil;
   if (output == nil || [output isEqual: @"-"])
     {
-      BOOL ok = [GSPExporter writeTrace: t process: p format: format table: table
-                                options: options toStream: stdout error: &error];
+      BOOL ok = write(stdout, &error);
       if (fflush(stdout) != 0 && ok)
         {
           ok = NO;
@@ -1855,8 +1919,7 @@ cmd_export(NSArray *args)
       return 1;
     }
   export_partial_path = path;
-  BOOL ok = [GSPExporter writeTrace: t process: p format: format table: table
-                            options: options toStream: f error: &error];
+  BOOL ok = write(f, &error);
   if (fclose(f) != 0 && ok)
     {
       ok = NO;

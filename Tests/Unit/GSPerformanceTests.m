@@ -1935,6 +1935,23 @@ top_rows(GSPCallTree *tree)
       fclose(full);
     }
 #endif
+  /* --weight count and --persistent (still alive at the end). */
+  NSString *(^stacks)(NSString *, BOOL) = ^NSString *(NSString *weight, BOOL persistent) {
+    FILE *out = fopen([path UTF8String], "wb");
+    if (out == NULL)
+      return @"cannot open the temporary file";
+    BOOL ok = [GSPExporter writeAllocationStacks: t process: nil weight: weight persistent: persistent
+                                        toStream: out error: NULL];
+    fclose(out);
+    NSString *result = ok ? [NSString stringWithContentsOfFile: path encoding: NSUTF8StringEncoding error: NULL] : nil;
+    [[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+    return result;
+  };
+  XCTAssertEqualObjects(stacks(@"count", NO), @"main;-[Worker_run];-[Worker_compute] 1\nmain;-[Worker_run];helper 2\n");
+  XCTAssertEqualObjects(stacks(nil, YES), @"main;-[Worker_run];-[Worker_compute] 128\nmain;-[Worker_run];helper 64\n");
+  XCTAssertEqualObjects(stacks(@"count", YES), @"main;-[Worker_run];-[Worker_compute] 1\nmain;-[Worker_run];helper 1\n");
+  XCTAssertEqualObjects(stacks(@"bytes", NO), folded);
+  XCTAssertNil(stacks(@"live", NO));
   /* An allocations trace recorded without stacks cannot be folded. */
   TraceBuilder *bare = named_builder();
   [bare allocAt: bare.start + MS address: 0x10000 size: 32 stack: 0];

@@ -604,10 +604,26 @@ json_data(id obj, NSError **error)
 
 /* Folded stacks.  samples: CPU sample weight per stack.  allocations: total
    allocated bytes per stack (every allocation in the recording, freed or
-   not); this is the v0.1.11 meaning and stays the default. */
+   not); this is the v0.1.11 meaning and stays the default.  weight "count"
+   counts allocations instead of bytes; persistent keeps only allocations
+   still alive at the end of the recording. */
 + (BOOL) writeCollapsed: (GSPProcess *)p table: (NSString *)table
+                 weight: (NSString *)weight persistent: (BOOL)persistent
                  toSink: (GSPSink *)f error: (NSError **)error
 {
+  BOOL byCount = [weight isEqual: @"count"];
+  if ((weight || persistent) && ![table isEqual: @"allocations"])
+    {
+      if (error)
+        *error = export_error(@"--weight and --persistent apply to collapsed --table allocations");
+      return NO;
+    }
+  if (weight && !byCount && ![weight isEqual: @"bytes"])
+    {
+      if (error)
+        *error = export_error(@"--weight must be bytes or count");
+      return NO;
+    }
   GSPStackText *text = [[GSPStackText alloc] initWithProcess: p];
   NSMutableDictionary *counts = [NSMutableDictionary dictionary];
   NSMutableDictionary *byStack = [NSMutableDictionary dictionary];
@@ -638,8 +654,10 @@ json_data(id obj, NSError **error)
       for (NSUInteger i = 0; i < a.recordCount; i++)
         {
           const GSPAllocationRecord *r = &a.records[i];
+          if (persistent && r->freeTime)   /* still alive at the end of the recording */
+            continue;
           NSNumber *key = @(r->stack);
-          byStack[key] = @([byStack[key] unsignedLongLongValue] + r->size);
+          byStack[key] = @([byStack[key] unsignedLongLongValue] + (byCount ? 1 : r->size));
         }
       for (NSNumber *key in byStack)
         if (has_frames(p, [key unsignedIntValue])) { any = YES; break; }
@@ -808,6 +826,15 @@ json_data(id obj, NSError **error)
   return sink_check(f, error);
 }
 
++ (BOOL) writeAllocationStacks: (GSPTrace *)trace process: (GSPProcess *)process
+                        weight: (NSString *)weight persistent: (BOOL)persistent
+                      toStream: (FILE *)stream error: (NSError **)error
+{
+  GSPSink sink = { stream, nil, NO, 0 };
+  return [self writeCollapsed: process ?: trace.targetProcess table: @"allocations"
+                       weight: weight persistent: persistent toSink: &sink error: error];
+}
+
 + (BOOL) writeTrace: (GSPTrace *)trace process: (GSPProcess *)process
              format: (NSString *)format table: (NSString *)table
            toStream: (FILE *)stream error: (NSError **)error
@@ -848,7 +875,8 @@ json_data(id obj, NSError **error)
               toSink: (GSPSink *)sink error: (NSError **)error
 {
   if ([format isEqual: @"collapsed"])
-    return [self writeCollapsed: process table: table toSink: sink error: error];
+    return [self writeCollapsed: process table: table weight: nil persistent: NO
+                         toSink: sink error: error];
   return [self writeCSV: trace process: process table: table ?: @"samples" toSink: sink error: error];
 }
 

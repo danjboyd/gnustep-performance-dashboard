@@ -57,6 +57,15 @@ typedef NS_OPTIONS(NSUInteger, GSPExportOptions)
            toStream: (FILE *)stream
               error: (NSError **)error;
 
+/* Collapsed allocation stacks with a chosen weight: "bytes" (default) or
+   "count"; persistent keeps allocations still alive at the end. */
++ (BOOL) writeAllocationStacks: (GSPTrace *)trace
+                       process: (GSPProcess *)process
+                        weight: (NSString *)weight
+                    persistent: (BOOL)persistent
+                      toStream: (FILE *)stream
+                         error: (NSError **)error;
+
 + (NSDictionary *) summaryOfTrace: (GSPTrace *)trace process: (GSPProcess *)process;
 + (NSDictionary *) summaryOfTrace: (GSPTrace *)trace process: (GSPProcess *)process
                           options: (GSPExportOptions)options;

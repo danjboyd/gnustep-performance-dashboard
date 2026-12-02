@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `report calltree` and `report top` take `--weight bytes|count
+  [--persistent]` to weigh allocation stacks instead of samples (count
+  allocations or their bytes; `--persistent` keeps those still alive at the
+  end of the range). `export --format collapsed --table allocations` takes
+  the same `--weight` and `--persistent`; its default stays total allocated
+  bytes.
 - `report signposts --rollup` and `diff --kind signposts` take
   `--group-by name|message|message-prefix:<sep>`, giving one row per
   interval message, such as a server's route, or per message prefix
