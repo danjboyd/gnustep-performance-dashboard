@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `report display`: each pass counts the invalidations on its thread since
+  the previous pass ended, which it redraws; before, it counted only those
+  during the pass, so passes driven by layout between them all showed 0. A
+  headless Trellis loop now shows 67 per storming pass. Invalidations after
+  the last pass are `invalidations_without_pass`. Without any main-thread
+  event handling the header says `unattributed: no event-dispatch hook in
+  this run`.
 - Source lines: a frame whose debug information gives line 0 (code the
   compiler merged or generated, common at `-O2`) shows
   `[file.m: no line number]` instead of `[source unavailable]`, which now

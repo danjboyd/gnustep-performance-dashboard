@@ -290,6 +290,15 @@ NSString *GSPFormatDuration(double seconds);
 @property (nonatomic, readonly) NSUInteger incompleteIntervals;
 @property (nonatomic, readonly) NSUInteger overrideCount;
 @property (nonatomic, readonly) NSString *hookStatus;
+/* A pass's "invalidations" are those on its thread since the previous pass
+   on that thread ended (or the range start), through its own end: views are
+   invalidated during layout between passes, and the next pass redraws them.
+   Invalidations after a thread's last pass, or on a thread with no pass,
+   are counted here instead.  */
+@property (nonatomic, readonly) NSUInteger invalidationsWithoutPass;
+/* Whether the process recorded any main-thread event handling (sendEvent:)
+   at all; without it, every main-thread pass is unattributed by design. */
+@property (nonatomic, readonly) BOOL eventHookObserved;
 - (instancetype) initWithProcess: (GSPProcess *)process from: (GSPTime)start
                              to: (GSPTime)end threads: (NSSet *)threads;
 @end

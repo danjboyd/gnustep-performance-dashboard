@@ -1133,6 +1133,10 @@ top_rows(GSPCallTree *tree)
   XCTAssertEqual([analysis.latencies[0][@"invalidations"] unsignedLongLongValue], (uint64_t)1);
   XCTAssertEqual([analysis.latencies[0][@"view_display_calls"] unsignedLongLongValue], (uint64_t)2);
   XCTAssertEqual([analysis.passes[0][@"view_display_calls"] unsignedLongLongValue], (uint64_t)2);
+  /* The invalidation at 5 precedes the first pass: that pass redraws it.  */
+  XCTAssertEqual([analysis.passes[0][@"invalidations"] unsignedLongLongValue], (uint64_t)1);
+  XCTAssertEqual(analysis.invalidationsWithoutPass, (NSUInteger)0);
+  XCTAssertTrue(analysis.eventHookObserved);
   GSPDisplayAnalysis *workerOnly = [[GSPDisplayAnalysis alloc] initWithProcess: process from: 0 to: 100 threads: [NSSet setWithObject: @2]];
   XCTAssertEqual(workerOnly.latencies.count, (NSUInteger)0);
   XCTAssertEqual(workerOnly.passes.count, (NSUInteger)1);
@@ -1141,6 +1145,37 @@ top_rows(GSPCallTree *tree)
   XCTAssertEqual(selection.passes.count, (NSUInteger)0);
   XCTAssertEqual(selection.incompleteIntervals, (NSUInteger)1);
   XCTAssertEqualObjects(selection.viewClasses[0][@"class"], @"Child");
+}
+
+/* A headless loop: layout invalidates views between passes, so each pass
+   takes the invalidations since the previous pass on its thread ended.  */
+- (void) testDisplayPassesTakeInvalidationsSinceThePreviousPass
+{
+  DisplayTestProcess *process = [DisplayTestProcess new];
+  process.displayMain = [GSPThreadInfo new]; process.displayMain.tid = 1;
+  GSPSignpost *workerInvalidation = display_post(@"invalidation", @"Box", 1, 1); workerInvalidation.tid = 2;
+  GSPSignpost *workerPass = display_post(@"display-pass", @"Worker", 3, 4); workerPass.tid = 2;
+  GSPSignpost *stray = display_post(@"invalidation", @"Box", 50, 50); stray.tid = 3;
+  process.displayPosts = @[workerInvalidation, workerPass,
+    display_post(@"display-pass", @"Window", 10, 20), display_post(@"view-display", @"Box", 11, 12),
+    display_post(@"invalidation", @"Box", 22, 22), display_post(@"invalidation", @"Box", 24, 24),
+    display_post(@"invalidation", @"Box", 26, 26),
+    display_post(@"display-pass", @"Window", 30, 40), display_post(@"invalidation", @"Box", 35, 35),
+    display_post(@"invalidation", @"Box", 45, 45), stray];
+  GSPDisplayAnalysis *analysis = [[GSPDisplayAnalysis alloc] initWithProcess: process from: 0 to: 0 threads: nil];
+  NSMutableDictionary *byBegin = [NSMutableDictionary dictionary];
+  for (NSDictionary *pass in analysis.passes) byBegin[pass[@"begin_ns"]] = pass[@"invalidations"];
+  XCTAssertEqualObjects(byBegin[@10], @0);   /* nothing before the first main pass */
+  XCTAssertEqualObjects(byBegin[@30], @4);   /* 22, 24, 26 between, 35 during */
+  XCTAssertEqualObjects(byBegin[@3], @1);    /* the worker's own thread */
+  XCTAssertEqual(analysis.invalidationsWithoutPass, (NSUInteger)2);  /* 45 after the last pass; 50 on a passless thread */
+  XCTAssertFalse(analysis.eventHookObserved);
+  XCTAssertEqual([analysis.unattributedStatistics[@"count"] unsignedLongLongValue], (uint64_t)2);
+  /* A range starting between passes counts from its start.  */
+  GSPDisplayAnalysis *late = [[GSPDisplayAnalysis alloc] initWithProcess: process from: 25 to: 0 threads: nil];
+  XCTAssertEqual(late.passes.count, (NSUInteger)1);
+  XCTAssertEqualObjects(late.passes[0][@"invalidations"], @2);   /* 26 and 35 */
+  XCTAssertEqual(late.invalidationsWithoutPass, (NSUInteger)2);
 }
 
 - (void) testSignpostRollupsIncludeNestedWorkAndExclusiveSelf

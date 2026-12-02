@@ -534,8 +534,12 @@ pass. A pass can be an inexpensive no-op. These are application display
 boundaries, not compositor presentation or proof that a pixel changed.
 Events without a subsequent complete pass are counted separately and do not
 enter latency percentiles. Main-thread passes without a pending completed
-event have separate unattributed-pass statistics. No idle wait is called a
-stall, and no backend wait or run-loop observer is interposed.
+event have separate unattributed-pass statistics. When the recording has no
+main-thread event handling at all, as in a headless loop that drives layout
+and display itself, the report header says
+`unattributed: no event-dispatch hook in this run`: every pass is then
+unattributed by design, not because events went missing. No idle wait is
+called a stall, and no backend wait or run-loop observer is interposed.
 
 Invalidations count outermost `setNeedsDisplay:YES` and
 `setNeedsDisplayInRect:` requests on each thread. Calls with `NO` are not
@@ -546,6 +550,11 @@ recursion state even when a draw throws an Objective-C exception.
 The report lists worst latencies with event type, event handling and display
 time, view display calls, invalidations and requested area. Per-class totals
 include inclusive and exclusive display time; passes show their redraw work.
+A pass's invalidations are the requests on its thread since the previous
+pass on that thread ended (or the selection start), through its own end:
+views are usually invalidated during layout between passes, and the next pass
+redraws them. Requests after a thread's last pass, or on a thread with no
+pass, are reported as `invalidations_without_pass`.
 These are **view display calls**, a proxy for draw work, not exact isolated
 `drawRect:` calls. The hooked base method is
 `NSView displayRectIgnoringOpacity:inContext:`: its duration includes focus,

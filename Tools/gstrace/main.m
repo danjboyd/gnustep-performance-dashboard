@@ -1505,6 +1505,10 @@ report_display(GSPTrace *trace, GSPProcess *process, report_opts *options)
   out([NSString stringWithFormat: @"events_without_paint=%lu incomplete_intervals=%lu loaded_view_display_overrides=%lu\n",
     (unsigned long)analysis.eventsWithoutPaint, (unsigned long)analysis.incompleteIntervals, (unsigned long)analysis.overrideCount]);
   out([NSString stringWithFormat: @"hook_status=%@\n", analysis.hookStatus]);
+  out([NSString stringWithFormat: @"invalidations_without_pass=%lu (after the last pass on their thread, or on a thread with no pass)\n",
+    (unsigned long)analysis.invalidationsWithoutPass]);
+  if (!analysis.eventHookObserved)
+    out(@"unattributed: no event-dispatch hook in this run (no main-thread sendEvent: recorded, as in a headless display loop), so every main-thread pass is unattributed and event_to_paint is empty\n");
   out(@"\nWorst event-to-paint latencies (ns; view display calls are a draw-work proxy):\n");
   NSUInteger limit = options->limit ?: NSUIntegerMax;
   for (NSDictionary *row in analysis.latencies)
@@ -1521,7 +1525,8 @@ report_display(GSPTrace *trace, GSPProcess *process, report_opts *options)
       out([NSString stringWithFormat: @"view class=%@ display_calls=%@ inclusive_ns=%@ exclusive_ns=%@ requested_area=%@ invalidations=%@\n",
         row[@"class"], row[@"display_calls"], row[@"inclusive_ns"], row[@"exclusive_ns"], row[@"requested_area"], row[@"invalidations"]]);
     }
-  out(@"\nDisplay passes / redraw work (ns; unattributed means no preceding completed event handler):\n");
+  out(@"\nDisplay passes / redraw work (ns; unattributed means no preceding completed event handler;\n"
+      @"invalidations are those on the pass's thread since the previous pass ended, which this pass redraws):\n");
   limit = options->limit ?: NSUIntegerMax;
   for (NSDictionary *row in analysis.passes)
     {

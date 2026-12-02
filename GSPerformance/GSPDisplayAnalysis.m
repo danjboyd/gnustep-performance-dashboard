@@ -68,8 +68,6 @@ add_metrics(NSMutableDictionary *row, NSData *data, uint64_t start, uint64_t end
   if (!(self = [super init])) return nil;
   if (!end) end = UINT64_MAX;
   _hookStatus = @"not observed (disabled, startup not reached, or no GNUstep GUI classes)";
-  if (!end) end = UINT64_MAX;
-  _hookStatus = @"not observed (disabled, startup not reached, or no GNUstep GUI classes)";
   NSMutableArray *events = [NSMutableArray array], *passes = [NSMutableArray array];
   NSMutableDictionary *classes = [NSMutableDictionary dictionary], *points = [NSMutableDictionary dictionary];
   NSMutableDictionary *stacks = [NSMutableDictionary dictionary];
@@ -91,6 +89,8 @@ add_metrics(NSMutableDictionary *row, NSData *data, uint64_t start, uint64_t end
                 _hookStatus = [@"unavailable: " stringByAppendingString: post.beginMessage ?: @"unknown failure"];
               continue;
             }
+          if ([post.category isEqual: @"event-handling"] && post.tid == mainTID)
+            _eventHookObserved = YES;
           NSNumber *tid = @(post.tid);
           if (threads && ![threads containsObject: tid]) continue;
           if (post.beginTime < start || post.beginTime >= end) continue;
@@ -153,6 +153,25 @@ add_metrics(NSMutableDictionary *row, NSData *data, uint64_t start, uint64_t end
     }
   for (NSMutableDictionary *row in passes)
     add_metrics(row, points[row[@"tid"]], [row[@"begin_ns"] unsignedLongLongValue], [row[@"end_ns"] unsignedLongLongValue]);
+  /* Invalidations go to the next pass on their thread: each pass takes
+     those from the previous pass's end through its own end.  */
+  NSComparator byBegin = ^NSComparisonResult(NSDictionary *a, NSDictionary *b) { return [a[@"begin_ns"] compare: b[@"begin_ns"]]; };
+  uint64_t attributed = 0, total = 0;
+  for (NSNumber *tid in points)
+    {
+      NSData *data = points[tid];
+      total += ((const display_point *)data.bytes)[data.length / sizeof(display_point) - 1].invalidations;
+      uint64_t previous = start;
+      for (NSMutableDictionary *row in [passThreads[tid] sortedArrayUsingComparator: byBegin])
+        {
+          uint64_t passEnd = [row[@"end_ns"] unsignedLongLongValue];
+          uint64_t count = prefix(data, passEnd).invalidations - prefix(data, previous).invalidations;
+          row[@"invalidations"] = @(count);
+          attributed += count;
+          previous = passEnd;
+        }
+    }
+  _invalidationsWithoutPass = (NSUInteger)(total - attributed);
   NSMutableArray *latencies = [NSMutableArray array];
   NSArray *mainPasses = passThreads[@(mainTID)];
   for (GSPSignpost *event in events)
