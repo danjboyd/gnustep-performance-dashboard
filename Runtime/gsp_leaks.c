@@ -17,6 +17,7 @@
    against /proc/self/maps.  */
 
 #include "gsp_internal.h"
+#include "gsp_ranges.h"
 
 #include <errno.h>
 #include <link.h>
@@ -307,8 +308,8 @@ typedef struct scan_state
   bool incomplete;     /* out of memory: results would be wrong */
   regions maps;
   /* The agent's own memory (its mappings, .data/.bss and this scan's
-     buffers), sorted: never a root on any path.  Its tables and rings hold
-     the address of every live block. */
+     buffers), sorted and merged (gsp_ranges.h): never a root on any path.
+     Its tables and rings hold the address of every live block. */
   uintptr_t (*agent)[2];
   int agent_count;
 } scan_state;
@@ -559,30 +560,13 @@ scan_range(scan_state *s, uintptr_t lo, uintptr_t hi, unsigned stride)
    with one of ours, can otherwise reach the agent's live-block table and
    make every block look referenced. */
 static void
-scan_words(scan_state *s, uintptr_t lo, uintptr_t hi)
+scan_piece(void *ctx, uintptr_t lo, uintptr_t hi)
 {
+  scan_state *s = ctx;
   uintptr_t work_lo = (uintptr_t)s->work, work_hi = work_lo + s->work_bytes;
-  /* first agent range that ends after lo (ranges are sorted by start and
-     do not overlap) */
-  int first = 0, last = s->agent_count;
-  while (first < last)
-    {
-      int mid = first + (last - first) / 2;
-      if (s->agent[mid][1] <= lo) first = mid + 1; else last = mid;
-    }
-  for (int i = first; i < s->agent_count && lo < hi; i++)
-    {
-      uintptr_t a = s->agent[i][0], b = s->agent[i][1];
-      if (b <= lo || a >= hi)
-        continue;
-      if (a > lo)
-        scan_words(s, lo, a);   /* the piece before, minus the work buffer */
-      lo = b > lo ? b : lo;
-    }
-  if (lo >= hi)
-    return;
   if (s->work && work_lo < hi && work_hi > lo)
     {
+      /* the mark stack, mapped during the scan */
       if (work_lo > lo)
         scan_range(s, lo, work_lo, 8);
       if (work_hi < hi)
@@ -590,6 +574,12 @@ scan_words(scan_state *s, uintptr_t lo, uintptr_t hi)
       return;
     }
   scan_range(s, lo, hi, 8);
+}
+
+static void
+scan_words(scan_state *s, uintptr_t lo, uintptr_t hi)
+{
+  gsp_ranges_subtract(s->agent, s->agent_count, lo, hi, scan_piece, s);
 }
 
 /* Scan [lo, hi) except the live blocks inside it.  */
@@ -799,21 +789,10 @@ gsp_leaks_snapshot(void)
         agent[n][1] = own[i][1];
         n++;
       }
-    for (int i = 1; i < n; i++)
-      {
-        uintptr_t a = agent[i][0], b = agent[i][1];
-        int j = i - 1;
-        while (j >= 0 && agent[j][0] > a)
-          {
-            agent[j + 1][0] = agent[j][0];
-            agent[j + 1][1] = agent[j][1];
-            j--;
-          }
-        agent[j + 1][0] = a;
-        agent[j + 1][1] = b;
-      }
+    /* The scan buffers can lie inside an agent mapping, and mappings can
+       touch: sort and merge so the ranges are disjoint (gsp_ranges.h). */
     s.agent = agent;
-    s.agent_count = n;
+    s.agent_count = gsp_ranges_normalize(agent, n);
   }
 
   /* Roots 1: writable mappings other than malloc heaps.  glibc's main

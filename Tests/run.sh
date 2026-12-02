@@ -312,6 +312,11 @@ if ! grep -q '^10 leaked block(s), 480 Bytes' "$OUT/cburn-leaks.txt"; then
     --instrument allocations --instrument leaks --env GSP_LEAK_EXPLAIN=48 \
     --env LD_PRELOAD="$OUT/libcburn-rusage.so" --launch "$OUT/cburn" >"$OUT/cburn-leak-explain.log" 2>&1 || :
 fi
+# The exclusion ranges every root scan subtracts: nested, overlapping,
+# adjacent and duplicate ranges must never let an excluded word be scanned.
+cc -O2 -Wall -Wextra -Werror -I"$ROOT/Runtime" "$ROOT/Tests/fixtures/range-checks.c" -o "$OUT/range-checks" || exit 1
+check "leak-root exclusion ranges: no excluded word scanned, every other word once" \
+  "'$OUT/range-checks' >'$OUT/range-checks.log' 2>&1"
 # The agent's own memory is never a root: its live-block table holds every
 # block's address.  GSP_LEAK_TEST_SCAN_AGENT points each thread's root scan
 # at the agent's mappings, as a TLS window or stack range that crosses into
