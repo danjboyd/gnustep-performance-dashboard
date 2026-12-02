@@ -9,7 +9,21 @@
   checks, and combined artifact validation. Windows binary release acceptance
   remains in progress; see [the v0.1.1 plan](docs/v0.1.1-plan.md).
 
-## 0.1.9 (in preparation)
+## 0.1.10 (in preparation)
+
+- Add source-line self time/bytes and inline-frame expansion, with persistent
+  batched addr2line sessions and bounded failure handling.
+- Add signpost rollups, exclusive intervals, CSV output and p95 comparisons.
+- Add the opt-in Linux Display Cycle instrument and `report display`, including
+  class attribution, invalidation counts and event-to-paint latency.
+- Explain launch failures with a bounded in-memory stderr tail; restrict
+  `--force` to marked, supported trace bundles.
+- Attribute allocations to the allocating call; finish captures for sh/bash
+  wrappers and `_exit`; reinstall display hooks replaced by GNUstep themes.
+- Preserve allocator/sanitizer and foreign-thread sampling safety, and disclose
+  frame-pointer fallback counts. A replaced hook can lose up to 20 ms of events.
+
+## 0.1.9
 
 - Add opt-in Linux blocked-thread stacks with `--wall-threads blocked`,
   separate FULL/PARTIAL attribution, and a bounded rotating unwind budget.

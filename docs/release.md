@@ -20,13 +20,17 @@ recording prerequisites, including host libunwind and binutils.
 
 ## Local gates and packaging
 
-The v0.1.9 integration derives its product identity from the package manifest
-and selects `packaging/linux/v019-review-inputs.json`: its SDK patch set and
-applied staging source digests match the v0.1.8 application review binding. Its release inventory remains the
-seven-file Linux x86_64 set. Linux aarch64 CLI/agent support and a verifier
-that understands multiple architectures do not imply an aarch64 AppImage.
-See [the v0.1.9 draft notes](releases/v0.1.9.md) for the recording scope and
-known limitations.
+The v0.1.10 integration derives its product identity from the package manifest
+and selects `packaging/linux/v0110-review-inputs.json` in both release selection
+and `csd-ci-inputs.json`. Its SDK lock, ordered patches and dependency policy
+retain the published identities. The new application binding hashes
+`package-stage.sh` with the Display Cycle companion library installed alongside
+both recording-agent copies. Historical v0.1.7/v0.1.8/v0.1.9 manifests remain
+byte-identical. The preload agent still depends only on libc; the optional
+Display Cycle companion uses the platform unwind runtime for exception cleanup.
+The release inventory remains the seven-file Linux x86_64 set. Linux aarch64
+is CLI/agent-only and does not imply an aarch64 AppImage. See the
+[v0.1.10 draft notes](releases/v0.1.10.md) for feature scope and limitations.
 
 The v0.1.8 welcome-window work adds the pinned `gnustep-trellis` checkout from
 `packaging/release-inputs.json`. `package-build.sh` builds it separately with

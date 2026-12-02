@@ -116,5 +116,5 @@
   "scope": "proposed input identity only; no build/runtime pass",
   "reviewedPatchCount": 17,
   "sdkPatchOrderSHA256": "c0769ba88e6e94749fa8d45c60802ba6b0e291cb40a451bbd833e812e4775f71",
-  "applicationReview": "v0.1.8 welcome window and Trellis staging; retains the published v0.1.7 SDK lock, patches and historical review record"
+  "applicationReview": "v0.1.10 Display Cycle companion staging; retains the published SDK lock and patch identities, with a separately bound current package-stage.sh source"
 }
