@@ -7,7 +7,10 @@
   `[file.m: no line number]` instead of `[source unavailable]`, which now
   means no usable debug information. In an inline chain, a frame without a
   line no longer shows the line of the function inlined into it, marked
-  `[representative]`; it shows its own label.
+  `[representative]`; it shows its own label. Inline frames are expanded
+  with or without `--lines`, so an expanded frame with no line now says why
+  in every report, where it used to show nothing beside the frames that
+  resolved.
 - The app shows every run of a run set: a run menu in the control bar picks
   the run (unusable runs are marked), the window title says "run n of m",
   and **Compare Runs…** diffs it against another run of the set.
