@@ -111,9 +111,14 @@ by more than `--noise-k k` × that spread (default 3). Gating on noise needs at
 least 3 usable runs on each side; with fewer, `diff` exits 3. Two plain
 bundles keep the single-run behaviour.
 
-Runs are recorded before and after, not interleaved, so slow drift (heat,
-page cache) between the two recordings is not cancelled. `RunSet.plist`
-records each run's start time and duration so you can look for a trend.
+Sets are recorded one after the other, not interleaved, so drift between
+the two recordings (heat, page cache, other load) is not cancelled, and the
+noise test does not model it: it only sees the spread within each set. On
+the development host, the medians of two sets of the same workload moved by
+up to ±3.8% while the spread within a set was about 1%. Set `--fail-above`
+at or above the drift you measure (start at 5%). To measure it, record two
+baseline sets and diff them against each other. `RunSet.plist` records each
+run's start time and duration so you can look for a trend.
 
 On Linux, `gstrace record --launch` propagates a program's normal exit code.
 A recorder-requested time limit or user stop remains successful when the

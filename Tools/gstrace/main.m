@@ -1791,7 +1791,8 @@ diff_run_sets(NSArray *before, NSArray *after, GSPComparisonKind kind, NSUIntege
         }
   out([NSString stringWithFormat: @"Run-set comparison: medians of %lu before and %lu after runs.\n"
        @"+-MAD is the raw median absolute deviation (3 x raw MAD is about 2 sigma for normal noise);\n"
-       @"noise = |change| / max(MAD before, MAD after, floor), floor = max(one sample quantum, 0.5%% of the before median).\n",
+       @"noise = |change| / max(MAD before, MAD after, floor), floor = max(one sample quantum, 0.5%% of the before median).\n"
+       @"Sets recorded sequentially; between-set drift is not modelled, so keep --fail-above at or above it.\n",
        (unsigned long)before.count, (unsigned long)after.count]);
   if (gating)
     out([NSString stringWithFormat: @"Gate: %@ more than %.1f%% AND noise above %.1f.\n",
