@@ -335,7 +335,7 @@ check "threads named after they start show by name (http-worker-0..2, load-clien
 check "report --thread selects a renamed thread by its new name" \
   "'$GSTRACE' report '$OUT/httpish.gstrace' top --thread http-worker-1 --limit 1 2>/dev/null | grep -q 'of CPU time'"
 check "trace records the target architecture" \
-  "grep -A1 TargetArchitecture '$OUT/httpish.gstrace/Info.plist' | grep -q -E '<string>(x86_64|aarch64)</string>'"
+  "'$GSTRACE' info '$OUT/httpish.gstrace' 2>/dev/null | grep -q -E '^Architecture: (x86_64|aarch64)\$'"
 check "partial blocked leaves name their syscall" \
   "'$GSTRACE' report '$OUT/httpish.gstrace' calltree --kind wall-blocked --thread all 2>/dev/null | grep -E -q '\\((recvfrom|futex|clock_nanosleep|accept4?), syscall [0-9]+\\)'"
 

@@ -854,6 +854,9 @@ cmd_info(NSArray *args)
   id host = [t.info objectForKey: @"Host"];
   if (host)
     out([NSString stringWithFormat: @"Host:        %@\n", host]);
+  if (t.machine)
+    out([NSString stringWithFormat: @"Architecture: %@%@\n", t.machine,
+         [t.info objectForKey: @"TargetArchitecture"] ? @"" : @" (from Host; recorded before v0.1.11)"]);
   id exitStatus = [t.info objectForKey: @"ExitStatus"];
   if (exitStatus)
     out([NSString stringWithFormat: @"Exit status: %@\n", exitStatus]);
