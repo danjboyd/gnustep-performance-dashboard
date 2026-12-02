@@ -49,6 +49,8 @@ with open(path, "wb") as f: plistlib.dump(plist, f)' "$OUT/runs.gstrace"
 fi
 # PD_OPEN_TRACE_STATES_TRACE overrides the lane's trace (e.g. a large one to time).
 states=${PD_OPEN_TRACE_STATES_TRACE:-$states}
+# PD_OPEN_TRACE_RUNSET_TRACE replays a saved run set (e.g. two identical runs).
+runset=${PD_OPEN_TRACE_RUNSET_TRACE:-$runset}
 display_file=$(mktemp)
 Xvfb -displayfd 3 -screen 0 1280x900x24 -nolisten tcp -ac 3>"$display_file" >"$OUT/xvfb.log" 2>&1 &
 xpid=$!

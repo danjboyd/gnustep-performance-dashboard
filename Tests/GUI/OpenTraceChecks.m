@@ -351,16 +351,34 @@ int main(int argc, const char **argv)
           PDInvestigationWindowController *c = [w valueForKey: @"_comparisonWindow"];
           NSPopUpButton *baselines = [c valueForKey: @"_baselineRun"];
           NSArray *rows = [c valueForKey: @"_rows"];
+          /* The window lists changed functions only, and cburn's fixed work
+             can give two runs identical sample counts (no rows, about one
+             set in seven).  So the oracle is the library's own whole-trace
+             comparison of the same two runs: exactly its rows, in order,
+             with samples on both sides.  */
+          NSMutableArray *shown = [NSMutableArray array], *expected = [NSMutableArray array];
+          for (NSDictionary *row in rows) [shown addObject: row[@"cells"][0]];
+          BOOL hotChanged = NO;
+          for (GSPComparisonRow *r in [GSPComparison compare: first with: second kind: GSPCompareCPU])
+            {
+              [expected addObject: r.name];
+              if ([r.name hasPrefix: @"hot_inner "]) hotChanged = YES;
+            }
+          GSPComparisonRow *total = [GSPComparison totalFor: first with: second kind: GSPCompareCPU];
           check(c != nil && baselines.numberOfItems == 3 && [c valueForKey: @"_baseline"] == first
                 && [baselines.titleOfSelectedItem hasPrefix: @"Baseline: Run 1 · "]
-                && [c.window.title isEqual: @"Compare Run 1 → Run 2"] && rows.count > 0
-                && [rows[0][@"cells"] count] == 5,
-            [NSString stringWithFormat: @"Compare Runs diffs run 1 against run 2 at once (%@, %lu rows; status: %@)",
-              c.window.title, (unsigned long)rows.count, [[c valueForKey: @"_status"] stringValue]]);
+                && [c.window.title isEqual: @"Compare Run 1 → Run 2"]
+                && total.before > 0 && total.after > 0 && [shown isEqual: expected]
+                && (rows.count == 0 || [rows[0][@"cells"] count] == 5),
+            [NSString stringWithFormat: @"Compare Runs diffs run 1 against run 2 at once (%@, %lu rows, %lu expected; "
+              @"CPU %.3f s → %.3f s; status: %@)", c.window.title, (unsigned long)rows.count,
+              (unsigned long)expected.count, total.before, total.after, [[c valueForKey: @"_status"] stringValue]]);
           BOOL hot = NO;
-          for (NSDictionary *row in rows)
-            if ([row[@"cells"][0] hasPrefix: @"hot_inner "]) hot = YES;
-          check(hot, @"the run diff lists the fixture's hot function");
+          for (NSString *name in shown)
+            if ([name hasPrefix: @"hot_inner "]) hot = YES;
+          check(hot == hotChanged, [NSString stringWithFormat:
+            @"the run diff lists the fixture's hot function exactly when its time changed (%@)",
+            hotChanged ? @"changed" : @"identical runs"]);
           choose(baselines, 2);
           GSPTrace *third = [c valueForKey: @"_baseline"];
           check([third.path hasSuffix: @"/runs/3.gstrace"] && [c.window.title isEqual: @"Compare Run 3 → Run 2"]
