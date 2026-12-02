@@ -862,6 +862,22 @@ static char *(*cxa_demangle)(const char *, char *, size_t *, int *);
   return @{ @"recordedPath": recorded, @"path": path, @"line": @(line) };
 }
 
++ (NSString *) sourceLabelForLocation: (NSString *)location
+{
+  NSDictionary *parsed = [self sourceFileAndLine: location mappings: nil];
+  if (parsed) return [NSString stringWithFormat: @"%@:%@", parsed[@"path"], parsed[@"line"]];
+  NSRange colon = [location rangeOfString: @":" options: NSBackwardsSearch];
+  if (location.length && colon.location != NSNotFound)
+    {
+      NSString *file = [[location substringToIndex: colon.location]
+        stringByReplacingOccurrencesOfString: @"\\" withString: @"/"];
+      NSString *line = [location substringFromIndex: colon.location + 1];
+      if (file.length && ![file isEqual: @"??"] && ([line isEqual: @"0"] || [line isEqual: @"?"]))
+        return [NSString stringWithFormat: @"[%@: no line number]", file];
+    }
+  return @"[source unavailable]";
+}
+
 + (BOOL) isSystemLibraryPath: (NSString *)path
 {
   static NSArray *prefixes;
@@ -1195,8 +1211,10 @@ is_agent(GSPSymbol *s)
           frame.isUnknown = frame.isInline ? NO : symbol.isUnknown;
           frame.address = symbol.address;
           frame.start = symbol.start;
-          NSDictionary *location = [GSPSymbolicator sourceFileAndLine: chain[i][@"location"] mappings: nil];
-          if (location) frame.sourceLocation = [NSString stringWithFormat: @"%@:%@", location[@"path"], location[@"line"]];
+          /* Each frame of the chain carries its own location or the reason
+             it has none; leaving it nil would let callers fall back to the
+             innermost frame's line, which belongs to a different function.  */
+          frame.sourceLocation = [GSPSymbolicator sourceLabelForLocation: chain[i][@"location"]];
           [expanded addObject: frame];
         }
     }
@@ -1480,6 +1498,15 @@ is_agent(GSPSymbol *s)
   NSString *location = frame[@"location"];
   NSDictionary *parsed = [GSPSymbolicator sourceFileAndLine: location mappings: nil];
   return parsed ? [NSString stringWithFormat: @"%@:%@", parsed[@"path"], parsed[@"line"]] : nil;
+}
+
+- (NSString *) sourceLocationOrLabelForFrame: (uint64_t)address index: (NSUInteger)index
+{
+  NSString *location = [self sourceLocationForFrame: address index: index];
+  if (location) return location;
+  /* Cached by the lookup above: only the label is new.  */
+  NSDictionary *frame = [[self sourceFramesForFrame: address index: index] firstObject];
+  return [GSPSymbolicator sourceLabelForLocation: frame[@"location"]];
 }
 
 - (NSDictionary *) resolutionSummary

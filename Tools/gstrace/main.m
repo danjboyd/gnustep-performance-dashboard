@@ -786,7 +786,7 @@ stack_text(GSPProcess *p, uint32_t stack, NSString *indent, BOOL lines)
       GSPSymbol *sym = [syms objectAtIndex: i];
       NSString *loc = sym.sourceLocation;
       if (!loc && lines)
-        loc = [p.symbolicator sourceLocationForFrame: sym.address index: 0] ?: @"[source unavailable]";
+        loc = [p.symbolicator sourceLocationOrLabelForFrame: sym.address index: 0];
       [s appendFormat: @"%@%@  (%@)%@\n", indent, sym.displayName, sym.imageName ?: @"?",
         loc ? [NSString stringWithFormat: @"  %@", loc] : @""];
     }
@@ -1266,7 +1266,7 @@ report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
             break;
           NSString *location = nd.symbol.sourceLocation;
           if (!location && o->lines)
-            location = [p.symbolicator sourceLocationForFrame: nd.symbol.address index: 0] ?: @"[source unavailable]";
+            location = [p.symbolicator sourceLocationOrLabelForFrame: nd.symbol.address index: 0];
           out([NSString stringWithFormat: @"%10@ %6.1f%% %10@  %@  (%@)%@\n",
                formatWeight(nd.selfWeight), 100.0 * nd.selfWeight / tree.totalWeight,
                formatWeight(nd.totalWeight), nd.name, nd.imageName ?: @"?",

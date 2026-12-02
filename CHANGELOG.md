@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Source lines: a frame whose debug information gives line 0 (code the
+  compiler merged or generated, common at `-O2`) shows
+  `[file.m: no line number]` instead of `[source unavailable]`, which now
+  means no usable debug information. In an inline chain, a frame without a
+  line no longer shows the line of the function inlined into it, marked
+  `[representative]`; it shows its own label.
 - The app shows every run of a run set: a run menu in the control bar picks
   the run (unusable runs are marked), the window title says "run n of m",
   and **Compare Runs…** diffs it against another run of the set.

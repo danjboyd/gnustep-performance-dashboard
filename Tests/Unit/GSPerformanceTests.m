@@ -780,6 +780,16 @@ top_rows(GSPCallTree *tree)
   XCTAssertNil([GSPSymbolicator sourceFileAndLine: @"file.m:-1" mappings: maps]);
   XCTAssertNil([GSPSymbolicator sourceFileAndLine: @"file.m:12junk" mappings: maps]);
   XCTAssertNil([GSPSymbolicator sourceFileAndLine: nil mappings: maps]);
+  /* Line 0 is DWARF's "no source line": a known file is still named.  */
+  XCTAssertNil([GSPSymbolicator sourceFileAndLine: @"/src/TRLayoutNode.m:0" mappings: maps]);
+  XCTAssertEqualObjects([GSPSymbolicator sourceLabelForLocation: @"/src/TRLayoutNode.m:0"],
+                        @"[/src/TRLayoutNode.m: no line number]");
+  XCTAssertEqualObjects([GSPSymbolicator sourceLabelForLocation: @"C:\\src\\a.m:?"], @"[C:/src/a.m: no line number]");
+  XCTAssertEqualObjects([GSPSymbolicator sourceLabelForLocation: @"/src/a.m:7"], @"/src/a.m:7");
+  XCTAssertEqualObjects([GSPSymbolicator sourceLabelForLocation: @"??:0"], @"[source unavailable]");
+  XCTAssertEqualObjects([GSPSymbolicator sourceLabelForLocation: @"??:?"], @"[source unavailable]");
+  XCTAssertEqualObjects([GSPSymbolicator sourceLabelForLocation: @"/src/a.m:12junk"], @"[source unavailable]");
+  XCTAssertEqualObjects([GSPSymbolicator sourceLabelForLocation: nil], @"[source unavailable]");
 }
 
 /* ------------------------------------------------------------------ */

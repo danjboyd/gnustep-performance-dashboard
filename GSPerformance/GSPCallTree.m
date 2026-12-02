@@ -144,7 +144,7 @@
           s.address = source.address; s.start = source.start;
           s.isSystem = source.isSystem; s.isUnknown = source.isUnknown;
           s.isInline = source.isInline; s.groupsBySourceLine = YES;
-          s.sourceLocation = source.sourceLocation ?: [sym sourceLocationForFrame: s.address index: 0] ?: @"[source unavailable]";
+          s.sourceLocation = source.sourceLocation ?: [sym sourceLocationOrLabelForFrame: s.address index: 0];
           [located addObject: s];
         }
       leafFirst = located;
@@ -459,7 +459,7 @@ render(GSPCallTreeNode *node, NSMutableString *out, NSUInteger depth,
         [indent appendString: @"  "];
       NSString *location = c.symbol.sourceLocation;
       if (!location && lines && c.symbol)
-        location = [symbolicator sourceLocationForFrame: c.symbol.address index: 0] ?: @"[source unavailable]";
+        location = [symbolicator sourceLocationOrLabelForFrame: c.symbol.address index: 0];
       [out appendFormat: @"%10@ %6.1f%% %10@  %@%@%@%@\n",
         fmt(c.totalWeight), pct, fmt(c.selfWeight), indent, c.name,
         c.imageName ? [NSString stringWithFormat: @"  (%@)", c.imageName] : @"",

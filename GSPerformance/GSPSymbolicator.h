@@ -74,6 +74,9 @@ FOUNDATION_EXPORT NSString * const GSPSymbolicatorSourceLocationsDidChangeNotifi
    addressesForStack already carry adjusted PCs: use index:0 for those,
    including synthetic inline frames. */
 - (NSString *) sourceLocationForFrame: (uint64_t)address index: (NSUInteger)index;
+/* For text output: the location above, or a label saying why there is
+   none (see +sourceLabelForLocation:).  Never nil. */
+- (NSString *) sourceLocationOrLabelForFrame: (uint64_t)address index: (NSUInteger)index;
 
 /* Forget caches after the process' images or methods changed. */
 - (void) invalidate;
@@ -88,6 +91,11 @@ FOUNDATION_EXPORT NSString * const GSPSymbolicatorSourceLocationsDidChangeNotifi
    Returns nil for unavailable/malformed locations. Directory mappings are
    applied by longest whole-directory prefix, with slash normalization. */
 + (NSDictionary *) sourceFileAndLine: (NSString *)location mappings: (NSDictionary *)mappings;
+/* Display text for an addr2line location: "file.m:42" when it has a line;
+   "[file.m: no line number]" when the debug info names the file but gives
+   line 0 (DWARF's "no source line", common in optimized code the compiler
+   merged or generated) or "?"; otherwise "[source unavailable]". */
++ (NSString *) sourceLabelForLocation: (NSString *)location;
 
 + (BOOL) isSystemLibraryPath: (NSString *)path;
 + (NSString *) executableSearchPathInEnvironment: (NSDictionary *)environment;

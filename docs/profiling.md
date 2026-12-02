@@ -331,8 +331,11 @@ no source line is guessed from a nearby symbol. Optimized builds can move or
 combine instructions, so line attribution follows their DWARF mappings.
 Instructions the compiler maps to line 0 (code merged from several lines,
 common at `-O2`; about a fifth of the line rows in a clang `-O2` build) have no
-source line, so their samples show `[source unavailable]` even though the
-function's other lines resolve.
+source line. Their samples name the file and say so, as
+`[TRLayoutNode.m: no line number]`: the debug information is present, and
+`[source unavailable]` is kept for frames with no usable debug information.
+In an inline chain each frame shows its own location or label; a frame
+without a line never borrows the line of the function inlined into it.
 
 Source lookup uses a persistent `addr2line -a -i -f -C` session per image
 (either tool),

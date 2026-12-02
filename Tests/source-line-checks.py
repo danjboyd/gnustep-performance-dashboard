@@ -97,6 +97,28 @@ unknown_trace=out/'unknown.gstrace'
 trace(unknown_trace,stripped,pcs)
 unknown=run([CLI,'report',unknown_trace,'top','--by-line'])
 assert '[source unavailable]' in unknown,unknown
+# DWARF line 0 ("no source line") names its file instead of reading as
+# missing debug info, and each frame of an inline chain keeps its own answer:
+# the outer frame must not borrow the inner frame's line.  A scripted
+# addr2line gives the exact chains (compilers emit line 0 unpredictably).
+line0_tool=out/'line0-addr2line'
+line0_tool.write_text('''#!/usr/bin/python3
+import sys
+for s in sys.stdin:
+ a=int(s,16)
+ if a==0xffffffffffffffff:print('0xffffffffffffffff\\n??\\n??:0',flush=True)
+ elif a==%d:print(hex(a)+'\\ninner_fn\\n/src/inner.c:12\\npd_line_a\\n/src/outer.c:0',flush=True)
+ else:print(hex(a)+'\\npd_line_b\\n/src/generated.c:0',flush=True)
+''' % pcs[0])
+line0_tool.chmod(0o700)
+line0_env=dict(os.environ,GSP_ADDR2LINE=str(line0_tool))
+chain_trace=out/'line0-chain.gstrace';trace(chain_trace,image,[pcs[0]])
+text=run([CLI,'report',chain_trace,'calltree','--lines'],env=line0_env)
+rows=[row for row in text.splitlines() if '(line-work)' in row]
+assert len(rows)==2 and 'inner_fn [inline]' in rows[1] and '/src/inner.c:12' in rows[1],text
+assert '[/src/outer.c: no line number]' in rows[0] and 'inner.c' not in rows[0] and '[representative]' not in rows[0],text
+text=run([CLI,'report',path,'top','--by-line'],env=line0_env)
+assert '[/src/generated.c: no line number]' in text and '[source unavailable]' not in text,text
 # Real nested inline DWARF from an optimized executable, with exact weights.
 inline_image=out/'inline-work'
 run(['cc','-O2','-g','-no-pie',ROOT/'Tests/fixtures/inline-frames.c','-o',inline_image])
