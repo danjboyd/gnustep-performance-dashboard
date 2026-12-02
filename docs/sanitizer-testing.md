@@ -1,6 +1,6 @@
 # Running the agent's checks under ASan/UBSan
 
-Last updated: 2026-12-01
+Last updated: 2026-12-02
 
 The v0.1.9 release gate ran the agent's native checks with GCC 14
 `-fsanitize=address,undefined -fno-sanitize-recover=undefined`. This records
@@ -45,3 +45,29 @@ sanitizer checks.
   `verify_asan_link_order=0` and refuses to start when the agent is preloaded
   first. Preloading libasan first instead hits the direct-link join abort
   above. Neither order works, so this case is not run under ASan.
+
+## The reader side: GSPerformance and gstrace
+
+The analysis code (run sets, comparisons, reports) runs in `gstrace` and
+the app, not in the target. To run it under ASan/UBSan (clang):
+
+- Build `Runtime` normally (top-level `make`); the agent is not under test
+  here and stays uninstrumented.
+- Pass the flags on the make command line; gnustep-make's `config.make`
+  resets `OBJCFLAGS` from the environment:
+  `make -C GSPerformance OBJCFLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -g"`.
+- Link `gstrace` with the runtime:
+  `make -C Tools/gstrace OBJCFLAGS="..." ADDITIONAL_LDFLAGS="-fsanitize=address,undefined"`,
+  and put the instrumented `GSPerformance/obj` first in `LD_LIBRARY_PATH`.
+- The unit-test runner is not instrumented: run `make -C Tests/Unit check`
+  with `LD_PRELOAD=$(clang -print-file-name=libclang_rt.asan-x86_64.so)`.
+  `Tools/gstrace-helper` and the runtime's `gsp-launch` and agent must exist,
+  or the launch tests fail for that reason alone.
+- `ASAN_OPTIONS=detect_leaks=0:verify_asan_link_order=0` (GNUstep keeps
+  globals alive to exit).
+
+2026-12-02, at 5c9886e (v0.1.11): `record --repeat` (with warm-up, a
+slowdown set and `--keep-going` over a failing run), run-set `diff` (gated,
+self, too few runs, `--run`, set against a plain bundle), `info`,
+`report --run`, `export` and the `--attach` refusal reported nothing, and
+all 100 unit tests passed with no ASan or UBSan report.
