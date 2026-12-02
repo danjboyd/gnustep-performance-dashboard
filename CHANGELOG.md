@@ -2,30 +2,6 @@
 
 ## Unreleased
 
-- `gstrace export --format collapsed --table allocations` folds allocation
-  stacks weighted by total allocated bytes (every allocation in the
-  recording, freed or not). A collapsed export with nothing to fold, such
-  as the default CPU table of an Allocations trace, is now an error instead
-  of an empty file. `--table` with any other format, or an unknown table,
-  is a usage error (exit 2).
-- CSV and collapsed exports stream to the output as they are produced, so
-  memory no longer grows with the number of rows (5.6 M allocation rows:
-  28.9 s and 2.8 GB before, 4.1 s and the trace's own 1.27 GB after). With
-  `--output`, the export is written beside the destination and renamed at
-  the end, so an interrupted export leaves no partial file.
-- Threads named after they start (`-[NSThread setName:]`, as thread pools
-  do) are reported under their names in `report threads`, `--thread <name>`
-  and the app's thread list, through a new rename record that older readers
-  skip. Partial blocked leaves name their syscall (`futex, syscall 202`),
-  using the target's architecture, now recorded as `TargetArchitecture`.
-- `gstrace record --repeat n [--warmup k] [--keep-going]` records the same
-  command n times into one run set (run 1 is the bundle; runs 2..n are in
-  `runs/`, described by `RunSet.plist`). `gstrace diff` compares run sets
-  by median and raw MAD, and `--fail-above` then also requires the change to
-  exceed `--noise-k` (default 3) times the noise, floored at one sampling
-  quantum or 0.5% of the median. Fewer than 3 usable runs a side exits 3.
-  `report --run n` and `diff --run n` pick single runs. Versions before
-  0.1.11 read only run 1 of a run set.
 - Embedded symbol snapshots preserve unnamed frame labels, so moving a trace
   between hosts does not change its call-tree labels by consulting different
   local libraries. Existing readers can open the same sidecar format.
@@ -33,7 +9,47 @@
   checks, and combined artifact validation. Windows binary release acceptance
   remains in progress; see [the v0.1.1 plan](docs/v0.1.1-plan.md).
 
-## 0.1.10 (in preparation)
+## 0.1.11
+
+- `gstrace record --repeat n [--warmup k] [--keep-going]` records the same
+  command n times into one run set (run 1 is the bundle; runs 2..n are in
+  `runs/`, described by `RunSet.plist`). A run counts as usable only when it
+  exited 0, captured completely, was not stopped by Ctrl-C/SIGTERM and matches
+  the set's launch. `gstrace diff` compares run sets by median and raw MAD,
+  lists a row only when its median moves, and `--fail-above` then also
+  requires the change to exceed `--noise-k` (default 3) times the noise,
+  floored at one sampling quantum or 0.5% of the median. Fewer than 3 usable
+  runs a side exits 3. `report --run n` and `diff --run n` pick single runs.
+  Versions before 0.1.11 read only run 1 of a run set.
+- Threads named after they start (`-[NSThread setName:]`, as thread pools
+  do) are reported under their names in `report threads`, `--thread <name>`
+  and the app's thread list, through a new rename record that older readers
+  skip. Partial blocked leaves name their syscall (`futex, syscall 202`),
+  using the target's architecture, now recorded as `TargetArchitecture` from
+  its ELF header and shown by `gstrace info`.
+- The agent reads its settings straight from the environment, so settings
+  such as `GSP_LEAK_EXPLAIN` also take effect inside a bash target.
+- `gstrace export --format collapsed --table allocations` folds allocation
+  stacks weighted by total allocated bytes (every allocation in the
+  recording, freed or not).
+- CSV and collapsed exports stream to the output as they are produced, so
+  memory no longer grows with the number of rows (5.6 M allocation rows:
+  28.9 s and 2.8 GB before, 4.1 s and the trace's own 1.27 GB after). With
+  `--output`, the export is written beside the destination and renamed at
+  the end, so an interrupted export leaves no partial file.
+
+Changes:
+
+- An unknown `--table` for a CSV export exits 2 (usage error) instead of 1.
+  `--table` with another format, which was ignored, also exits 2.
+- A collapsed export with nothing to fold, such as the default CPU table of
+  an Allocations-only trace, is an error (exit 1) instead of an empty file.
+
+Known limits: run sets are recorded one after the other, so drift between
+sets (heat, page cache, other load) is not modelled; use `--fail-above` of
+5% or more. See [the v0.1.11 release notes](docs/releases/v0.1.11.md).
+
+## 0.1.10
 
 - Add source-line self time/bytes and inline-frame expansion, with persistent
   batched addr2line sessions and bounded failure handling.

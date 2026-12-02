@@ -30,6 +30,8 @@ class ReviewChecks(unittest.TestCase):
                          '8e041324164a41a785faedbd90df85559605d325dcdb08c905836e15582fbf8e')
         self.assertEqual(hashlib.sha256((ROOT / 'packaging/linux/v019-review-inputs.json').read_bytes()).hexdigest(),
                          '8fb4e12fb81e4c4fa5689fcd4f1c916224a7b9b1819d87c60e6733841b8051d5')
+        self.assertEqual(hashlib.sha256((ROOT / 'packaging/linux/v0110-review-inputs.json').read_bytes()).hexdigest(),
+                         '868e3cc0df5e2a7ef8c27d4df120b5c099e9d022e9326f483ce5d9b983e2f554')
 
     def test_v018_record_is_unchanged_and_v019_retains_its_inputs(self):
         previous = ROOT / 'packaging/linux/v018-review-inputs.json'
@@ -39,6 +41,14 @@ class ReviewChecks(unittest.TestCase):
         current = json.loads((ROOT / 'packaging/linux/v019-review-inputs.json').read_text())
         old.pop('applicationReview')
         current.pop('applicationReview')
+        self.assertEqual(current, old)
+
+    def test_v0111_retains_the_v0110_inputs(self):
+        old = json.loads((ROOT / 'packaging/linux/v0110-review-inputs.json').read_text())
+        current = json.loads((ROOT / 'packaging/linux/v0111-review-inputs.json').read_text())
+        for record in (old, current):
+            record.pop('note')
+            record.pop('applicationReview')
         self.assertEqual(current, old)
 
     def setUp(self):
