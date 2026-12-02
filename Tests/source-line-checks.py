@@ -44,6 +44,18 @@ def trace(path, image, addresses, repeats=1, caller=None):
     (path/'events-4242.bin').write_bytes(data)
     (path/'Info.plist').write_bytes(plistlib.dumps({'TargetPID':4242,'Instruments':['time-profiler','allocations']}))
 
+# objdump -d rows of a function: the return address of its first direct call
+# to target, which is the address of the next instruction.  x86 calls with
+# call (callq in older objdump), aarch64 with bl.
+CALL_MNEMONICS = {'call', 'callq', 'bl'}
+def return_after_call(body, target):
+    rows = [(re.match(r'\s*([0-9a-f]+):\s+(\S+)', row), row) for row in body]
+    rows = [(int(m.group(1), 16), m.group(2), row) for m, row in rows if m]
+    calls = [i for i, (_, mnemonic, row) in enumerate(rows)
+             if mnemonic in CALL_MNEMONICS and row.rstrip().endswith('<%s>' % target)]
+    assert calls and calls[0] + 1 < len(rows), ('no call to %s' % target, body)
+    return rows[calls[0] + 1][0]
+
 image=out/'line-work'
 run(['cc','-O2','-g','-no-pie',ROOT/'Tests/fixtures/source-lines.c','-o',image])
 names={row.split()[-1]:int(row.split()[0],16) for row in run(['nm','--defined-only',image]).splitlines() if len(row.split())>=3}
@@ -149,8 +161,7 @@ else:
          ROOT/'Tests/fixtures/header-inline/storage.c','-o',header_image])
     header_names={row.split()[-1]:int(row.split()[0],16) for row in run(['nm','--defined-only',header_image]).splitlines() if len(row.split())>=3}
     body=run(['objdump','-d','--no-show-raw-insn',header_image]).split('<layout_node>:',1)[1].split('\n\n',1)[0].splitlines()
-    call=next(i for i,row in enumerate(body) if 'call' in row and '<style_storage>' in row)
-    header_return=int(body[call+1].split(':')[0],16)
+    header_return=return_after_call(body,'style_storage')
     header_trace=out/'header-inline.gstrace'
     trace(header_trace,header_image,[header_names['style_storage']],caller=header_return)
     def header_tree(tool):
