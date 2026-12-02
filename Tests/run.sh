@@ -306,6 +306,21 @@ check "cburn: two threads" "python3 -c 'import json,sys; sys.exit(0 if len(json.
 "$GSTRACE" report "$OUT/cburn.gstrace" leaks >"$OUT/cburn-leaks.txt" 2>/dev/null
 check "cburn: exactly the 10 leaked 48-byte blocks" "grep -q '^10 leaked block(s), 480 Bytes' '$OUT/cburn-leaks.txt'"
 check "cburn: leak attributed to leak_some" "grep -q 'leak_some' '$OUT/cburn-leaks.txt'"
+if ! grep -q '^10 leaked block(s), 480 Bytes' "$OUT/cburn-leaks.txt"; then
+  # Evidence for the next run: which root reached the 48-byte blocks.
+  "$GSTRACE" record --force --min-free 0 --inherit-stderr -o "$OUT/cburn-explain.gstrace" \
+    --instrument allocations --instrument leaks --env GSP_LEAK_EXPLAIN=48 \
+    --env LD_PRELOAD="$OUT/libcburn-rusage.so" --launch "$OUT/cburn" >"$OUT/cburn-leak-explain.log" 2>&1 || :
+fi
+# The agent's own memory is never a root: its live-block table holds every
+# block's address.  GSP_LEAK_TEST_SCAN_AGENT points each thread's root scan
+# at the agent's mappings, as a TLS window or stack range that crosses into
+# them would; every leak must still be found.
+record cburn-agentroot --instrument allocations --instrument leaks \
+  --env GSP_LEAK_TEST_SCAN_AGENT=1 --launch "$OUT/cburn"
+"$GSTRACE" report "$OUT/cburn-agentroot.gstrace" leaks >"$OUT/cburn-agentroot.txt" 2>/dev/null
+check "leak roots never include the agent's own memory (10 of 10 leaks with its mappings in a root window)" \
+  "grep -q '^10 leaked block(s), 480 Bytes' '$OUT/cburn-agentroot.txt'"
 "$GSTRACE" report "$OUT/cburn.gstrace" calltree --invert --depth 1 >"$OUT/cburn-tree.txt" 2>/dev/null
 check "cburn: inverted call tree leads with hot_inner" "first_row '$OUT/cburn-tree.txt' | grep -q hot_inner"
 record framepointer --template 'Time Profiler' --env GSP_UNWIND=fp --launch "$OUT/cburn"

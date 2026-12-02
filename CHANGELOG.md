@@ -22,6 +22,11 @@
   wrappers and `_exit`; reinstall display hooks replaced by GNUstep themes.
 - Preserve allocator/sanitizer and foreign-thread sampling safety, and disclose
   frame-pointer fallback counts. A replaced hook can lose up to 20 ms of events.
+- Leak scans never treat the agent's own memory as a root. A thread's TLS
+  window or stack range that crossed into one of its mappings made every
+  block look referenced, so a leak check could report no leaks.
+- "source lines unavailable" notes appear only for reports that ask for
+  `--lines`, on stderr.
 
 ## 0.1.9
 

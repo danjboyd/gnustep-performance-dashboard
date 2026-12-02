@@ -32,6 +32,7 @@
 
 static sem_t suspend_ack;
 static uint64_t explain_size;
+static bool test_scan_agent;   /* GSP_LEAK_TEST_SCAN_AGENT, see gsp_leaks_init */
 static int interior_policy = 2;   /* see scan_buffer */
 static uintptr_t static_tls_size = 8192;
 
@@ -94,6 +95,9 @@ gsp_leaks_init(void)
     explain_size = strtoull(getenv("GSP_LEAK_EXPLAIN"), NULL, 10);
   if (getenv("GSP_LEAK_INTERIOR") != NULL)
     interior_policy = atoi(getenv("GSP_LEAK_INTERIOR"));
+  /* Test only: also point each suspended thread's root scan at the agent's
+     own mappings, as a TLS window that crosses into them would. */
+  test_scan_agent = getenv("GSP_LEAK_TEST_SCAN_AGENT") != NULL;
   {
     uintptr_t total = 0;
     dl_iterate_phdr(tls_size_cb, &total);
@@ -302,6 +306,11 @@ typedef struct scan_state
   size_t work_count, work_cap, work_bytes;
   bool incomplete;     /* out of memory: results would be wrong */
   regions maps;
+  /* The agent's own memory (its mappings, .data/.bss and this scan's
+     buffers), sorted: never a root on any path.  Its tables and rings hold
+     the address of every live block. */
+  uintptr_t (*agent)[2];
+  int agent_count;
 } scan_state;
 
 static void
@@ -545,9 +554,33 @@ scan_range(scan_state *s, uintptr_t lo, uintptr_t hi, unsigned stride)
     }
 }
 
+/* Roots are scanned through here: [lo, hi) minus the agent's own memory.
+   A thread's TLS window or stack range, or a mapping the kernel merged
+   with one of ours, can otherwise reach the agent's live-block table and
+   make every block look referenced. */
 static void
 scan_words(scan_state *s, uintptr_t lo, uintptr_t hi)
 {
+  uintptr_t work_lo = (uintptr_t)s->work, work_hi = work_lo + s->work_bytes;
+  for (int i = 0; i < s->agent_count && lo < hi; i++)
+    {
+      uintptr_t a = s->agent[i][0], b = s->agent[i][1];
+      if (b <= lo || a >= hi)
+        continue;
+      if (a > lo)
+        scan_words(s, lo, a);   /* the piece before, minus the work buffer */
+      lo = b > lo ? b : lo;
+    }
+  if (lo >= hi)
+    return;
+  if (s->work && work_lo < hi && work_hi > lo)
+    {
+      if (work_lo > lo)
+        scan_range(s, lo, work_lo, 8);
+      if (work_hi < hi)
+        scan_range(s, work_hi, hi, 8);
+      return;
+    }
   scan_range(s, lo, hi, 8);
 }
 
@@ -738,6 +771,43 @@ gsp_leaks_snapshot(void)
         r->has_block = true;
     }
 
+  /* The agent's own memory, excluded from every root scan (scan_words). */
+  {
+    static uintptr_t agent[65536 + 16][2];
+    int n = gsp_agent_mappings(agent, 65536);
+    for (int i = 0; i < gsp_agent_data_count; i++)
+      {
+        agent[n][0] = gsp_agent_data_ranges[i][0];
+        agent[n][1] = gsp_agent_data_ranges[i][1];
+        n++;
+      }
+    uintptr_t own[3][2] = {
+      { (uintptr_t)s.blocks, (uintptr_t)s.blocks + s.bytes },
+      { (uintptr_t)s.maps.items, (uintptr_t)s.maps.items + s.maps.bytes },
+      { (uintptr_t)s.maps.text, (uintptr_t)s.maps.text + s.maps.text_bytes } };
+    for (int i = 0; i < 3; i++)
+      {
+        agent[n][0] = own[i][0];
+        agent[n][1] = own[i][1];
+        n++;
+      }
+    for (int i = 1; i < n; i++)
+      {
+        uintptr_t a = agent[i][0], b = agent[i][1];
+        int j = i - 1;
+        while (j >= 0 && agent[j][0] > a)
+          {
+            agent[j + 1][0] = agent[j][0];
+            agent[j + 1][1] = agent[j][1];
+            j--;
+          }
+        agent[j + 1][0] = a;
+        agent[j + 1][1] = b;
+      }
+    s.agent = agent;
+    s.agent_count = n;
+  }
+
   /* Roots 1: writable mappings other than malloc heaps.  glibc's main
      heap is [heap]; its other arenas are anonymous mappings aligned to
      HEAP_MAX_SIZE (64 MiB).  The kernel merges neighbouring anonymous
@@ -894,6 +964,13 @@ gsp_leaks_snapshot(void)
 #else
             scan_checked(&s, t->saved_tp - 16384, t->saved_tp + 4096);
 #endif
+          if (test_scan_agent)
+            {
+              static uintptr_t mine[65536][2];
+              int m = gsp_agent_mappings(mine, 65536);
+              for (int k = 0; k < m; k++)
+                scan_checked(&s, mine[k][0], mine[k][1]);
+            }
         }
       else if (t->stack_hi)
         scan_checked(&s, t->stack_lo, t->stack_hi);
