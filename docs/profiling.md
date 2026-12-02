@@ -366,6 +366,22 @@ first character, so `/db/users/3` with `/` is `/db`; a message without
 `(no message)`. In `diff --kind signposts`, each group is a separate row,
 and `--fail-above` gates each one.
 
+`--within <name> [--message <m>]` restricts `report calltree` and `report
+top` (CPU, `--kind wall`, `wall-blocked`, `wall-running`, or allocation
+stacks with `--weight`) to samples taken inside intervals of that name, on
+the interval's own (begin) thread. `--message` keeps only intervals whose
+begin message (or end message, when the begin has none) is exactly `<m>`.
+Overlapping intervals on a thread are merged, so nested ones are not
+counted twice. A sample belongs to an interval when its timestamp is in
+`[begin, end)`; a CPU sample covers the sampling interval before its
+timestamp, so CPU near an interval edge is attributed by that timestamp.
+
+```sh
+# where do /db requests wait?
+gstrace report srv.gstrace calltree --kind wall-blocked --thread all --within Request --message /db
+gstrace report srv.gstrace top --within Request --message /json
+```
+
 Intervals use half-open windows `[begin, end)`. An allocation, CPU sample or
 event exactly at the begin belongs to the interval; one exactly at the end
 does not. The recording's final zero-duration intervals are still counted.

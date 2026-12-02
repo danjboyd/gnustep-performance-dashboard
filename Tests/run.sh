@@ -403,6 +403,41 @@ check "diff --group-by on a non-signpost kind is a usage error" "[ $? = 2 ]"
 "$GSTRACE" report "$OUT/httpish-before.gstrace" signposts --rollup --group-by route >/dev/null 2>&1
 check "an unknown --group-by is a usage error" "[ $? = 2 ]"
 
+# --within: restrict call trees to time inside matching intervals on the
+# same thread.  "Where do /db requests wait" is the shared NSLock under
+# query_database; /json requests never take that path.
+record httpish-within --wall-threads blocked --instrument time-profiler --instrument points-of-interest \
+  --env HTTPISH_SIGNPOSTS=1 --launch "$OUT/httpish" 1.5 4 6
+"$GSTRACE" report "$OUT/httpish-within.gstrace" calltree --kind wall-blocked --thread all \
+  --within Request --message /db --depth 30 >"$OUT/httpish-within-db.txt" 2>/dev/null
+check "calltree --kind wall-blocked --within Request --message /db: -[NSLock lock] under query_database" "python3 -c '
+import re, sys
+lines = [l for l in open(sys.argv[1]) if \"  (\" in l]
+depth = lambda l: len(l[31:]) - len(l[31:].lstrip(\" \"))   # fixed 31-column weight prefix
+for i, l in enumerate(lines):
+    if \" query_database \" in l:
+        d = depth(l)
+        for m in lines[i + 1:]:
+            if depth(m) <= d: break
+            if \"-[NSLock lock]\" in m: sys.exit(0)
+sys.exit(1)
+' '$OUT/httpish-within-db.txt'"
+"$GSTRACE" report "$OUT/httpish-within.gstrace" calltree --kind wall-blocked --thread all \
+  --within Request --message /json --depth 30 >"$OUT/httpish-within-json.txt" 2>/dev/null
+check "--within Request --message /json excludes the /db path" \
+  "grep -q 'Within Request intervals with message \"/json\"' '$OUT/httpish-within-json.txt' && ! grep -q -E 'query_database|NSLock lock' '$OUT/httpish-within-json.txt'"
+"$GSTRACE" report "$OUT/httpish-within.gstrace" calltree --within Request --message /json --depth 30 \
+  >"$OUT/httpish-within-json-cpu.txt" 2>/dev/null
+check "CPU calltree --within /json requests shows render_json, not read_file" \
+  "grep -q render_json '$OUT/httpish-within-json-cpu.txt' && ! grep -q read_file '$OUT/httpish-within-json-cpu.txt'"
+"$GSTRACE" report "$OUT/httpish-within.gstrace" top --within Request --message /nope >"$OUT/httpish-within-none.txt" 2>&1
+check "--within with no matching interval says so and exits 0" \
+  "[ $? = 0 ] && grep -q 'No matching intervals' '$OUT/httpish-within-none.txt'"
+"$GSTRACE" report "$OUT/httpish-within.gstrace" top --message /db >/dev/null 2>&1
+check "--message without --within is a usage error" "[ $? = 2 ]"
+"$GSTRACE" report "$OUT/httpish-within.gstrace" threads --within Request >/dev/null 2>&1
+check "--within outside calltree/top is a usage error" "[ $? = 2 ]"
+
 # A preload of the user's own goes after the agent, not instead of it.
 rm -f "$OUT/preload.mark"
 record preload --instrument time-profiler --env LD_PRELOAD="$OUT/libpreloadmark.so" \

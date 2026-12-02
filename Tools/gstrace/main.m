@@ -94,6 +94,7 @@ usage(void)
       @"    --depth <n>  --min-percent <p>  --limit <n>  --by-stack  --persistent  --lines  --by-line  --events\n    --rollup [--exclusive] [--sort total|p95|max|count] (signposts)\n"
       @"    --group-by name|message|message-prefix:<sep>   signposts --rollup rows per interval message\n"
       @"    --weight bytes|count [--persistent]   calltree/top over allocation stacks instead of samples\n"
+      @"    --within <interval name> [--message <m>]   calltree/top: only time inside those intervals, same thread\n"
       @"    --symbol-summary   show unresolved display frames by module\n"
       @"    --hide-known   leave out leaks GNUstep is known to have (leaks report)\n"
       @"  export <trace> --format <json|chrome|speedscope|collapsed|csv> [--table <name>]\n"
@@ -637,7 +638,7 @@ typedef struct report_opts
   int pid;
   NSMutableSet *threads;
   NSMutableArray *threadSelectors;
-  NSString *sampleKind, *rollupSort, *groupBy, *weight;
+  NSString *sampleKind, *rollupSort, *groupBy, *weight, *within, *withinMessage;
   double rangeStart, rangeEnd;
   BOOL haveRange;
   GSPCallTreeOptions treeOptions;
@@ -989,6 +990,66 @@ cmd_info(NSArray *args)
   return 0;
 }
 
+/* --within: per thread, the union of the [begin, end) windows of the named
+   intervals (with the given message, if any), sorted and merged.  An
+   interval belongs to its begin thread; an open one runs to the end of the
+   recording. */
+typedef struct within_window { GSPTime start, end; } within_window;
+
+static int
+compare_within(const void *a, const void *b)
+{
+  GSPTime x = ((const within_window *)a)->start, y = ((const within_window *)b)->start;
+  return x < y ? -1 : x > y;
+}
+
+static NSDictionary *
+within_windows(GSPProcess *p, report_opts *o, NSUInteger *count, GSPTime *total)
+{
+  NSMutableDictionary *byThread = [NSMutableDictionary dictionary];
+  *count = 0; *total = 0;
+  for (GSPSignpost *post in p.signposts)
+    {
+      if (post.isEvent || ![post.name isEqual: o->within])
+        continue;
+      NSString *message = post.beginMessage.length ? post.beginMessage : post.endMessage;
+      if (o->withinMessage && ![(message ?: @"") isEqual: o->withinMessage])
+        continue;
+      within_window w = { post.beginTime, post.isOpen ? p.endTime : post.endTime };
+      if (w.end <= w.start)
+        continue;
+      NSMutableData *d = byThread[@(post.tid)];
+      if (!d) { d = [NSMutableData data]; byThread[@(post.tid)] = d; }
+      [d appendBytes: &w length: sizeof(w)];
+      (*count)++; *total += w.end - w.start;
+    }
+  for (NSMutableData *d in byThread.allValues)
+    {
+      within_window *w = d.mutableBytes;
+      NSUInteger n = d.length / sizeof(*w), m = 0;
+      qsort(w, n, sizeof(*w), compare_within);
+      for (NSUInteger i = 0; i < n; i++)
+        if (m && w[i].start <= w[m - 1].end) w[m - 1].end = MAX(w[m - 1].end, w[i].end);
+        else w[m++] = w[i];
+      [d setLength: m * sizeof(*w)];
+    }
+  return byThread;
+}
+
+static BOOL
+is_within(NSDictionary *windows, uint32_t tid, GSPTime time)
+{
+  NSData *d = windows[@(tid)];
+  const within_window *w = d.bytes;
+  NSUInteger lo = 0, hi = d.length / sizeof(*w);
+  while (lo < hi)
+    {
+      NSUInteger mid = lo + (hi - lo) / 2;
+      if (w[mid].start <= time) lo = mid + 1; else hi = mid;
+    }
+  return lo > 0 && time < w[lo - 1].end;
+}
+
 static int
 report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
 {
@@ -1005,6 +1066,21 @@ report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
   double interval = wall ? (p.wallIntervalMicroseconds ?: 10000)
                          : (p.sampleIntervalMicroseconds ?: 1000);
   BOOL allocations = o->weight != nil, byCount = [o->weight isEqual: @"count"];
+  NSDictionary *within = nil;
+  NSUInteger withinCount = 0;
+  GSPTime withinTotal = 0;
+  if (o->within)
+    {
+      within = within_windows(p, o, &withinCount, &withinTotal);
+      out([NSString stringWithFormat: @"Within %@ intervals%@: %lu on %lu thread(s), %@ in all (samples by time, on the interval's own thread)\n",
+           o->within, o->withinMessage ? [NSString stringWithFormat: @" with message \"%@\"", o->withinMessage] : @"",
+           (unsigned long)withinCount, (unsigned long)within.count, GSPFormatDuration(withinTotal / 1e9)]);
+      if (!withinCount)
+        {
+          out(@"No matching intervals (check the interval name, --message, and that Points of Interest were recorded).\n");
+          return 0;
+        }
+    }
   NSString *(^formatWeight)(uint64_t) = allocations
     ? (byCount ? ^NSString *(uint64_t weight) { return [NSString stringWithFormat: @"%llu", (unsigned long long)weight]; }
                : byte_formatter())
@@ -1024,6 +1100,8 @@ report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
             continue;
           if (o->threads && ![o->threads containsObject: [NSNumber numberWithUnsignedInt: r->tid]])
             continue;
+          if (within && !is_within(within, r->tid, r->allocTime))
+            continue;
           if (o->persistent && r->freeTime && (!e || r->freeTime <= e))
             continue;
           GSPWeightedStack w = { r->stack, r->tid, byCount ? 1 : r->size };
@@ -1038,6 +1116,8 @@ report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
           || (e && (sm->time < s || sm->time > e)))
         continue;
       if (o->threads && ![o->threads containsObject: [NSNumber numberWithUnsignedInt: sm->tid]])
+        continue;
+      if (within && !is_within(within, sm->tid, sm->time))
         continue;
       if (blocked && (metadata.flags & GSP_BLOCKED_PARTIAL))
         {
@@ -1546,6 +1626,8 @@ cmd_report(NSArray *args)
       else if ([a isEqual: @"--sort"]) o.rollupSort = v;
       else if ([a isEqual: @"--group-by"]) o.groupBy = v;
       else if ([a isEqual: @"--weight"]) o.weight = v;
+      else if ([a isEqual: @"--within"]) o.within = v;
+      else if ([a isEqual: @"--message"]) o.withinMessage = v;
       else if ([a isEqual: @"--pid"]) o.pid = [v intValue];
       else if ([a isEqual: @"--thread"])
         {
@@ -1591,6 +1673,10 @@ cmd_report(NSArray *args)
     { err(@"--weight applies to calltree and top (allocation stacks)"); return 2; }
   if (o.weight && ![o.sampleKind isEqual: @"cpu"])
     { err(@"--weight weights allocation stacks; it cannot be combined with --kind"); return 2; }
+  if (o.within && !([kind isEqual: @"calltree"] || [kind isEqual: @"top"]))
+    { err(@"--within applies to calltree and top"); return 2; }
+  if (o.withinMessage && !o.within)
+    { err(@"--message needs --within <interval name>"); return 2; }
   if (o.persistent && ([kind isEqual: @"calltree"] || [kind isEqual: @"top"]) && !o.weight)
     { err(@"--persistent with calltree or top needs --weight bytes|count"); return 2; }
   if (o.rollupSort && ![@[@"total", @"p95", @"max", @"count"] containsObject: o.rollupSort])

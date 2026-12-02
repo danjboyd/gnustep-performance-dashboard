@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `report calltree` and `report top` take `--within <interval name>
+  [--message <m>]`, keeping only samples (or, with `--weight`, allocations)
+  taken inside those intervals on the interval's own thread. For example,
+  this finds where a server's `/db` requests wait, excluding its other routes.
 - `report calltree` and `report top` take `--weight bytes|count
   [--persistent]` to weigh allocation stacks instead of samples (count
   allocations or their bytes; `--persistent` keeps those still alive at the
