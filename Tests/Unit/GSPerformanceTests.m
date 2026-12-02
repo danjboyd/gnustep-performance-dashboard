@@ -573,6 +573,9 @@ top_rows(GSPCallTree *tree)
   NSArray *big = [self cpuRuns: @[@400, @400, @400] tag: @"gate-400"];
   GSPComparisonRow *floor = [GSPComparison totalForRuns: big with: big kind: GSPCompareCPU];
   XCTAssertEqualWithAccuracy(floor.noiseFloor, .002, 1e-9);
+  /* A row whose median does not move is not listed, even if one run moved. */
+  NSArray *oneRun = [self cpuRuns: @[@10, @10, @14, @10, @10] tag: @"gate-one-run"];
+  XCTAssertEqual(([GSPComparison compareRuns: ten with: oneRun kind: GSPCompareCPU].count), (NSUInteger)0);
   /* Plain rows keep the old single-run behaviour: no noise test. */
   GSPComparisonRow *plain = [GSPComparison totalFor: ten[0] with: [self cpuRuns: @[@11] tag: @"gate-plain"][0]
     kind: GSPCompareCPU];

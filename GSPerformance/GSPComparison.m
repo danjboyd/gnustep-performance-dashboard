@@ -314,7 +314,8 @@ fill_run_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double quan
           row.beforeTotal = [self medianOf: column(at, name)];
           row.afterTotal = [self medianOf: column(bt, name)];
         }
-      if (![row.beforeValues isEqual: row.afterValues] || row.before != row.after
+      /* Rows compare medians: one run differing does not make a row. */
+      if (row.before != row.after
           || row.beforeCount != row.afterCount || row.beforeTotal != row.afterTotal)
         [rows addObject: row];
     }

@@ -379,6 +379,14 @@ check "stress: no false leak reports (only the threads' 4000-byte blocks, if any
 echo "== Objective-C fixture: classes, leaks, signposts, os_log"
 record objcwork --instrument time-profiler --instrument allocations --instrument leaks \
   --instrument points-of-interest --instrument os-log --launch "$OUT/objcwork"
+record objcwork-set --repeat 3 --warmup 0 --instrument time-profiler --instrument allocations \
+  --instrument points-of-interest --launch "$OUT/objcwork"
+for kind in signposts allocations; do
+  "$GSTRACE" diff "$OUT/objcwork-set.gstrace" "$OUT/objcwork-set.gstrace" --kind $kind --fail-above 5 \
+    >"$OUT/objcwork-set-$kind.txt" 2>&1
+  check "run-set diff --kind $kind: 3 of 3 runs each side, gate passes on itself" \
+    "[ $? = 0 ] && [ \$(grep -c '3 of 3 runs usable' '$OUT/objcwork-set-$kind.txt') = 2 ]"
+done
 "$GSTRACE" report "$OUT/objcwork.gstrace" leaks >"$OUT/objcwork-leaks.txt" 2>/dev/null
 check "objcwork: all 5 Leaky objects (incl. a retain cycle) found" "grep -E -q '^Leaky +5 ' '$OUT/objcwork-leaks.txt'"
 check "objcwork: leak stack names make_leaks" "grep -q make_leaks '$OUT/objcwork-leaks.txt'"
