@@ -9,6 +9,11 @@ mkdir -p "$OUT"
 FAILED=0
 PASSED=0
 check() { if eval "$2"; then PASSED=$((PASSED + 1)); echo "ok   - $1"; else FAILED=$((FAILED + 1)); echo "FAIL - $1"; fi; }
+# Report rows by content, not line number: notes can precede a table.
+# first_row: the first row after a report's column header ("... Symbol").
+first_row() { awk 'f && NF {print; exit} / Symbol$/ {f=1}' "$1"; }
+# leak_count: the number in a leaks report's "N leaked block(s)" line.
+leak_count() { grep -m1 'leaked block(s)' "$1" | cut -d' ' -f1; }
 
 clang -O0 -g -I"$ROOT/Runtime/include" "$ROOT/Tests/fixtures/spin.c" -o "$OUT/spin.exe" \
   -L"$ROOT/Runtime/obj" -lgsperf -lpthread || exit 1
@@ -23,7 +28,7 @@ cat "$OUT/spin-info.txt"
 check "recorded and finished cleanly" "grep -q 'finished cleanly: yes' '$OUT/spin-info.txt'"
 "$GSTRACE" report "$OUT/spin.gstrace" top --limit 5 >"$OUT/spin-top.txt" 2>&1
 cat "$OUT/spin-top.txt"
-check "CPU time lands in spin_inner" "sed -n 4p '$OUT/spin-top.txt' | grep -q spin_inner"
+check "CPU time lands in spin_inner" "first_row '$OUT/spin-top.txt' | grep -q spin_inner"
 "$GSTRACE" report "$OUT/spin.gstrace" threads >"$OUT/spin-threads.txt" 2>&1
 cat "$OUT/spin-threads.txt"
 check "two threads with CPU" "[ \$(grep -c 'CPU' '$OUT/spin-threads.txt') -ge 2 ]"
@@ -57,7 +62,7 @@ cat "$OUT/attach-info.txt"
 "$GSTRACE" report "$OUT/attach.gstrace" top --limit 3 >"$OUT/attach-top.txt" 2>&1
 cat "$OUT/attach-top.txt"
 check "attach: recorded and finished cleanly" "grep -q 'finished cleanly: yes' '$OUT/attach-info.txt'"
-check "attach: CPU time lands in spin_inner" "sed -n 4p '$OUT/attach-top.txt' | grep -q spin_inner"
+check "attach: CPU time lands in spin_inner" "first_row '$OUT/attach-top.txt' | grep -q spin_inner"
 "$GSTRACE" report "$OUT/attach.gstrace" signposts >"$OUT/attach-sp.txt" 2>&1
 check "attach: signposts after attaching are recorded" "grep -E -q '^AttachHeartbeat +PointsOfInterest +[1-9][0-9]* ' '$OUT/attach-sp.txt'"
 check "attach: the program keeps running and finishes" "kill -0 $SPIN 2>/dev/null && wait $SPIN && grep -q '^spin ' '$OUT/spin-attached.log'"
@@ -89,7 +94,7 @@ if command -v gnustep-config >/dev/null 2>&1; then
   "$GSTRACE" info "$OUT/objc.gstrace" 2>&1 | tail -4
   "$GSTRACE" report "$OUT/objc.gstrace" top --limit 5 >"$OUT/objc-top.txt" 2>&1
   cat "$OUT/objc-top.txt"
-  check "Objective-C: -[Worker crunch:] is the top function" "sed -n 4p '$OUT/objc-top.txt' | grep -q 'Worker crunch:'"
+  check "Objective-C: -[Worker crunch:] is the top function" "first_row '$OUT/objc-top.txt' | grep -q 'Worker crunch:'"
   "$GSTRACE" report "$OUT/objc.gstrace" signposts >"$OUT/objc-sp.txt" 2>&1
   check "Objective-C: 5 Round signposts" "grep -E -q '^Round +PointsOfInterest +5 ' '$OUT/objc-sp.txt'"
 
@@ -121,7 +126,7 @@ if command -v gnustep-config >/dev/null 2>&1; then
   head -40 "$OUT/objleaks.txt"
   check "Leaks: all 5 Leaky objects (incl. a retain cycle) found" "grep -E -q '^Leaky +5 ' '$OUT/objleaks.txt'"
   check "Leaks: leak stack names make_leaks" "grep -q make_leaks '$OUT/objleaks.txt'"
-  check "Leaks: few other reports (< 50 blocks)" "[ \$(sed -n 2p '$OUT/objleaks.txt' | cut -d' ' -f1) -lt 50 ]"
+  check "Leaks: few other reports (< 50 blocks)" "[ \$(leak_count '$OUT/objleaks.txt') -lt 50 ]"
   "$GSTRACE" report "$OUT/objleaks.gstrace" leaks --lines >"$OUT/objleaks-lines.txt" 2>&1
   check "source lines: leak stack shows objcwork.m:<line>" "grep -E -q 'make_leaks .*objcwork\.m:[0-9]+' '$OUT/objleaks-lines.txt'"
 

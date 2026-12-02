@@ -23,6 +23,11 @@ cd "$ROOT" || exit 1
 pass() { PASSED=$((PASSED + 1)); echo "ok   - $1"; }
 fail() { FAILED=$((FAILED + 1)); echo "FAIL - $1"; }
 check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
+# Report rows by content, not line number: notes can precede a table.
+# first_row: the first row after a report's column header ("... Symbol").
+first_row() { awk 'f && NF {print; exit} / Symbol$/ {f=1}' "$1"; }
+# leak_count: the number in a leaks report's "N leaked block(s)" line.
+leak_count() { grep -m1 'leaked block(s)' "$1" | cut -d' ' -f1; }
 quiet() { grep -v -E 'Configuration contains unknown keys|GNUSTEP_EXTRA=' ; }
 
 echo "== build"
@@ -302,7 +307,7 @@ check "cburn: two threads" "python3 -c 'import json,sys; sys.exit(0 if len(json.
 check "cburn: exactly the 10 leaked 48-byte blocks" "grep -q '^10 leaked block(s), 480 Bytes' '$OUT/cburn-leaks.txt'"
 check "cburn: leak attributed to leak_some" "grep -q 'leak_some' '$OUT/cburn-leaks.txt'"
 "$GSTRACE" report "$OUT/cburn.gstrace" calltree --invert --depth 1 >"$OUT/cburn-tree.txt" 2>/dev/null
-check "cburn: inverted call tree leads with hot_inner" "sed -n 4p '$OUT/cburn-tree.txt' | grep -q hot_inner"
+check "cburn: inverted call tree leads with hot_inner" "first_row '$OUT/cburn-tree.txt' | grep -q hot_inner"
 record framepointer --template 'Time Profiler' --env GSP_UNWIND=fp --launch "$OUT/cburn"
 check "frame-pointer fallback is disclosed" "'$GSTRACE' info '$OUT/framepointer.gstrace' 2>/dev/null | grep -q 'Frame-pointer unwinding selected'"
 
@@ -347,7 +352,7 @@ check "objcwork: os_log message with arguments" "grep -q 'objcwork starting with
 "$GSTRACE" export "$OUT/objcwork.gstrace" --format csv --table allocations -o "$OUT/objcwork-allocs.csv" 2>/dev/null
 check "objcwork: 10000 GSCInlineString allocations classified" "[ \$(grep -c ',GSCInlineString,' '$OUT/objcwork-allocs.csv') -ge 10000 ]"
 "$GSTRACE" report "$OUT/objcwork.gstrace" top --limit 3 >"$OUT/objcwork-top.txt" 2>/dev/null
-check "objcwork: -[Worker crunch:] is the top function" "sed -n 4p '$OUT/objcwork-top.txt' | grep -q 'Worker crunch:'"
+check "objcwork: -[Worker crunch:] is the top function" "first_row '$OUT/objcwork-top.txt' | grep -q 'Worker crunch:'"
 
 echo "== File Activity and Network"
 record io --template "File Activity" --instrument file-activity --instrument network \
@@ -469,7 +474,7 @@ if [ "${SKIP_GUI:-0}" != 1 ] && command -v Xvfb >/dev/null 2>&1; then
   check "hangapp: hang stack shows the busy loop" "grep -q 'HangController tick:' '$OUT/hang.txt'"
   DISPLAY=$DISP XAUTHORITY= record hangleaks --template Leaks --launch "$OUT/hangapp"
   "$GSTRACE" report "$OUT/hangleaks.gstrace" leaks >"$OUT/hangleaks.txt" 2>/dev/null
-  check "GUI app leak check stays small (< 100 blocks, no GSCInlineString)" "[ \$(sed -n 2p '$OUT/hangleaks.txt' | cut -d' ' -f1) -lt 100 ] && ! grep -q '^GSCInlineString' '$OUT/hangleaks.txt'"
+  check "GUI app leak check stays small (< 100 blocks, no GSCInlineString)" "[ \$(leak_count '$OUT/hangleaks.txt') -lt 100 ] && ! grep -q '^GSCInlineString' '$OUT/hangleaks.txt'"
 
   if command -v xdotool >/dev/null 2>&1; then
     echo "== Performance Dashboard app (Xvfb, xdotool)"

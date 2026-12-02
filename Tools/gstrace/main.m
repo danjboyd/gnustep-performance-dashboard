@@ -1274,6 +1274,14 @@ cmd_report(NSArray *args)
   if (o.lines && ![@[@"top", @"calltree", @"hangs", @"zombies", @"leaks"] containsObject: kind]
       && !([@[@"allocations", @"files", @"network"] containsObject: kind] && o.byStack))
     { err(@"--lines requires a stack report (use --by-stack for allocations/files/network)"); return 2; }
+  /* Only a report that asked for source lines says where they are missing,
+     once per image, on stderr.  Symbolication may consult line tables for
+     names too (PE images on Windows), and those notes must not reach a
+     report that never asked for lines, nor stdout. */
+  if (o.lines)
+    [GSPSymbolicator setSourceUnavailableHandler: ^(NSString *imagePath) {
+      fprintf(stderr, "source lines unavailable for %s\n", [imagePath UTF8String]);
+    }];
   GSPTrace *t = open_trace(path);
   if (t == nil)
     return 1;
@@ -1615,10 +1623,6 @@ main(int argc, const char **argv)
 
       (void)argc;
       (void)argv;
-      /* Once per image, not per address: further lookups for it are skipped. */
-      [GSPSymbolicator setSourceUnavailableHandler: ^(NSString *imagePath) {
-        fprintf(stderr, "source lines unavailable for %s\n", [imagePath UTF8String]);
-      }];
       if (cmd == nil || [cmd isEqual: @"help"] || [cmd isEqual: @"--help"] || [cmd isEqual: @"-h"])
         {
           usage();
