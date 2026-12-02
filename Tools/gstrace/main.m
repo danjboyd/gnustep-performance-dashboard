@@ -838,6 +838,41 @@ report_symbols(GSPProcess *process)
       [[summary objectForKey: @"cpuSampleWeight"] unsignedLongLongValue]]);
 }
 
+/* Blocked time per thread and wait category (see GSPWaitCategory). */
+static NSDictionary *
+blocked_by_wait(GSPTrace *t, GSPProcess *p)
+{
+  NSMutableDictionary *byThread = [NSMutableDictionary dictionary];
+  for (NSUInteger i = 0; i < p.sampleCount; i++)
+    {
+      const GSPSample *sm = &p.samples[i];
+      if (sm->kind != GSP_SAMPLE_BLOCKED)
+        continue;
+      GSPSampleMetadata metadata = [p metadataForSample: sm];
+      NSString *category = GSPWaitCategory(metadata.waitKind, metadata.syscallNumber, t.machine);
+      NSMutableDictionary *row = byThread[@(sm->tid)];
+      if (!row) { row = [NSMutableDictionary dictionary]; byThread[@(sm->tid)] = row; }
+      row[category] = @([row[category] unsignedLongLongValue] + metadata.durationNS);
+    }
+  return byThread;
+}
+
+static NSString *
+wait_split(NSDictionary *row, BOOL percent)
+{
+  uint64_t total = 0;
+  for (NSString *c in GSPWaitCategories()) total += [row[c] unsignedLongLongValue];
+  NSMutableArray *parts = [NSMutableArray array];
+  for (NSString *c in GSPWaitCategories())
+    {
+      uint64_t v = [row[c] unsignedLongLongValue];
+      [parts addObject: percent
+        ? [NSString stringWithFormat: @"%@ %.1f%%", c, total ? 100.0 * v / total : 0.0]
+        : [NSString stringWithFormat: @"%@ %@", c, GSPFormatDuration(v / 1e9)]];
+    }
+  return [parts componentsJoinedByString: @", "];
+}
+
 static int
 cmd_info(NSArray *args)
 {
@@ -916,8 +951,11 @@ cmd_info(NSArray *args)
       if (p.threadStateCount || (p.threadStateIntervalMicroseconds && !p.threadStatesUnavailable))
         {
           out([NSString stringWithFormat:
-            @"  thread states: %u us nominal polls; share of polls (not elapsed time)\n",
-            p.threadStateIntervalMicroseconds]);
+            @"  thread states: %u us nominal polls; share of polls (not elapsed time)%@\n",
+            p.threadStateIntervalMicroseconds,
+            p.blockedWallSamplesEnabled ? @"; S/D split by wait kind as a share of blocked time"
+                                        : @"; S/D by wait kind needs --wall-threads blocked"]);
+          NSDictionary *waits = p.blockedWallSamplesEnabled ? blocked_by_wait(t, p) : nil;
           for (GSPThreadInfo *thread in [p sortedThreads])
             {
               uint64_t counts[128] = { 0 }, total = 0;
@@ -934,6 +972,8 @@ cmd_info(NSArray *args)
                 total ? 100.0 * counts['S'] / total : 0,
                 total ? 100.0 * counts['D'] / total : 0,
                 total ? 100.0 * (total - counts['R'] - counts['S'] - counts['D']) / total : 0]);
+              if (waits && waits[@(thread.tid)])
+                out([NSString stringWithFormat: @"      S/D by wait: %@\n", wait_split(waits[@(thread.tid)], YES)]);
             }
         }
       NSUInteger recordedIDs = 0, invalidIDs = 0;
@@ -1600,15 +1640,17 @@ report_threads(GSPTrace *t, GSPProcess *p)
           into[k] = @([into[k] unsignedLongLongValue] + metadata.durationNS);
         }
     }
+  NSDictionary *waits = blocked ? blocked_by_wait(t, p) : nil;
   for (GSPThreadInfo *th in [p sortedThreads])
     {
       NSNumber *k = [NSNumber numberWithUnsignedInt: th.tid];
-      out([NSString stringWithFormat: @"%-28@ CPU %10@%@  started %.3fs%@\n", th.displayName,
+      out([NSString stringWithFormat: @"%-28@ CPU %10@%@%@  started %.3fs%@\n", th.displayName,
            ms_formatter(p)([[cpu objectForKey: k] unsignedLongLongValue]),
            blocked ? [NSString stringWithFormat: @"  blocked %10@ (with stack %10@, no stack %10@)",
              GSPFormatDuration(([full[k] unsignedLongLongValue] + [partial[k] unsignedLongLongValue]) / 1e9),
              GSPFormatDuration([full[k] unsignedLongLongValue] / 1e9),
              GSPFormatDuration([partial[k] unsignedLongLongValue] / 1e9)] : @"",
+           blocked ? [NSString stringWithFormat: @"  by wait: %@", wait_split(waits[k], NO)] : @"",
            [t relativeTime: th.startTime],
            th.endTime ? [NSString stringWithFormat: @"  ended %.3fs", [t relativeTime: th.endTime]] : @""]);
     }

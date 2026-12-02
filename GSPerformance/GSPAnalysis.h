@@ -189,6 +189,15 @@ typedef struct GSPAllocationRecord
                                  with "/" is "/db"; the whole message when
                                  there is no <sep>)
    An interval without a message is grouped as "(no message)". */
+/* What a blocked thread was waiting for, from a blocked observation: the
+   interposed wait's kind when its stack was walked (FULL), else the syscall
+   at the leaf (PARTIAL).  One of GSPWaitCategories(): "lock" (futex,
+   mutexes, conditions, semaphores), "socket/poll" (recv, accept, connect,
+   poll, select, epoll), "sleep" (nanosleep), or "other", which includes
+   read/write on any file descriptor and anything unknown; never a guess. */
+NSArray *GSPWaitCategories(void);
+NSString *GSPWaitCategory(uint32_t waitKind, int32_t syscallNumber, NSString *machine);
+
 BOOL GSPSignpostGroupingIsValid(NSString *grouping);
 NSString *GSPSignpostGroupForMessage(NSString *grouping, NSString *message);
 

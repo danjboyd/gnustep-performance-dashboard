@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- With `--wall-threads blocked`, a thread's blocked time is split by what it
+  waited for: lock, socket/poll, sleep, or other (anything unknown, including
+  plain read/write). This uses the interposed wait or the leaf syscall. It
+  appears in `report threads` and, as shares of the S/D state, in `info`.
 - `gstrace diff --fail-above-abs <value><unit>` (for example `0.5ms` or
   `64KiB`) also requires each gated change to exceed an absolute amount, so
   sub-millisecond routes do not fail on large percentages of tiny changes.

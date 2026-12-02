@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #import "GSPAnalysis.h"
+#import "GSPSyscallNames.h"
 #include <GSPerformance/gsp_format.h>
 #include <stdlib.h>
 
@@ -137,6 +138,42 @@ in_windows(uint64_t time, NSData *data)
       if (windows[mid].end <= time) lo = mid + 1; else hi = mid;
     }
   return lo < data.length / sizeof(*windows) && windows[lo].start <= time;
+}
+
+NSArray *
+GSPWaitCategories(void)
+{
+  return @[@"lock", @"socket/poll", @"sleep", @"other"];
+}
+
+NSString *
+GSPWaitCategory(uint32_t waitKind, int32_t syscallNumber, NSString *machine)
+{
+  switch (waitKind)
+    {
+    case GSP_WAIT_MUTEX: case GSP_WAIT_COND: case GSP_WAIT_SEM:
+      return @"lock";
+    case GSP_WAIT_POLL: case GSP_WAIT_SELECT: case GSP_WAIT_EPOLL:
+    case GSP_WAIT_RECV: case GSP_WAIT_ACCEPT: case GSP_WAIT_CONNECT:
+      return @"socket/poll";
+    case GSP_WAIT_SLEEP:
+      return @"sleep";
+    case GSP_WAIT_UNKNOWN:
+      break;
+    default:
+      return @"other";   /* read/write on any fd, child waits */
+    }
+  NSString *name = syscallNumber >= 0 ? GSPSyscallName(syscallNumber, machine) : nil;
+  if (!name)
+    return @"other";
+  if ([name isEqual: @"futex"] || [name isEqual: @"futex_waitv"])
+    return @"lock";
+  if ([@[@"poll", @"ppoll", @"select", @"pselect6", @"epoll_wait", @"epoll_pwait", @"epoll_pwait2",
+         @"recvfrom", @"recvmsg", @"recvmmsg", @"accept", @"accept4", @"connect"] containsObject: name])
+    return @"socket/poll";
+  if ([name isEqual: @"nanosleep"] || [name isEqual: @"clock_nanosleep"])
+    return @"sleep";
+  return @"other";
 }
 
 BOOL

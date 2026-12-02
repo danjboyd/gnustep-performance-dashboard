@@ -1304,6 +1304,27 @@ top_rows(GSPCallTree *tree)
   XCTAssertTrue([GSPComparison row: row regressesAbove: 20 absolute: 0.1e-3 noiseK: 3]);
 }
 
+- (void) testWaitCategoriesNeverGuess
+{
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_MUTEX, -1, @"x86_64"), @"lock");
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_COND, -1, @"x86_64"), @"lock");
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_ACCEPT, -1, @"x86_64"), @"socket/poll");
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_EPOLL, -1, @"x86_64"), @"socket/poll");
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_SLEEP, -1, @"x86_64"), @"sleep");
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_READ, -1, @"x86_64"), @"other");   /* any fd */
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_CHILD, -1, @"x86_64"), @"other");
+  /* Partial observations: the leaf syscall, by the trace's architecture. */
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_UNKNOWN, 202, @"x86_64"), @"lock");          /* futex */
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_UNKNOWN, 45, @"x86_64"), @"socket/poll");    /* recvfrom */
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_UNKNOWN, 230, @"x86_64"), @"sleep");         /* clock_nanosleep */
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_UNKNOWN, 0, @"x86_64"), @"other");           /* read */
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_UNKNOWN, 98, @"aarch64"), @"lock");          /* futex */
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_UNKNOWN, 202, @"aarch64"), @"socket/poll");  /* accept */
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_UNKNOWN, -1, @"x86_64"), @"other");
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_UNKNOWN, 202, nil), @"other");               /* unknown arch */
+  XCTAssertEqualObjects(GSPWaitCategory(999, -1, @"x86_64"), @"other");
+}
+
 - (void) testSignpostMatching
 {
   TraceBuilder *b = named_builder();

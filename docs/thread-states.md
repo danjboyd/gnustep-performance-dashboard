@@ -97,6 +97,22 @@ observations skipped and, after "Adaptive:", the maximum, the peak per-pass
 budget, the time cap, total walking time, passes and time-capped passes; `info`
 displays that evidence. The header still records the base budget.
 
+Blocked time is also split by what the thread waited for. A FULL
+observation uses the wait the agent interposed; a PARTIAL one uses the
+syscall at its leaf, looked up for the trace's architecture. There are four
+categories:
+
+- **lock**: futex, mutexes, conditions, semaphores;
+- **socket/poll**: recv, accept, connect, poll, select, epoll;
+- **sleep**: nanosleep, clock_nanosleep;
+- **other**: everything else, including read and write on any file
+  descriptor and any unknown syscall. Nothing is guessed.
+
+`report threads` shows the time per category and thread. `info` adds an
+"S/D by wait" line under each thread's state shares, as a share of that
+thread's blocked time. Without `--wall-threads blocked` there are no blocked
+observations, and `info` says the split needs that option.
+
 PARTIAL time stays with its thread: `report threads` shows each thread's
 blocked time with and without a stack, and the blocked call tree lists
 partial time by thread as well as by leaf.

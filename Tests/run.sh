@@ -465,6 +465,18 @@ check "threads report gives each thread its blocked time, with and without a sta
   "'$GSTRACE' report '$OUT/httpish-within.gstrace' threads 2>/dev/null | grep -E -q '^http-worker-0 .* blocked .*\\(with stack .*, no stack .*\\)'"
 check "partial blocked time is listed by thread in the blocked call tree" \
   "'$GSTRACE' report '$OUT/httpish-within.gstrace' calltree --kind wall-blocked --thread all 2>/dev/null | grep -q 'Partial blocked time by thread' || ! '$GSTRACE' report '$OUT/httpish-within.gstrace' calltree --kind wall-blocked --thread all 2>/dev/null | grep -q 'partial leaf'"
+"$GSTRACE" report "$OUT/httpish-within.gstrace" threads >"$OUT/httpish-within-threads.txt" 2>/dev/null
+check "report threads splits blocked time by wait: workers wait on the lock, clients on sockets" "python3 -c '
+import re, sys
+units = {\"s\": 1, \"ms\": 1e-3, \"\\u00b5s\": 1e-6, \"ns\": 1e-9}
+def waits(line):
+    return {k: float(v) * units[u] for k, v, u in re.findall(r\"(lock|socket/poll|sleep|other) ([0-9.]+) (s|ms|\\u00b5s|ns)\", line.split(\"by wait:\")[1])}
+rows = {l.split()[0]: waits(l) for l in open(sys.argv[1]) if \"by wait:\" in l}
+w, c = rows[\"http-worker-0\"], rows[\"load-client-0\"]
+sys.exit(0 if w[\"lock\"] > w[\"socket/poll\"] and c[\"socket/poll\"] > c[\"lock\"] and c[\"socket/poll\"] > 0.5 else 1)
+' '$OUT/httpish-within-threads.txt'"
+check "info splits the S/D thread state by wait kind" \
+  "'$GSTRACE' info '$OUT/httpish-within.gstrace' 2>/dev/null | grep -E -q '^      S/D by wait: lock [0-9.]+%, socket/poll [0-9.]+%, sleep [0-9.]+%, other [0-9.]+%'"
 record httpish-walkcap --wall-threads blocked --env GSP_BLOCKED_WALK_US=10 --launch "$OUT/httpish" 1 4 6
 check "GSP_BLOCKED_WALK_US caps walking per pass" \
   "'$GSTRACE' info '$OUT/httpish-walkcap.gstrace' 2>/dev/null | grep -q -E 'walk_us_cap=10 .*time_capped_passes=[1-9]'"
