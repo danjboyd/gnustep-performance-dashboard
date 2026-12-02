@@ -355,8 +355,8 @@ int main(int argc, const char **argv)
                 && [baselines.titleOfSelectedItem hasPrefix: @"Baseline: Run 1 · "]
                 && [c.window.title isEqual: @"Compare Run 1 → Run 2"] && rows.count > 0
                 && [rows[0][@"cells"] count] == 5,
-            [NSString stringWithFormat: @"Compare Runs diffs run 1 against run 2 at once (%@, %lu rows)",
-              c.window.title, (unsigned long)rows.count]);
+            [NSString stringWithFormat: @"Compare Runs diffs run 1 against run 2 at once (%@, %lu rows; status: %@)",
+              c.window.title, (unsigned long)rows.count, [[c valueForKey: @"_status"] stringValue]]);
           BOOL hot = NO;
           for (NSDictionary *row in rows)
             if ([row[@"cells"][0] hasPrefix: @"hot_inner "]) hot = YES;
