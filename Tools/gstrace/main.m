@@ -61,6 +61,11 @@ usage(void)
 #endif
       @"    --sample-interval <dur>  Time Profiler interval (default 1ms)\n"
       @"    --leak-interval <secs>   seconds between leak checks (default 10)\n"
+      @"    --force                  replace an existing marked gstrace bundle\n"
+      @"                            (bundles recorded before v0.1.10 have no marker;\n"
+      @"                            remove those by hand)\n"
+      @"    --inherit-stderr         give the target gstrace's stderr (a TTY stays a TTY);\n"
+      @"                            the start-failure stderr tail is then unavailable\n"
       @"    --follow-children        also record processes the target launches\n"
       @"    --env <NAME=VALUE>       set an environment variable in the target\n"
       @"    --cwd <directory>        working directory for the target\n"
@@ -68,12 +73,12 @@ usage(void)
       @"\n"
       @"Analysis\n"
       @"  info <trace>\n"
-      @"  report <trace> <calltree|top|hangs|allocations|leaks|signposts|logs|zombies|threads|files|network>\n"
+      @"  report <trace> <calltree|top|hangs|allocations|leaks|signposts|display|logs|zombies|threads|files|network>\n"
       @"    --pid <pid>  --thread <tid|name|all>  --kind <cpu|wall|wall-blocked|wall-running>\n"
       @"    --range <start-end seconds>\n"
       @"    --invert  --separate-threads  --hide-system  --flatten-recursion\n"
       @"    --charge-to-caller <symbol>  --prune <symbol>  --focus <symbol>\n"
-      @"    --depth <n>  --min-percent <p>  --limit <n>  --by-stack  --persistent  --lines  --events\n"
+      @"    --depth <n>  --min-percent <p>  --limit <n>  --by-stack  --persistent  --lines  --by-line  --events\n    --rollup [--exclusive] [--sort total|p95|max|count] (signposts)\n"
       @"    --symbol-summary   show unresolved display frames by module\n"
       @"    --hide-known   leave out leaks GNUstep is known to have (leaks report)\n"
       @"  export <trace> --format <json|chrome|speedscope|collapsed|csv> [--table <name>]\n"
@@ -177,6 +182,7 @@ cmd_record(NSArray *args)
 {
   GSPRecordingOptions *opts = [GSPRecordingOptions new];
   NSMutableArray *instruments = [NSMutableArray array];
+  BOOL inheritStderr = NO;
   NSMutableDictionary *env = [NSMutableDictionary dictionary];
   NSString *templateName = @"Time Profiler";
   BOOL explicitTemplate = NO;
@@ -207,6 +213,8 @@ cmd_record(NSArray *args)
 #endif
         }
       else if ([a isEqual: @"--instrument"]) { NEED_VALUE(); [instruments addObject: v]; }
+      else if ([a isEqual: @"--force"]) opts.overwriteExistingTrace = YES;
+      else if ([a isEqual: @"--inherit-stderr"]) inheritStderr = YES;
       else if ([a isEqual: @"--output"] || [a isEqual: @"-o"]) { NEED_VALUE(); opts.outputPath = v; }
       else if ([a isEqual: @"--time-limit"])
         {
@@ -325,6 +333,11 @@ cmd_record(NSArray *args)
   opts.templateName = templateName;
   opts.instrumentIdentifiers = instruments;
   opts.environment = env;
+#if defined(__linux__)
+  opts.captureStderrDiagnostics = !opts.attachPID && !inheritStderr;
+#else
+  (void)inheritStderr;
+#endif
 
   GSPRecorder *rec = [[GSPRecorder alloc] initWithOptions: opts];
   RecordWaiter *waiter = [RecordWaiter new];
@@ -336,6 +349,13 @@ cmd_record(NSArray *args)
   if (![rec start: &error])
     {
       err([error localizedDescription]);
+      NSString *description = [error localizedDescription];
+      if ([description rangeOfString: @"does not exist"].location != NSNotFound
+          || [description rangeOfString: @"No such file"].location != NSNotFound)
+        err(@"Likely cause: executable or working directory not found (ENOENT).");
+      else if ([description rangeOfString: @"Permission denied"].location != NSNotFound
+               || [description rangeOfString: @"not executable"].location != NSNotFound)
+        err(@"Likely cause: permission error (EACCES); check executable and destination access.");
       return 1;
     }
   fprintf(stderr, "Recording %s with %s (pid %d) into %s\n",
@@ -369,6 +389,21 @@ cmd_record(NSArray *args)
     fprintf(stderr, "Recording stopped: %s; capture %s.\n",
       [rec.stopTrigger UTF8String], rec.recordingError ? "incomplete" : "complete");
 #endif
+#if defined(__linux__)
+  if (!opts.attachPID && !rec.hasRecordedProcess)
+    {
+      if (rec.exitStatus >= 0 && WIFEXITED(rec.exitStatus) && !WEXITSTATUS(rec.exitStatus))
+        err(@"target exited with status 0 without recording a process");
+      NSString *tail = rec.stderrTail;
+      if ([tail rangeOfString: @"error while loading shared libraries"].location != NSNotFound)
+        err(@"Likely cause: a required shared library could not be loaded before the recording agent started.");
+      else if (rec.exitStatus >= 0 && WIFEXITED(rec.exitStatus) && WEXITSTATUS(rec.exitStatus) == 127)
+        err(@"Likely cause: executable/loader startup failure (exit 127); check shared libraries and the command path.");
+      if (tail.length)
+        fprintf(stderr, "Target stderr tail (last 20 lines, at most 16 KiB; not saved in trace):\n%s\n", tail.UTF8String);
+      else fprintf(stderr, "Target stderr tail: empty.\n");
+    }
+#endif
   if (waiter.error)
     {
       err([waiter.error localizedDescription]);
@@ -398,7 +433,7 @@ typedef struct report_opts
   int pid;
   NSMutableSet *threads;
   NSMutableArray *threadSelectors;
-  NSString *sampleKind;
+  NSString *sampleKind, *rollupSort;
   double rangeStart, rangeEnd;
   BOOL haveRange;
   GSPCallTreeOptions treeOptions;
@@ -407,7 +442,7 @@ typedef struct report_opts
   NSUInteger depth;
   double minPercent;
   NSUInteger limit;
-  BOOL byStack, persistent, lines, events, hideKnown, symbolSummary;
+  BOOL byStack, byLine, persistent, lines, events, hideKnown, symbolSummary, rollup, exclusive;
 } report_opts;
 
 static GSPTrace *
@@ -450,14 +485,14 @@ static NSString *
 stack_text(GSPProcess *p, uint32_t stack, NSString *indent, BOOL lines)
 {
   NSMutableString *s = [NSMutableString string];
-  NSArray *syms = [p.symbolicator symbolsForStack: stack];
-  NSArray *addrs = [p.symbolicator addressesForStack: stack];
+  NSArray *syms = [p.symbolicator expandedSymbolsForStack: stack];
   for (NSUInteger i = 0; i < [syms count]; i++)
     {
       GSPSymbol *sym = [syms objectAtIndex: i];
-      NSString *loc = lines ? [p.symbolicator sourceLocationForFrame:
-        [[addrs objectAtIndex: i] unsignedLongLongValue] index: 0] : nil;
-      [s appendFormat: @"%@%@  (%@)%@\n", indent, sym.name, sym.imageName ?: @"?",
+      NSString *loc = sym.sourceLocation;
+      if (!loc && lines)
+        loc = [p.symbolicator sourceLocationForFrame: sym.address index: 0] ?: @"[source unavailable]";
+      [s appendFormat: @"%@%@  (%@)%@\n", indent, sym.displayName, sym.imageName ?: @"?",
         loc ? [NSString stringWithFormat: @"  %@", loc] : @""];
     }
   if ([syms count] == 0)
@@ -483,6 +518,7 @@ static NSString *(^byte_formatter(void))(uint64_t)
 static GSPCallTree *
 configured(GSPCallTree *tree, report_opts *o)
 {
+  tree.showsSourceLines = o->lines;
   tree.chargedToCaller = o->charge;
   tree.pruned = o->prune;
   tree.focusSymbol = o->focus;
@@ -578,6 +614,11 @@ cmd_info(NSArray *args)
       out([NSString stringWithFormat: @"  finished cleanly: %@\n", p.finishedCleanly ? @"yes" : @"no"]);
       for (NSString *message in p.diagnostics)
         out([NSString stringWithFormat: @"  Warning: %@\n", message]);
+      if (p.allocatorFallbackRecorded)
+        out([NSString stringWithFormat:
+               @"  allocator frame-pointer fallbacks: %lu of %lu signal samples\n",
+             (unsigned long)p.allocatorFallbackSampleCount,
+             (unsigned long)p.signalSampleCount]);
       out([NSString stringWithFormat: @"  threads: %lu  images: %lu  stacks: %lu\n",
            (unsigned long)[p.threads count], (unsigned long)[p.images count],
            (unsigned long)[p.stacks count]]);
@@ -744,10 +785,14 @@ report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
         {
           if (limit-- == 0)
             break;
-          out([NSString stringWithFormat: @"%10@ %6.1f%% %10@  %@  (%@)\n",
-               formatWeight(nd.selfWeight),
-               100.0 * nd.selfWeight / tree.totalWeight,
-               formatWeight(nd.totalWeight), nd.name, nd.imageName ?: @"?"]);
+          NSString *location = nd.symbol.sourceLocation;
+          if (!location && o->lines)
+            location = [p.symbolicator sourceLocationForFrame: nd.symbol.address index: 0] ?: @"[source unavailable]";
+          out([NSString stringWithFormat: @"%10@ %6.1f%% %10@  %@  (%@)%@\n",
+               formatWeight(nd.selfWeight), 100.0 * nd.selfWeight / tree.totalWeight,
+               formatWeight(nd.totalWeight), nd.name, nd.imageName ?: @"?",
+               location ? [NSString stringWithFormat: @"  %@%@", location,
+                 nd.symbol.sourceLocation ? @"" : @" [representative]"] : @""]);
         }
       return 0;
     }
@@ -798,6 +843,7 @@ report_allocations(GSPTrace *t, GSPProcess *p, report_opts *o)
       GSPCallTree *tree = [a callTreeFrom: s to: e persistentOnly: o->persistent
                                   options: o->treeOptions];
       configured(tree, o);
+      [tree rebuild];
       out([NSString stringWithFormat: @"%@ allocated by call stack%@\n\n",
            [GSPAllocationAnalysis formatBytes: tree.totalWeight],
            o->persistent ? @" (persistent only)" : @""]);
@@ -855,7 +901,8 @@ report_leaks(GSPTrace *t, GSPProcess *p, report_opts *o)
   la.hidesKnownLeaks = o->hideKnown;
   if (o->byStack)
     {
-      GSPCallTree *tree = [la callTreeForSnapshot: snap options: o->treeOptions];
+      GSPCallTree *tree = configured([la callTreeForSnapshot: snap options: o->treeOptions], o);
+      [tree rebuild];
       out([tree textWithMaxDepth: o->depth minPercent: o->minPercent
                  weightFormatter: byte_formatter()]);
       return 0;
@@ -878,8 +925,50 @@ report_leaks(GSPTrace *t, GSPProcess *p, report_opts *o)
 }
 
 static int
+report_signpost_rollup(GSPTrace *trace, GSPProcess *process, report_opts *options)
+{
+  GSPTime start, end;
+  range_for(trace, options, &start, &end);
+  GSPSignpostRollupAnalysis *analysis = [[GSPSignpostRollupAnalysis alloc] initWithTrace: trace
+    process: process start: start end: end threads: options->threads exclusive: options->exclusive];
+  out([NSString stringWithFormat: @"Signpost interval rollup (%@; nearest-rank percentiles; begin-thread selection)\n",
+    options->exclusive ? @"exclusive" : @"inclusive"]);
+  out([NSString stringWithFormat: @"Clipped intervals: %llu; unmatched begins: %llu; unmatched ends: %llu; truncated intervals: %llu.\n",
+    (unsigned long long)analysis.clippedCount, (unsigned long long)analysis.truncatedCount,
+    (unsigned long long)analysis.unmatchedEndCount, (unsigned long long)analysis.truncatedCount]);
+  out(@"CPU is weighted sampled ms; all-thread CPU/allocations/events are time-window correlations.\n");
+  out(@"Count       Total        Mean         P50         P95         Max         Min  CPU all(ms) CPU own(ms)    Alloc count   Alloc bytes  Subsystem / Category / Name\n");
+  NSUInteger limit = options->limit ?: NSUIntegerMax;
+  for (GSPSignpostRollup *row in [analysis rowsSortedBy: options->rollupSort ?: @"total"])
+    {
+      if (!limit--) break;
+      out([NSString stringWithFormat: @"%5llu %11@ %11@ %11@ %11@ %11@ %11@ %12@ %11@ %14@ %13@  %@ / %@ / %@\n",
+        (unsigned long long)row.count, GSPFormatDuration(row.totalNS / 1e9), GSPFormatDuration(row.meanNS / 1e9),
+        GSPFormatDuration(row.p50NS / 1e9), GSPFormatDuration(row.p95NS / 1e9), GSPFormatDuration(row.maxNS / 1e9), GSPFormatDuration(row.minNS / 1e9),
+        analysis.cpuRecorded ? [NSString stringWithFormat: @"%.3f", row.cpuAllMilliseconds] : @"n/a",
+        analysis.cpuRecorded ? [NSString stringWithFormat: @"%.3f", row.cpuOwnMilliseconds] : @"n/a",
+        analysis.allocationsRecorded ? [NSString stringWithFormat: @"%llu", (unsigned long long)row.allocationCount] : @"n/a",
+        analysis.allocationsRecorded ? [NSString stringWithFormat: @"%llu", (unsigned long long)row.allocationBytes] : @"n/a",
+        row.subsystem, row.category, row.name]);
+      NSMutableArray *events = [NSMutableArray array];
+      for (NSString *name in [row.eventCounts.allKeys sortedArrayUsingSelector: @selector(compare:)])
+        [events addObject: [NSString stringWithFormat: @"%@=%@", name, row.eventCounts[name]]];
+      out([NSString stringWithFormat: @"      clipped=%llu truncated=%llu unmatched_end=%llu events={%@}\n",
+        (unsigned long long)row.clippedCount, (unsigned long long)row.truncatedCount,
+        (unsigned long long)row.unmatchedEndCount, [events componentsJoinedByString: @", "]]);
+    }
+  return 0;
+}
+
+static int
 report_signposts(GSPTrace *t, GSPProcess *p, report_opts *o)
 {
+  if (o->rollup) return report_signpost_rollup(t, p, o);
+  NSUInteger open = 0;
+  for (GSPSignpost *post in p.signposts) if (post.isOpen) open++;
+  if (open || p.unmatchedSignpostEnds.count)
+    out([NSString stringWithFormat: @"Unmatched begins/truncated intervals: %lu; unmatched ends: %lu (whole process).\n",
+      (unsigned long)open, (unsigned long)p.unmatchedSignpostEnds.count]);
   GSPTime s, e;
   range_for(t, o, &s, &e);
   NSArray *sps = [GSPSignpostAnalysis signposts: p.signposts from: s to: e];
@@ -909,6 +998,53 @@ report_signposts(GSPTrace *t, GSPProcess *p, report_opts *o)
                sp.name, sp.beginMessage ? [@" " stringByAppendingString: sp.beginMessage] : @"",
                sp.endMessage ? [@" -> " stringByAppendingString: sp.endMessage] : @""]);
         }
+    }
+  return 0;
+}
+
+static int
+report_display(GSPTrace *trace, GSPProcess *process, report_opts *options)
+{
+  GSPTime start, end;
+  range_for(trace, options, &start, &end);
+  GSPDisplayAnalysis *analysis = [[GSPDisplayAnalysis alloc] initWithProcess: process
+    from: start to: end threads: options->threads];
+  out(@"Display Cycle: event-to-paint = sendEvent begin through the first subsequent main-thread display pass end.\n");
+  out(@"View display calls include focus/draw/subview traversal; exclusive time subtracts nested view intervals. Requested area may overlap and precedes clipping.\n");
+  out(@"Only complete intervals fully inside the selection are included; events without a subsequent completed pass are excluded from percentiles.\n");
+  for (NSArray *entry in @[@[@"event_to_paint", analysis.latencyStatistics],
+                            @[@"unattributed_display_passes", analysis.unattributedStatistics]])
+    {
+      NSDictionary *stats = entry[1];
+      out([NSString stringWithFormat: @"%@ count=%@ p50_ns=%@ p95_ns=%@ max_ns=%@\n",
+        entry[0], stats[@"count"], stats[@"p50_ns"], stats[@"p95_ns"], stats[@"max_ns"]]);
+    }
+  out([NSString stringWithFormat: @"events_without_paint=%lu incomplete_intervals=%lu loaded_view_display_overrides=%lu\n",
+    (unsigned long)analysis.eventsWithoutPaint, (unsigned long)analysis.incompleteIntervals, (unsigned long)analysis.overrideCount]);
+  out([NSString stringWithFormat: @"hook_status=%@\n", analysis.hookStatus]);
+  out(@"\nWorst event-to-paint latencies (ns; view display calls are a draw-work proxy):\n");
+  NSUInteger limit = options->limit ?: NSUIntegerMax;
+  for (NSDictionary *row in analysis.latencies)
+    {
+      if (!limit--) break;
+      out([NSString stringWithFormat: @"latency begin_ns=%@ duration_ns=%@ event_ns=%@ display_ns=%@ view_display_calls=%@ invalidations=%@ requested_area=%@ event={%@}\n",
+        row[@"begin_ns"], row[@"duration_ns"], row[@"event_ns"], row[@"display_ns"], row[@"view_display_calls"], row[@"invalidations"], row[@"requested_area"], row[@"event"]]);
+    }
+  out(@"\nView classes (all selected threads, ordered by exclusive display time):\n");
+  limit = options->limit ?: NSUIntegerMax;
+  for (NSDictionary *row in analysis.viewClasses)
+    {
+      if (!limit--) break;
+      out([NSString stringWithFormat: @"view class=%@ display_calls=%@ inclusive_ns=%@ exclusive_ns=%@ requested_area=%@ invalidations=%@\n",
+        row[@"class"], row[@"display_calls"], row[@"inclusive_ns"], row[@"exclusive_ns"], row[@"requested_area"], row[@"invalidations"]]);
+    }
+  out(@"\nDisplay passes / redraw work (ns; unattributed means no preceding completed event handler):\n");
+  limit = options->limit ?: NSUIntegerMax;
+  for (NSDictionary *row in analysis.passes)
+    {
+      if (!limit--) break;
+      out([NSString stringWithFormat: @"pass begin_ns=%@ duration_ns=%@ tid=%@ attributed=%@ view_display_calls=%@ invalidations=%@ requested_area=%@\n",
+        row[@"begin_ns"], row[@"duration_ns"], row[@"tid"], row[@"attributed"], row[@"view_display_calls"], row[@"invalidations"], row[@"requested_area"]]);
     }
   return 0;
 }
@@ -1072,15 +1208,19 @@ cmd_report(NSArray *args)
       else if ([a isEqual: @"--flatten-recursion"]) { o.treeOptions |= GSPCallTreeFlattenRecursion; takes = NO; }
       else if ([a isEqual: @"--symbol-summary"]) { o.symbolSummary = YES; takes = NO; }
       else if ([a isEqual: @"--by-stack"]) { o.byStack = YES; takes = NO; }
+      else if ([a isEqual: @"--by-line"]) { o.byLine = YES; takes = NO; }
       else if ([a isEqual: @"--persistent"]) { o.persistent = YES; takes = NO; }
       else if ([a isEqual: @"--hide-known"]) { o.hideKnown = YES; takes = NO; }
       else if ([a isEqual: @"--lines"]) { o.lines = YES; takes = NO; }
       else if ([a isEqual: @"--events"]) { o.events = YES; takes = NO; }
+      else if ([a isEqual: @"--rollup"]) { o.rollup = YES; takes = NO; }
+      else if ([a isEqual: @"--exclusive"]) { o.exclusive = YES; takes = NO; }
       else if (v == nil)
         {
           err([NSString stringWithFormat: @"%@ needs a value (or is unknown)", a]);
           return 2;
         }
+      else if ([a isEqual: @"--sort"]) o.rollupSort = v;
       else if ([a isEqual: @"--pid"]) o.pid = [v intValue];
       else if ([a isEqual: @"--thread"])
         {
@@ -1115,6 +1255,25 @@ cmd_report(NSArray *args)
         i++;
     }
 
+  if ((o.rollup && ![kind isEqual: @"signposts"])
+      || ((o.exclusive || o.rollupSort) && !o.rollup))
+    { err(@"--rollup, --exclusive and --sort require signposts --rollup"); return 2; }
+  if (o.rollupSort && ![@[@"total", @"p95", @"max", @"count"] containsObject: o.rollupSort])
+    { err(@"--sort must be total, p95, max or count"); return 2; }
+  if ((o.rollup || [kind isEqual: @"display"]) && o.haveRange && (!isfinite(o.rangeStart) || !isfinite(o.rangeEnd)
+      || o.rangeStart < 0 || o.rangeEnd < o.rangeStart))
+    { err(@"--range must have finite, nonnegative, increasing endpoints"); return 2; }
+  if (o.byLine)
+    {
+      if (![kind isEqual: @"top"] && ![kind isEqual: @"allocations"])
+        { err(@"--by-line applies to top and allocations reports"); return 2; }
+      o.lines = YES;
+      o.treeOptions |= GSPCallTreeBySourceLine | GSPCallTreeTopFunctions;
+      if ([kind isEqual: @"allocations"]) o.byStack = YES;
+    }
+  if (o.lines && ![@[@"top", @"calltree", @"hangs", @"zombies", @"leaks"] containsObject: kind]
+      && !([@[@"allocations", @"files", @"network"] containsObject: kind] && o.byStack))
+    { err(@"--lines requires a stack report (use --by-stack for allocations/files/network)"); return 2; }
   GSPTrace *t = open_trace(path);
   if (t == nil)
     return 1;
@@ -1160,6 +1319,8 @@ cmd_report(NSArray *args)
     return report_leaks(t, p, &o);
   if ([kind isEqual: @"signposts"])
     return report_signposts(t, p, &o);
+  if ([kind isEqual: @"display"])
+    return report_display(t, p, &o);
   if ([kind isEqual: @"logs"])
     return report_logs(t, p, &o);
   if ([kind isEqual: @"zombies"])
@@ -1317,6 +1478,34 @@ cmd_diff(NSArray *args)
       err(@"Cannot compare leaks: both traces need a successful latest leak scan.");
       return 2;
     }
+  if (kind == GSPCompareSignposts)
+    {
+      out(@"Signpost comparison: per-name p95 (nearest rank); --fail-above gates any interval name.\n");
+      for (GSPTrace *trace in @[before, after])
+        {
+          NSUInteger open = 0;
+          for (GSPSignpost *post in trace.targetProcess.signposts) if (post.isOpen) open++;
+          out([NSString stringWithFormat: @"%@: unmatched begins/truncated=%lu unmatched ends=%lu\n",
+            trace == before ? @"Before" : @"After", (unsigned long)open,
+            (unsigned long)trace.targetProcess.unmatchedSignpostEnds.count]);
+        }
+      out(@" Before p95    After p95   Change(%) Before count After count Before total  After total  Name\n");
+      BOOL failed = NO;
+      NSUInteger shown = 0;
+      for (GSPComparisonRow *row in [GSPComparison compare: before with: after kind: kind])
+        {
+          BOOL regression = row.after > row.before && (row.before == 0 || row.percentChange > threshold);
+          if (!isnan(threshold) && regression) failed = YES;
+          if (shown++ >= limit) continue; /* The gate still examines every row. */
+          out([NSString stringWithFormat: @"%11@ %11@ %11@ %12llu %11llu %12@ %12@  %@\n",
+            GSPFormatDuration(row.before), GSPFormatDuration(row.after),
+            row.before == 0 ? @"new" : [NSString stringWithFormat: @"%.1f%%", row.percentChange],
+            (unsigned long long)row.beforeCount, (unsigned long long)row.afterCount,
+            GSPFormatDuration(row.beforeTotal), GSPFormatDuration(row.afterTotal), row.name]);
+        }
+      if (failed) err([NSString stringWithFormat: @"a signpost p95 regression exceeds %.1f%% (new nonzero intervals also fail)", threshold]);
+      return failed ? 1 : 0;
+    }
   BOOL time = [GSPComparison kindIsTime: kind];
   NSString *(^fmt)(double) = ^NSString *(double v) {
     if (time)
@@ -1426,6 +1615,10 @@ main(int argc, const char **argv)
 
       (void)argc;
       (void)argv;
+      /* Once per image, not per address: further lookups for it are skipped. */
+      [GSPSymbolicator setSourceUnavailableHandler: ^(NSString *imagePath) {
+        fprintf(stderr, "source lines unavailable for %s\n", [imagePath UTF8String]);
+      }];
       if (cmd == nil || [cmd isEqual: @"help"] || [cmd isEqual: @"--help"] || [cmd isEqual: @"-h"])
         {
           usage();

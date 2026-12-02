@@ -52,7 +52,7 @@ csv_escape(NSString *s)
 + (NSArray *) csvTables
 {
   return [NSArray arrayWithObjects: @"samples", @"allocations", @"signposts",
-          @"hangs", @"leaks", @"logs", @"io", nil];
+          @"hangs", @"leaks", @"logs", @"io", @"signpost-rollup", nil];
 }
 
 + (NSDictionary *) summaryOfTrace: (GSPTrace *)trace process: (GSPProcess *)p
@@ -462,6 +462,28 @@ json_data(id obj, NSError **error)
             (unsigned long long)r->address, (unsigned long long)r->size,
             csv_escape([a.categoryNames objectAtIndex: r->category]), r->tid,
             csv_escape([names count] ? [names objectAtIndex: 0] : @"")];
+        }
+    }
+  else if ([table isEqual: @"signpost-rollup"])
+    {
+      [out appendString: @"subsystem,category,name,count,total_ns,mean_ns,p50_ns,p95_ns,max_ns,min_ns,cpu_recorded,cpu_all_ms,cpu_own_ms,allocations_recorded,allocation_count,allocation_bytes,clipped_count,unmatched_begin_count,unmatched_end_count,truncated_count,events_json\n"];
+      GSPSignpostRollupAnalysis *analysis = [[GSPSignpostRollupAnalysis alloc] initWithTrace: trace
+        process: p start: 0 end: 0 threads: nil exclusive: NO];
+      for (GSPSignpostRollup *row in analysis.rows)
+        {
+          NSData *json = [NSJSONSerialization dataWithJSONObject: row.eventCounts options: 0 error: NULL];
+          NSString *events = [[NSString alloc] initWithData: json encoding: NSUTF8StringEncoding];
+          [out appendFormat: @"%@,%@,%@,%llu,%llu,%.3f,%llu,%llu,%llu,%llu,%d,%@,%@,%d,%@,%@,%llu,%llu,%llu,%llu,%@\n",
+            csv_escape(row.subsystem), csv_escape(row.category), csv_escape(row.name),
+            (unsigned long long)row.count, (unsigned long long)row.totalNS, row.meanNS,
+            (unsigned long long)row.p50NS, (unsigned long long)row.p95NS,
+            (unsigned long long)row.maxNS, (unsigned long long)row.minNS, analysis.cpuRecorded,
+            analysis.cpuRecorded ? [NSString stringWithFormat: @"%.3f", row.cpuAllMilliseconds] : @"",
+            analysis.cpuRecorded ? [NSString stringWithFormat: @"%.3f", row.cpuOwnMilliseconds] : @"", analysis.allocationsRecorded,
+            analysis.allocationsRecorded ? [NSString stringWithFormat: @"%llu", (unsigned long long)row.allocationCount] : @"",
+            analysis.allocationsRecorded ? [NSString stringWithFormat: @"%llu", (unsigned long long)row.allocationBytes] : @"",
+            (unsigned long long)row.clippedCount, (unsigned long long)row.truncatedCount,
+            (unsigned long long)row.unmatchedEndCount, (unsigned long long)row.truncatedCount, csv_escape(events ?: @"{}")];
         }
     }
   else if ([table isEqual: @"signposts"])

@@ -14,6 +14,8 @@
 #import <Foundation/Foundation.h>
 
 @class GSPProcess;
+FOUNDATION_EXPORT NSString * const GSPSymbolicatorSourceLocationsDidChangeNotification;
+FOUNDATION_EXPORT NSString * const GSPSymbolicatorSourceLocationsDidChangeNotification;
 
 @interface GSPSymbol : NSObject
 @property (nonatomic, copy) NSString *name;
@@ -21,6 +23,10 @@
 @property (nonatomic) uint64_t address;     /* the frame address */
 @property (nonatomic) uint64_t start;       /* function start, 0 if unknown */
 @property (nonatomic) BOOL isSystem;        /* in a system library */
+@property (nonatomic) BOOL isInline;
+@property (nonatomic) BOOL groupsBySourceLine;
+@property (nonatomic, readonly) NSString *displayName;
+@property (nonatomic, copy) NSString *sourceLocation; /* exact location for synthetic/line-grouped frames */
 @property (nonatomic) BOOL isUnknown;       /* no symbol found */
 @property (nonatomic, readonly) NSString *imageName;
 @property (nonatomic, readonly) NSString *key;  /* name + image, for merging */
@@ -28,8 +34,14 @@
 
 @interface GSPSymbolicator : NSObject
 
-- (instancetype) initWithProcess: (GSPProcess *)process;
+/* GUI clients enable nonblocking main-thread misses and observe the above
+   coalesced notification. CLI/background callers retain synchronous lookup. */
++ (void) setResolvesSourcesAsynchronouslyOnMainThread: (BOOL)enabled;
+/* Called at most once per image (until a reload or a changed image/debug
+   file) when its source lines become unavailable, on the resolving thread. */
++ (void) setSourceUnavailableHandler: (void (^)(NSString *imagePath))handler;
 
+- (instancetype) initWithProcess: (GSPProcess *)process;
 /* `index` is the frame's position in its stack: return addresses (index
    > 0) are looked up at address - 1.  */
 - (GSPSymbol *) symbolForFrame: (uint64_t)address index: (NSUInteger)index;
@@ -41,6 +53,9 @@
    empty array for an empty stack and nil when only agent frames remain
    (time spent recording).  Cached. */
 - (NSArray *) symbolsForStack: (uint32_t)stack;
+/* Analysis view, leaf first: expand debug-info inline chains without changing
+   physical trace stacks. Synthetic frames retain the adjusted physical PC. */
+- (NSArray *) expandedSymbolsForStack: (uint32_t)stack;
 /* Like -symbolsForStack: but the frame addresses (NSNumber), aligned with
    it and already adjusted to point at the call (use index 0 with them). */
 - (NSArray *) addressesForStack: (uint32_t)stack;
@@ -53,8 +68,11 @@
    cpuFrames, cpuUnresolved, cpuSampleWeight. This resolves symbols lazily. */
 - (NSDictionary *) resolutionSummary;
 
-/* "file.m:42" via addr2line (llvm-addr2line on Windows), or nil.  Slow;
-   cached. */
+/* "file.m:42", innermost inline location, or nil. Persistent per-image
+   addr2line sessions; cached by image identity, local file stamp and offset.
+   index > 0 adjusts a raw caller return PC by -1. Stack symbols and
+   addressesForStack already carry adjusted PCs: use index:0 for those,
+   including synthetic inline frames. */
 - (NSString *) sourceLocationForFrame: (uint64_t)address index: (NSUInteger)index;
 
 /* Forget caches after the process' images or methods changed. */

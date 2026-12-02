@@ -74,19 +74,26 @@
              a: &count alen: sizeof(count) b: NULL blen: 0];
 }
 
-- (void) record: (uint16_t)type aux: (uint32_t)aux time: (uint64_t)t tid: (uint32_t)tid
-              a: (const void *)a alen: (size_t)alen b: (const void *)b blen: (size_t)blen
+- (void) record: (uint16_t)type flags: (uint16_t)flags aux: (uint32_t)aux time: (uint64_t)t
+            tid: (uint32_t)tid a: (const void *)a alen: (size_t)alen b: (const void *)b
+           blen: (size_t)blen
 {
   static const uint8_t zeros[8];
   size_t raw = sizeof(gsp_record) + alen + blen;
   size_t total = GSP_RECORD_ALIGN(raw);
-  gsp_record h = { type, 0, (uint32_t)total, t, tid, aux };
+  gsp_record h = { type, flags, (uint32_t)total, t, tid, aux };
   [_data appendBytes: &h length: sizeof(h)];
   if (alen)
     [_data appendBytes: a length: alen];
   if (blen)
     [_data appendBytes: b length: blen];
   [_data appendBytes: zeros length: total - raw];
+}
+
+- (void) record: (uint16_t)type aux: (uint32_t)aux time: (uint64_t)t tid: (uint32_t)tid
+              a: (const void *)a alen: (size_t)alen b: (const void *)b blen: (size_t)blen
+{
+  [self record: type flags: 0 aux: aux time: t tid: tid a: a alen: alen b: b blen: blen];
 }
 
 - (void) image: (const char *)path base: (uint64_t)base start: (uint64_t)start end: (uint64_t)end
@@ -137,9 +144,20 @@
 - (void) sampleAt: (uint64_t)t tid: (uint32_t)tid kind: (uint32_t)kind weight: (uint16_t)w
            frames: (const uint64_t *)frames count: (unsigned)n
 {
+  [self sampleAt: t tid: tid kind: kind weight: w flags: 0 frames: frames count: n];
+}
+
+- (void) sampleAt: (uint64_t)t tid: (uint32_t)tid kind: (uint32_t)kind weight: (uint16_t)w
+            flags: (uint16_t)flags frames: (const uint64_t *)frames count: (unsigned)n
+{
   gsp_frames_payload fp = { n, 0, w };
-  [self record: GSP_REC_SAMPLE aux: kind time: t tid: tid
+  [self record: GSP_REC_SAMPLE flags: flags aux: kind time: t tid: tid
              a: &fp alen: sizeof(fp) b: frames blen: n * 8];
+}
+
+- (void) allocatorFallbackStream
+{
+  ((gsp_file_header *)[_data mutableBytes])->flags |= GSP_STREAM_ALLOCATOR_FALLBACK;
 }
 
 - (void) allocAt: (uint64_t)t address: (uint64_t)a size: (uint64_t)size stack: (uint32_t)stack

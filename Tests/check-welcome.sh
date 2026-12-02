@@ -1,6 +1,11 @@
 #!/bin/bash
 # Native welcome checks. The gui mode uses the suite's owned private Xvfb.
 set -eo pipefail
+if [ "${PD_WELCOME_TIMEOUT_ACTIVE:-0}" != 1 ]; then
+  command -v timeout >/dev/null || { echo 'welcome checks require coreutils timeout' >&2; exit 1; }
+  export PD_WELCOME_TIMEOUT_ACTIVE=1
+  exec timeout --signal=TERM --kill-after=5s 180s bash "$0" "$@"
+fi
 repo=$(cd "$(dirname "$0")/.." && pwd)
 if ! python3 "$repo/scripts/with-private-home.py" --check; then
   parent=$(mktemp -d "${TMPDIR:-/tmp}/pd-welcome-home.XXXXXX")
@@ -21,14 +26,17 @@ case "${1:-}" in
       -GSFilePath /tmp/unintended.gstrace -GSTheme target-theme
     ;;
   gui)
+    [ -x /usr/bin/import ] || { echo 'welcome screenshots require /usr/bin/import (ImageMagick)' >&2; exit 1; }
     python3 - <<'OWNED'
-import os
+import os, re
 from pathlib import Path
-assert os.environ.get('DISPLAY') == ':151', 'welcome probe requires private display151'
+display = os.environ.get('PD_PRIVATE_X_DISPLAY', ':151')
+assert re.fullmatch(r':[1-9][0-9]*', display) and display not in (':120', ':' + str(152)), 'invalid/reserved private display'
+assert os.environ.get('DISPLAY') == display, 'welcome probe requires configured private display'
 pid = os.environ.get('PD_OWNED_XVFB_PID', '')
 assert pid.isdigit(), 'suite-owned Xvfb PID required'
 args = Path('/proc', pid, 'cmdline').read_bytes().split(b'\0')
-assert Path(os.fsdecode(args[0])).name == 'Xvfb' and b':151' in args, 'not the suite Xvfb'
+assert Path(os.fsdecode(args[0])).name == 'Xvfb' and display.encode() in args, 'not the suite Xvfb'
 OWNED
     bash "$repo/Tests/build-welcome-probe.sh" "$work/WelcomeProbe.app"
     for theme in Adwaita Sombre; do

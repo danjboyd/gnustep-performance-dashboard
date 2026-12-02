@@ -74,10 +74,18 @@ make_error(NSInteger code, NSString *message)
 #endif
 @end
 
+#if defined(__linux__)
+#include <pthread.h>
+#include <stdatomic.h>
+struct stderr_tee;
+static void stderr_tee_release(struct stderr_tee *tee);
+#endif
+
 @implementation GSPRecorder
 {
   GSPRecordingOptions *_options;
   NSString *_tracePath;
+  BOOL _hasRecordedProcess;
   pid_t _pid;
   pid_t _helperPid;
   volatile BOOL _recording;
@@ -97,10 +105,20 @@ make_error(NSInteger code, NSString *message)
   GSPChildTask *_childTask;
   int _waitErrno;
   int _statusFD;
+  int _stderrReadFD;
+  struct stderr_tee *_stderrTee;
   NSMutableDictionary *_completedStreams;
 #endif
   void *_process;   /* Windows process handle */
 }
+
+#if defined(__linux__)
+- (void) dealloc
+{
+  stderr_tee_release(_stderrTee);
+  if (_stderrReadFD >= 0) close(_stderrReadFD);
+}
+#endif
 
 - (instancetype) initWithOptions: (GSPRecordingOptions *)options
 {
@@ -111,6 +129,7 @@ make_error(NSInteger code, NSString *message)
       _exitStatus = -1;
 #if defined(__linux__)
       _statusFD = -1;
+      _stderrReadFD = -1;
       _completedStreams = [NSMutableDictionary dictionary];
 #endif
     }
@@ -519,6 +538,19 @@ under(NSString *value, NSString *root)
 
 - (BOOL) prepareBundle: (NSError **)error
 {
+  if ([_options.instrumentIdentifiers containsObject: GSPInstrumentDisplay])
+    {
+#if !defined(__linux__) || !defined(__LP64__)
+      if (error) *error = make_error(1, @"Display Cycle recording requires 64-bit GNUstep on Linux.");
+      return NO;
+#else
+      if (_options.attachPID)
+        {
+          if (error) *error = make_error(1, @"Display Cycle requires launching the target with the recording agent.");
+          return NO;
+        }
+#endif
+    }
   NSFileManager *fm = [NSFileManager defaultManager];
 
   /* A relative target path would be looked up in the target's working
@@ -542,12 +574,29 @@ under(NSString *value, NSString *root)
                                                    template: _options.templateName];
   if (![[_tracePath pathExtension] isEqual: @"gstrace"])
     _tracePath = [_tracePath stringByAppendingPathExtension: @"gstrace"];
-  if ([fm fileExistsAtPath: _tracePath])
+  NSDictionary *existing = [fm attributesOfItemAtPath: _tracePath error: NULL];
+  if (existing)
     {
-      if (error)
-        *error = make_error(1, [NSString stringWithFormat:
-          @"%@ already exists.", _tracePath]);
-      return NO;
+      if (!_options.overwriteExistingTrace)
+        {
+          if (error) *error = make_error(1, [NSString stringWithFormat:
+            @"%@ already exists. Use --force to replace a marked gstrace bundle.", _tracePath]);
+          return NO;
+        }
+      NSString *infoPath = [_tracePath stringByAppendingPathComponent: @"Info.plist"];
+      NSDictionary *attributes = [fm attributesOfItemAtPath: infoPath error: NULL];
+      NSDictionary *info = nil;
+      if ([attributes[NSFileType] isEqual: NSFileTypeRegular] && [attributes[NSFileSize] unsignedLongLongValue] <= 1024 * 1024)
+        info = [NSDictionary dictionaryWithContentsOfFile: infoPath];
+      if (![_tracePath.pathExtension isEqual: @"gstrace"]
+          || ![existing[NSFileType] isEqual: NSFileTypeDirectory]
+          || ![info[@"TraceBundleKind"] isEqual: @"org.gnustep.performance-dashboard.trace"]
+          || ![info[@"FormatVersion"] isKindOfClass: [NSNumber class]] || [info[@"FormatVersion"] intValue] != 1)
+        {
+          if (error) *error = make_error(1, @"--force refused: destination is not a marked gstrace bundle directory.");
+          return NO;
+        }
+      if (![fm removeItemAtPath: _tracePath error: error]) return NO;
     }
   if (![fm createDirectoryAtPath: _tracePath withIntermediateDirectories: YES
                       attributes: nil error: error])
@@ -562,6 +611,7 @@ under(NSString *value, NSString *root)
   struct utsname u;
 #endif
 
+  [info setObject: @"org.gnustep.performance-dashboard.trace" forKey: @"TraceBundleKind"];
   [info setObject: [NSNumber numberWithInt: 1] forKey: @"FormatVersion"];
   [info setObject: GSP_VERSION forKey: @"RecorderVersion"];
   if (_options.templateName)
@@ -853,6 +903,127 @@ bundle_bytes(int fd, unsigned depth, uint64_t *total)
 }
 #endif
 
+#if defined(__linux__)
+/* The target's stderr pipe is drained by a dedicated blocking reader, so a
+   chatty target never waits on a full pipe. It tees to gstrace's stderr and
+   keeps the last 16 KiB. The state is shared with the thread by reference
+   count: a descendant can keep the pipe open after the recorder is gone. */
+struct stderr_tee
+{
+  int fd;
+  atomic_int refs;
+  atomic_int finished;
+  pthread_mutex_t lock;
+  size_t length;
+  char tail[16384];
+};
+
+static void
+stderr_tee_release(struct stderr_tee *tee)
+{
+  if (tee && atomic_fetch_sub(&tee->refs, 1) == 1)
+    {
+      pthread_mutex_destroy(&tee->lock);
+      free(tee);
+    }
+}
+
+static void *
+stderr_tee_main(void *arg)
+{
+  struct stderr_tee *tee = arg;
+  char buffer[65536];
+  for (;;)
+    {
+      ssize_t count = read(tee->fd, buffer, sizeof(buffer));
+      if (count < 0 && errno == EINTR) continue;
+      if (count <= 0) break;
+      for (ssize_t sent = 0; sent < count; )
+        {
+          ssize_t n = write(STDERR_FILENO, buffer + sent, count - sent);
+          if (n < 0 && errno == EINTR) continue;
+          if (n <= 0) break;
+          sent += n;
+        }
+      pthread_mutex_lock(&tee->lock);
+      size_t keep = (size_t)count >= sizeof(tee->tail) ? 0
+        : MIN(tee->length, sizeof(tee->tail) - (size_t)count);
+      memmove(tee->tail, tee->tail + tee->length - keep, keep);
+      size_t take = MIN((size_t)count, sizeof(tee->tail));
+      memcpy(tee->tail + keep, buffer + count - take, take);
+      tee->length = keep + take;
+      pthread_mutex_unlock(&tee->lock);
+    }
+  close(tee->fd);
+  atomic_store(&tee->finished, 1);
+  stderr_tee_release(tee);
+  return NULL;
+}
+
+- (BOOL) startStderrTee
+{
+  if (_stderrReadFD < 0) return YES;
+  struct stderr_tee *tee = calloc(1, sizeof(*tee));
+  if (!tee) return NO;
+  tee->fd = _stderrReadFD;
+  atomic_init(&tee->refs, 2);
+  pthread_mutex_init(&tee->lock, NULL);
+  pthread_t thread;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  int rc = pthread_create(&thread, &attr, stderr_tee_main, tee);
+  pthread_attr_destroy(&attr);
+  if (rc != 0)
+    {
+      pthread_mutex_destroy(&tee->lock);
+      free(tee);
+      return NO;
+    }
+  _stderrReadFD = -1;   /* The thread owns and closes it. */
+  _stderrTee = tee;
+  return YES;
+}
+
+/* Wait briefly for EOF after the target exits; a surviving descendant may
+   hold the pipe open, and then the detached reader keeps teeing alone. */
+- (void) finishStderrTee
+{
+  if (!_stderrTee) return;
+  double deadline = 0;
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  deadline = now.tv_sec + now.tv_nsec / 1e9 + 0.5;
+  while (!atomic_load(&_stderrTee->finished))
+    {
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      if (now.tv_sec + now.tv_nsec / 1e9 >= deadline) break;
+      usleep(2000);
+    }
+}
+
+- (NSData *) stderrTailBytes
+{
+  if (!_stderrTee) return [NSData data];
+  pthread_mutex_lock(&_stderrTee->lock);
+  NSData *bytes = [NSData dataWithBytes: _stderrTee->tail length: _stderrTee->length];
+  pthread_mutex_unlock(&_stderrTee->lock);
+  return bytes;
+}
+
+- (NSString *) stderrTail
+{
+  NSData *bytes = [self stderrTailBytes];
+  NSString *text = [[NSString alloc] initWithData: bytes encoding: NSUTF8StringEncoding];
+  if (!text) text = [[NSString alloc] initWithData: bytes encoding: NSISOLatin1StringEncoding];
+  NSMutableArray *lines = [[text componentsSeparatedByString: @"\n"] mutableCopy];
+  if ([lines.lastObject isEqual: @""]) [lines removeLastObject];
+  if (lines.count > 20) [lines removeObjectsInRange: NSMakeRange(0, lines.count - 20)];
+  return [lines componentsJoinedByString: @"\n"] ?: @"";
+}
+
+#endif
+
 - (BOOL) launchDirect: (NSError **)error
 {
   NSString *problem = [GSPRecorder preloadProblemForExecutable: _options.executablePath];
@@ -934,6 +1105,28 @@ bundle_bytes(int fd, unsigned depth, uint64_t *total)
   if (!statusActionError)
     statusActionError = posix_spawn_file_actions_addclose(&actions, statusPair[1]);
 #endif
+#if defined(__linux__)
+  int diagnosticWrite = -1;
+  if (_options.captureStderrDiagnostics && !_options.captureOutput)
+    {
+      int pair[2];
+      if (pipe2(pair, O_CLOEXEC) != 0) statusActionError = errno;
+      else
+        {
+          _stderrReadFD = fcntl(pair[0], F_DUPFD_CLOEXEC, 64);
+          diagnosticWrite = fcntl(pair[1], F_DUPFD_CLOEXEC, 64);
+          int saved = errno;
+          close(pair[0]); close(pair[1]);
+          if (_stderrReadFD < 0 || diagnosticWrite < 0) statusActionError = saved;
+          else if (!statusActionError)
+            {
+              statusActionError = posix_spawn_file_actions_adddup2(&actions, diagnosticWrite, 2);
+              if (!statusActionError) statusActionError = posix_spawn_file_actions_addclose(&actions, diagnosticWrite);
+              if (!statusActionError) statusActionError = posix_spawn_file_actions_addclose(&actions, _stderrReadFD);
+            }
+        }
+    }
+#endif
   if (_options.captureOutput)
     {
       NSString *out = [_tracePath stringByAppendingPathComponent: @"output.txt"];
@@ -953,6 +1146,7 @@ bundle_bytes(int fd, unsigned depth, uint64_t *total)
     : posix_spawn(&_pid, cargv[0], &actions, &attr, cargv, cenv);
   close(statusPair[1]);
   close(childStatus);
+  if (diagnosticWrite >= 0) close(diagnosticWrite);
 #else
   rc = posix_spawn(&_pid, cargv[0], &actions, &attr, cargv, cenv);
 #endif
@@ -965,12 +1159,20 @@ bundle_bytes(int fd, unsigned depth, uint64_t *total)
 #if defined(__linux__)
       close(_statusFD);
       _statusFD = -1;
+      if (_stderrReadFD >= 0) { close(_stderrReadFD); _stderrReadFD = -1; }
 #endif
       if (error)
         *error = make_error(4, [NSString stringWithFormat: @"Cannot launch %@: %s",
                                 _options.executablePath, strerror(rc)]);
       return NO;
     }
+#if defined(__linux__)
+  /* Closing the read end would kill the target with SIGPIPE; without a
+     reader thread the pipe is left open (only the failure tail is lost). */
+  if (![self startStderrTee])
+    fprintf(stderr, "gstrace: warning: cannot start the stderr reader; "
+            "a target writing more than 64 KiB to stderr may block\n");
+#endif
   return YES;
 }
 
@@ -1352,6 +1554,7 @@ send_control(int pid, int request)
           [self validateCompletedStreams];
           close(_statusFD);
           _statusFD = -1;
+          [self finishStderrTee];
           _childTask = nil;
         }
 #endif
@@ -1752,12 +1955,17 @@ remote_agent_export(HANDLE process, NSString *agent, const char *name)
 - (void) notifyFinished
 {
   NSError *error = _recordingError;
-  NSString *anyStream = nil;
-  for (NSString *n in [[NSFileManager defaultManager]
-                        contentsOfDirectoryAtPath: _tracePath error: NULL])
-    if ([n hasPrefix: @"events-"] && [n hasSuffix: @".bin"])
-      anyStream = n;
-  if (anyStream == nil && !error)
+  _hasRecordedProcess = NO;
+  for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: _tracePath error: NULL])
+    if ([name hasPrefix: @"events-"] && [name hasSuffix: @".bin"])
+      {
+        NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath: [_tracePath stringByAppendingPathComponent: name]];
+        NSData *header = [handle readDataOfLength: 312];
+        [handle closeFile];
+        if (header.length >= 312 && !memcmp(header.bytes, "GSPTRACE", 8))
+          { _hasRecordedProcess = YES; break; }
+      }
+  if (!_hasRecordedProcess && !error)
     error = make_error(7, _options.attachPID
 #if defined(_WIN32)
       ? @"The agent did not record anything in the attached process."

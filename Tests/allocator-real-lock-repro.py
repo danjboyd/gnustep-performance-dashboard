@@ -2,10 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Real-lock sampler/allocator deadlock reproducer, Linux x86-64.
 
-Kept for v0.1.10 hardening; not wired into make check. Usage:
-  python3 Tests/allocator-real-lock-repro.py [--unguarded-agent PATH]
-where PATH is an agent without the allocator guard (for example one built at
-5eb1027). Without it only the guarded half runs.
+Run from make check. The expected-hang control uses an agent rebuilt with
+the test-only GSP_TEST_IGNORE_ALLOCATOR_DEPTH switch, or --unguarded-agent
+PATH (for example an agent built at 5eb1027).
 
 allocator-lock-target.c sends the sampling signal to itself while holding a
 controlled allocator lock inside the real-allocator entry the agent's
@@ -32,7 +31,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--gstrace', type=Path, default=ROOT / 'Tools/gstrace/obj/gstrace')
 parser.add_argument('--agent', type=Path, default=ROOT / 'Runtime/obj/libgsperf-agent.so')
 parser.add_argument('--unguarded-agent', type=Path,
-                    help='agent expected to deadlock (optional; e.g. built at 5eb1027)')
+                    help='agent expected to deadlock (default: rebuild with the guard ignored)')
 parser.add_argument('--output', type=Path, default=ROOT / 'Tests/out/allocator-lock')
 parser.add_argument('--hang-timeout', type=float, default=2.5)
 args = parser.parse_args()
@@ -51,9 +50,21 @@ jobs = [['cc', '-shared', '-fPIC', '-O2', '-g', '-fno-omit-frame-pointer',
         ['cc', '-O2', '-g', '-fno-omit-frame-pointer', '-rdynamic',
          '-fno-builtin-malloc', '-fno-builtin-free',
          str(ROOT / 'Tests/fixtures/allocator-lock-target.c'), '-o', str(out / 'target')]]
+if args.unguarded_agent is None:
+    jobs.append(['cc', '-O2', '-g', '-std=gnu11', '-fPIC', '-fvisibility=hidden',
+                 '-fno-omit-frame-pointer', '-D_GNU_SOURCE', '-DGSP_TEST_IGNORE_ALLOCATOR_DEPTH',
+                 '-I' + str(ROOT / 'Runtime/include'), '-c', str(ROOT / 'Runtime/gsp_unwind.c'),
+                 '-o', str(out / 'gsp_unwind-unguarded.o')])
 with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
     for result in pool.map(lambda c: subprocess.run(c, capture_output=True, text=True), jobs):
         assert result.returncode == 0, (result.args, result.stderr)
+if args.unguarded_agent is None:
+    args.unguarded_agent = out / 'libgsperf-agent-unguarded.so'
+    objects = [str(p) for p in sorted((ROOT / 'Runtime/obj').glob('gsp_*.o'))
+               if p.name not in ('gsp_signpost_api.o', 'gsp_unwind.o')]
+    subprocess.run(['cc', '-shared', '-o', str(args.unguarded_agent), *objects,
+                    str(out / 'gsp_unwind-unguarded.o'), '-Wl,-soname,libgsperf-agent.so',
+                    '-Wl,-z,nodelete', '-ldl', '-lpthread', '-lrt'], check=True, timeout=60)
 
 
 def group_gone(pgid):
@@ -90,7 +101,7 @@ def record(label, agent, mode, instruments, timeout):
 
 
 scenarios = [('cpu', ['time-profiler']), ('wall', ['hangs', 'allocations'])]
-for mode, instruments in scenarios if args.unguarded_agent else []:
+for mode, instruments in scenarios:
     hung, _, stderr, _ = record('unguarded', args.unguarded_agent, mode, instruments,
                                 args.hang_timeout)
     assert hung, (mode, 'the unguarded agent did not deadlock; the fixture proves nothing',
@@ -148,5 +159,5 @@ for mode, instruments in scenarios:
           f'allocations={allocations}; shown by gstrace info')
 
 elapsed = time.monotonic() - started
-cases = len(scenarios) * (2 if args.unguarded_agent else 1)
+cases = len(scenarios) * 2
 print(f'All {cases} allocator-lock cases behaved as expected in {elapsed:.1f}s.')

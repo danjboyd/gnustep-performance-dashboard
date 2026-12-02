@@ -127,6 +127,9 @@ weights and multi-frame partial stacks. Diagnostic `aux=4` reports unavailable
 full blocked stacks (including errno); readable proc entries can still supply
 partial leaves. Diagnostic `aux=5` records the configured per-pass new-walk
 limit and cumulative attempted/skipped counts; skipped observations are partial.
+Diagnostic `aux=6` (v0.1.10) means a sanitizer runtime (AddressSanitizer,
+HWAddressSanitizer, MemorySanitizer or ThreadSanitizer) was loaded: the agent
+recorded no ALLOC, FREE, leak or zombie records, and the text names the runtime.
 The main-wall Hangs interpretation is unchanged. See
 [blocked stack design](v019-blocked-stacks.md) for cache/lifetime constraints.
 
@@ -166,3 +169,10 @@ The 320-byte v1 header uses its final u32 for `blocked_unwind_budget` when
 walks per pass, including zero for partial-only. Without that presence flag,
 readers report the budget as not recorded, preserving older 312/320-byte
 headers. Diagnostic 5's skipped counter shows whether the cap was reached.
+
+From v0.1.10 the agent sets `GSP_STREAM_ALLOCATOR_FALLBACK` (bit 5): SAMPLE
+records may then carry `GSP_FRAMES_FP_FALLBACK` (flag 4), meaning the signal
+sample interrupted the allocator and was walked with frame pointers instead
+of libunwind. With the stream bit, a missing flag means no fallback and the
+count is known (including zero); without it, older readers and traces leave
+the count unrecorded.

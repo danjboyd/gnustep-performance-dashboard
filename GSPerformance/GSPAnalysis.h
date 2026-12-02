@@ -164,6 +164,30 @@ typedef struct GSPAllocationRecord
 @property (nonatomic) BOOL isEvent;
 @end
 
+/* Durations stay in integer ns; p50/p95 use nearest-rank percentiles.
+   CPU values are weighted sampled ms, not scheduled elapsed time. */
+@interface GSPSignpostRollup : NSObject
+@property (nonatomic, copy) NSString *subsystem, *category, *name;
+@property (nonatomic) uint64_t count, totalNS, minNS, maxNS, p50NS, p95NS;
+@property (nonatomic, readonly) double meanNS;
+@property (nonatomic) uint64_t clippedCount, truncatedCount, unmatchedEndCount;
+@property (nonatomic) double cpuAllMilliseconds, cpuOwnMilliseconds;
+@property (nonatomic) uint64_t allocationCount, allocationBytes;
+@property (nonatomic, copy) NSDictionary *eventCounts;
+@property (nonatomic, readonly) NSArray *identity;
+@end
+
+@interface GSPSignpostRollupAnalysis : NSObject
+- (instancetype) initWithTrace: (GSPTrace *)trace process: (GSPProcess *)process
+                         start: (GSPTime)start end: (GSPTime)end
+                       threads: (NSSet *)threads exclusive: (BOOL)exclusive;
+@property (nonatomic, readonly) NSArray *rows; /* default total descending */
+@property (nonatomic, readonly) BOOL allocationsRecorded, cpuRecorded;
+@property (nonatomic, readonly) uint64_t clippedCount, truncatedCount, unmatchedEndCount;
+@property (nonatomic, readonly) uint64_t overallP95NS;
+- (NSArray *) rowsSortedBy: (NSString *)sort; /* total, count, p95, max */
+@end
+
 @interface GSPSignpostAnalysis : NSObject
 + (NSArray *) summariesForSignposts: (NSArray *)signposts;  /* GSPSignpostSummary */
 + (NSArray *) signposts: (NSArray *)signposts from: (GSPTime)start to: (GSPTime)end;
@@ -219,3 +243,24 @@ NSArray *GSPZombieHistory(GSPProcess *process, GSPZombieEvent *zombie);
 
 /* Formatting helpers shared by the CLI and the app. */
 NSString *GSPFormatDuration(double seconds);
+
+/* GNUstep base display-method measurements, not isolated drawRect timing.
+   Only complete intervals fully inside [start,end) are summarized. Latencies
+   pair each main-thread event with its next pass starting after event handling.
+   Dictionary rows contain exact nanoseconds and requested rectangle area. */
+/* Zero end selects the whole process. Only complete intervals fully in
+   [start,end) contribute; diagnostics describe the whole process. Arrays
+   contain dictionaries with raw ns, call counts and requested rect area. */
+@interface GSPDisplayAnalysis : NSObject
+@property (nonatomic, readonly) NSArray *latencies;
+@property (nonatomic, readonly) NSArray *passes;
+@property (nonatomic, readonly) NSArray *viewClasses;
+@property (nonatomic, readonly) NSDictionary *latencyStatistics;
+@property (nonatomic, readonly) NSDictionary *unattributedStatistics;
+@property (nonatomic, readonly) NSUInteger eventsWithoutPaint;
+@property (nonatomic, readonly) NSUInteger incompleteIntervals;
+@property (nonatomic, readonly) NSUInteger overrideCount;
+@property (nonatomic, readonly) NSString *hookStatus;
+- (instancetype) initWithProcess: (GSPProcess *)process from: (GSPTime)start
+                             to: (GSPTime)end threads: (NSSet *)threads;
+@end

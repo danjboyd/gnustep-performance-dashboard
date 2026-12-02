@@ -5,6 +5,9 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 OUT=${PD_GUI_OUTPUT_ROOT:-"$ROOT/Tests/out/investigations"}
 mkdir -p "$OUT"
+for tool in timeout import xdotool Xvfb; do
+  command -v "$tool" >/dev/null || { echo "investigation GUI checks require $tool" >&2; exit 1; }
+done
 clang $(gnustep-config --objc-flags) -fobjc-arc -Wno-protocol -I. -IRuntime/include \
   Tests/GUI/InvestigationChecks.m Tests/Unit/TraceBuilder.m \
   Dashboard/PDInvestigationWindowController.m Dashboard/PDInspectorView.m \
@@ -46,7 +49,7 @@ for theme in Adwaita Sombre; do
   } >"$OUT/config-$theme"
   chmod 600 "$OUT/config-$theme"
   env GNUSTEP_CONFIG_FILE="$OUT/config-$theme" PD_GUI_OUTPUT="$OUT/$theme" \
-    "$OUT/checks" -GSTheme "$theme" >"$OUT/$theme.log" 2>&1 || { cat "$OUT/$theme.log"; exit 1; }
+    timeout --signal=TERM --kill-after=5s 90s "$OUT/checks" -GSTheme "$theme" >"$OUT/$theme.log" 2>&1 || { cat "$OUT/$theme.log"; exit 1; }
   tail -1 "$OUT/$theme.log"
   env GNUSTEP_CONFIG_FILE="$OUT/config-$theme" \
     "$ROOT/Dashboard/PerformanceDashboard.app/PerformanceDashboard" \

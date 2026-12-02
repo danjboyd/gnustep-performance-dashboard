@@ -54,7 +54,8 @@ enum
   GSP_STREAM_FROM_PERF = 1 << 1,    /* privileged perf_event helper */
   GSP_STREAM_KERNEL_FRAMES = 1 << 2, /* samples may contain kernel frames */
   GSP_STREAM_BLOCKED_STACKS = 1 << 3, /* blocked wall samples, including partial leaves */
-  GSP_STREAM_BLOCKED_BUDGET = 1 << 4 /* header budget is recorded, including zero */
+  GSP_STREAM_BLOCKED_BUDGET = 1 << 4, /* header budget is recorded, including zero */
+  GSP_STREAM_ALLOCATOR_FALLBACK = 1 << 5 /* SAMPLE records may set GSP_FRAMES_FP_FALLBACK */
 };
 
 typedef struct gsp_record
@@ -103,7 +104,8 @@ enum
   GSP_DIAGNOSTIC_UNWIND_LIMITED = 2,
   GSP_DIAGNOSTIC_THREAD_STATES_UNAVAILABLE = 3,
   GSP_DIAGNOSTIC_BLOCKED_STACKS_UNAVAILABLE = 4,
-  GSP_DIAGNOSTIC_BLOCKED_BUDGET = 5
+  GSP_DIAGNOSTIC_BLOCKED_BUDGET = 5,
+  GSP_DIAGNOSTIC_SANITIZER_RUNTIME = 6  /* allocation instruments disabled */
 };
 
 /* State observations are batches of actual polls, never elapsed-time weights.
@@ -153,7 +155,15 @@ typedef struct gsp_blocked_payload
   int32_t syscall_nr;   /* partial leaf only, -1 if unavailable; no arguments */
 } gsp_blocked_payload;
 
-enum { GSP_FRAMES_TRUNCATED = 1, GSP_FRAMES_KERNEL_SPLIT = 2 };
+/* FP_FALLBACK (v0.1.10): a signal sample that interrupted the allocator, so
+   DWARF unwinding was skipped for the frame-pointer walk. Streams that can
+   set it carry GSP_STREAM_ALLOCATOR_FALLBACK. */
+enum
+{
+  GSP_FRAMES_TRUNCATED = 1,
+  GSP_FRAMES_KERNEL_SPLIT = 2,
+  GSP_FRAMES_FP_FALLBACK = 4
+};
 
 enum { GSP_RC_RETAIN = 1, GSP_RC_RELEASE = 2, GSP_RC_AUTORELEASE = 3 };
 

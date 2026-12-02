@@ -47,6 +47,7 @@ def squashfs_offset(app):
 
 
 def extract_payload(app, extracted):
+    require(shutil.which("unsquashfs") is not None, "unsquashfs is required (install squashfs-tools)")
     offset = squashfs_offset(app)
     extracted.mkdir(parents=True)
     subprocess.run(['unsquashfs', '-no-progress', '-no-xattrs', '-processors', '2', '-offset', str(offset),

@@ -162,6 +162,12 @@ typedef struct GSPIOEvent
 @property (nonatomic, readonly) BOOL finishedCleanly;
 @property (nonatomic, readonly) BOOL fromPerf;
 @property (nonatomic, readonly) BOOL blockedWallSamplesEnabled;
+/* CPU/wall signal samples, and those whose DWARF unwind was skipped because
+   they interrupted the allocator (frame pointers only). The count is known
+   only when allocatorFallbackRecorded (v0.1.10 agents). */
+@property (nonatomic, readonly) BOOL allocatorFallbackRecorded;
+@property (nonatomic, readonly) NSUInteger signalSampleCount;
+@property (nonatomic, readonly) NSUInteger allocatorFallbackSampleCount;
 @property (nonatomic, readonly) uint32_t sampleIntervalMicroseconds;
 @property (nonatomic, readonly) uint32_t wallIntervalMicroseconds;
 @property (nonatomic, readonly) BOOL blockedUnwindBudgetRecorded;
@@ -178,6 +184,7 @@ typedef struct GSPIOEvent
 
 @property (nonatomic, readonly) NSDictionary *threads;   /* NSNumber tid -> GSPThreadInfo */
 @property (nonatomic, readonly) NSArray *images;         /* GSPImage, by start */
+@property (nonatomic, readonly) NSArray *unmatchedSignpostEnds; /* end markers with no begin */
 @property (nonatomic, readonly) NSArray *signposts;      /* GSPSignpost, by begin */
 @property (nonatomic, readonly) NSArray *logMessages;
 @property (nonatomic, readonly) NSArray *leakSnapshots;  /* GSPLeakSnapshot */

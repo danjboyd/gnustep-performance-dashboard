@@ -20,6 +20,9 @@
 - (void) stack: (uint32_t)identifier frames: (const uint64_t *)frames count: (unsigned)n;
 - (void) sampleAt: (uint64_t)t tid: (uint32_t)tid kind: (uint32_t)kind weight: (uint16_t)w
            frames: (const uint64_t *)frames count: (unsigned)n;
+- (void) sampleAt: (uint64_t)t tid: (uint32_t)tid kind: (uint32_t)kind weight: (uint16_t)w
+            flags: (uint16_t)flags frames: (const uint64_t *)frames count: (unsigned)n;
+- (void) allocatorFallbackStream;   /* GSP_STREAM_ALLOCATOR_FALLBACK */
 - (void) allocAt: (uint64_t)t address: (uint64_t)a size: (uint64_t)size stack: (uint32_t)stack;
 - (void) freeAt: (uint64_t)t address: (uint64_t)a;
 - (void) tagAt: (uint64_t)t address: (uint64_t)a classString: (uint32_t)sid;

@@ -30,7 +30,9 @@ make -s >"$OUT/build.log" 2>&1 || { cat "$OUT/build.log"; echo "build failed"; e
 
 OBJCFLAGS=$(gnustep-config --objc-flags | sed 's/-MMD//; s/-MP//')
 cc -O0 -g "$ROOT/Tests/fixtures/cburn.c" -o "$OUT/cburn" -lpthread || exit 1
+cc -O2 -shared -fPIC -Wall -Wextra -Werror "$ROOT/Tests/fixtures/cburn-rusage.c" -o "$OUT/libcburn-rusage.so" || exit 1
 cc -O1 -g -fno-omit-frame-pointer "$ROOT/Tests/fixtures/stress.c" -o "$OUT/stress" -lpthread || exit 1
+cc -O1 -g -fno-omit-frame-pointer -Wall -Werror "$ROOT/Tests/fixtures/exitpaths.c" -o "$OUT/exitpaths" || exit 1
 cc -O0 -g -Wno-unused-result "$ROOT/Tests/fixtures/iofix.c" -o "$OUT/iofix" || exit 1
 cc -shared -fPIC "$ROOT/Tests/fixtures/preloadmark.c" -o "$OUT/libpreloadmark.so" || exit 1
 cc -shared -fPIC "$ROOT/Tests/fixtures/deniedread.c" -o "$OUT/libdeniedread.so" || exit 1
@@ -53,6 +55,27 @@ if (cd Tests/Unit && make -s check) >"$OUT/unit.log" 2>&1; then
 else
   quiet <"$OUT/unit.log" | tail -30
   fail "unit tests"
+fi
+
+echo "== Startup diagnostics and safe trace overwrite"
+if [ "$(uname -s)" = Linux ]; then
+  if python3 "$ROOT/Tests/start-failure-checks.py" >"$OUT/start-failures.log" 2>&1; then
+    pass "startup exit/signal/stderr diagnostics and marked-bundle --force"
+  else
+    cat "$OUT/start-failures.log"
+    fail "startup diagnostics / --force"
+  fi
+  if timeout 300 python3 "$ROOT/Tests/stderr-capture-checks.py" >"$OUT/stderr-capture.log" 2>&1; then
+    pass "target stderr: continuous drain, full tee, --inherit-stderr keeps a TTY"
+  else
+    cat "$OUT/stderr-capture.log"
+    fail "target stderr capture"
+  fi
+fi
+if python3 "$ROOT/Tests/private-display-checks.py"; then
+  pass "private display configuration and reserved display refusal"
+else
+  fail "private display configuration"
 fi
 
 echo "== Effective application version"
@@ -114,6 +137,20 @@ if [ "$(uname -s)" = Linux ]; then
     fail "task launch descriptor handoff"
   fi
 
+  echo "== Signpost phase rollups and p95 comparison"
+  if python3 "$ROOT/Tests/signpost-rollup-checks.py" >"$OUT/signpost-rollup.log" 2>&1; then
+    pass "signpost rollups: exact nested metrics, clipping, diagnostics, CSV and p95 gates"
+  else
+    cat "$OUT/signpost-rollup.log"
+    fail "signpost rollups"
+  fi
+  echo "== Source-line reports and persistent symbolication"
+  if python3 "$ROOT/Tests/source-line-checks.py" >"$OUT/source-lines.log" 2>&1; then
+    pass "source lines: reports, per-line self attribution and persistent helper failure paths"
+  else
+    cat "$OUT/source-lines.log"
+    fail "source-line reports and persistent symbolication"
+  fi
   echo "== Loaded image build-ID capture"
   if python3 "$ROOT/Tests/image-build-id-checks.py" >"$OUT/image-build-id.log" 2>&1; then
     pass "loaded image build IDs and backward-compatible image paths"
@@ -143,6 +180,27 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
     cat "$OUT/allocator-interrupt.log"
     fail "allocator-interrupted signal unwinder"
   fi
+  echo "== Sampler safety: real allocator lock held across a sample"
+  if timeout 120 python3 "$ROOT/Tests/allocator-real-lock-repro.py" >"$OUT/allocator-real-lock.log" 2>&1; then
+    pass "real allocator lock: unguarded agent deadlocks, guarded agent completes"
+  else
+    cat "$OUT/allocator-real-lock.log"
+    fail "real allocator-lock reproducer"
+  fi
+  echo "== Thread registration: threads created outside the agent's trampoline"
+  if python3 "$ROOT/Tests/foreign-thread-checks.py" >"$OUT/foreign-thread.log" 2>&1; then
+    pass "foreign threads: registration inside pthread_getattr_np defers stack bounds"
+  else
+    cat "$OUT/foreign-thread.log"
+    fail "foreign-thread registration"
+  fi
+  echo "== Sanitizer-built targets: allocation handed to the sanitizer"
+  if python3 "$ROOT/Tests/sanitizer-checks.py" >"$OUT/sanitizer.log" 2>&1; then
+    pass "sanitizer targets: allocation instruments disabled with a warning; sampling continues"
+  else
+    cat "$OUT/sanitizer.log"
+    fail "sanitizer-built targets"
+  fi
   echo "== Sampler safety: allocation re-entry and overflowing frame pointers"
   if python3 "$ROOT/Tests/sampler-reentry-check.py" >"$OUT/sampler-reentry.log" 2>&1; then
     pass "signal unwinder: four allocation modes and two invalid-frame-pointer modes"
@@ -165,11 +223,62 @@ if [ "$(uname -s)" = Linux ]; then
 fi
 
 echo "== C fixture: time profiler, allocations, leaks"
+rm -f "$OUT/cburn-rusage.json"
 record cburn --instrument time-profiler --instrument allocations --instrument leaks \
+  --env LD_PRELOAD="$OUT/libcburn-rusage.so" --env PD_CBURN_METRICS="$OUT/cburn-rusage.json" \
   --launch "$OUT/cburn"
 check "cburn recorded" "[ -f '$OUT/cburn.gstrace/Info.plist' ]"
 "$GSTRACE" export "$OUT/cburn.gstrace" --format json -o "$OUT/cburn.json" 2>/dev/null
 check "cburn summary is valid JSON" "python3 -c 'import json,sys; json.load(open(sys.argv[1]))' '$OUT/cburn.json'"
+
+# The allocating frame is reported at its call, not at its return address
+# (the next statement, or the next function after a call that ends one).
+alloc_site=$(grep -n '/\* ALLOC-SITE \*/' "$ROOT/Tests/fixtures/acceptance-standin.c" | grep 'malloc(' | cut -d: -f1)
+for opt in O2 O0; do
+  cc -$opt -g -fno-omit-frame-pointer "$ROOT/Tests/fixtures/acceptance-standin.c" -o "$OUT/standin-$opt" || exit 1
+  record standin-$opt --instrument allocations --launch "$OUT/standin-$opt" 1
+  check "allocation line is the malloc call itself (-$opt, line $alloc_site)" \
+    "'$GSTRACE' report '$OUT/standin-$opt.gstrace' allocations --by-line 2>/dev/null | grep -E -q 'allocate_boxes .*acceptance-standin\.c:$alloc_site\$'"
+done
+if [ "$(uname -m)" = x86_64 ]; then
+  cc -O2 -g "$ROOT/Tests/fixtures/alloc-tail.c" -o "$OUT/alloc-tail" || exit 1
+  record alloc-tail --instrument allocations --launch "$OUT/alloc-tail"
+  "$GSTRACE" report "$OUT/alloc-tail.gstrace" allocations --by-line >"$OUT/alloc-tail.txt" 2>/dev/null
+  check "allocation whose call ends its function names that function, not the next" \
+    "grep -q ' pd_tail_alloc ' '$OUT/alloc-tail.txt' && ! grep -q ' pd_after_tail ' '$OUT/alloc-tail.txt'"
+fi
+
+# Targets that leave without exit(): _exit() (dash, bash's children), a
+# signal handler, wrapper shells (bash has its own getenv/setenv), exec from
+# a wrapper, vfork/posix_spawn children that must not finish the parent's
+# stream, and a wedged writer that must not hold up _exit.  The capture is
+# complete and the exit status reaches `record` unchanged.
+exit_case() {   # exit_case <name> <expected status> <complete|incomplete> <command...>
+  local case_name=$1 want=$2 capture=$3; shift 3
+  local started=$SECONDS
+  record "exit-$case_name" --instrument time-profiler --launch "$@"
+  local got=$? took=$((SECONDS - started))
+  check "exit path $case_name: status $want, capture $capture" \
+    "[ $got = $want ] && grep -q 'capture $capture' '$OUT/exit-$case_name.log' && [ $took -le 15 ]"
+}
+printf 'exit 3\n' >"$OUT/exit3.sh"
+exit_case _exit 0 complete "$OUT/exitpaths" _exit
+exit_case _exit-status 3 complete "$OUT/exitpaths" exit3
+exit_case signal-handler 0 complete "$OUT/exitpaths" signal
+exit_case vfork-child 0 complete "$OUT/exitpaths" vfork
+exit_case posix-spawn-child 0 complete "$OUT/exitpaths" spawn
+exit_case sh-exit 0 complete /bin/sh -c 'exit 0'
+exit_case sh-exit-status 3 complete /bin/sh -c 'exit 3'
+exit_case sh-true 0 complete /bin/sh -c true
+exit_case sh-exec 0 complete /bin/sh -c "exec '$OUT/exitpaths' vfork"
+exit_case bash-exit 0 complete /bin/bash -c 'exit 0'
+exit_case bash-exit-status 3 complete /bin/bash -c 'exit 3'
+exit_case bash-script 3 complete /bin/bash "$OUT/exit3.sh"
+exit_case wedged-writer 7 incomplete "$OUT/exitpaths" stuck
+for child in vfork-child posix-spawn-child; do
+  check "exit path $child: the parent kept recording after its child's _exit" \
+    "'$GSTRACE' report '$OUT/exit-$child.gstrace' top 2>/dev/null | grep -q burn_after"
+done
 
 # A preload of the user's own goes after the agent, not instead of it.
 rm -f "$OUT/preload.mark"
@@ -177,13 +286,16 @@ record preload --instrument time-profiler --env LD_PRELOAD="$OUT/libpreloadmark.
   --env PRELOAD_MARK="$OUT/preload.mark" --launch "$OUT/cburn"
 check "--env LD_PRELOAD: the user's library is loaded" "[ -f '$OUT/preload.mark' ]"
 check "--env LD_PRELOAD: the agent still records" "'$GSTRACE' info '$OUT/preload.gstrace' 2>/dev/null | grep -q 'CPU samples: [1-9]'"
-# The work is fixed but its CPU time is not: on hybrid CPUs it takes about
-# three times longer on an efficiency core than on a performance core.
-check "cburn: 0.3-3 s of CPU, top function hot_inner" "python3 - '$OUT/cburn.json' <<'EOF'
-import json,sys
-d=json.load(open(sys.argv[1]))
-top=d['topFunctions'][0]
-sys.exit(0 if top['symbol']=='hot_inner' and 0.3 < d['cpuSeconds'] < 3.0 else 1)
+# Fixed work can take different CPU time across cores and thermal/load states.
+# Compare recorded CPU with resource usage measured inside the target process.
+check "cburn: recorded/external CPU ratio 0.85-1.10, top function hot_inner" "python3 - '$OUT/cburn.json' '$OUT/cburn-rusage.json' <<'EOF'
+import json,math,sys
+recorded=json.load(open(sys.argv[1]))
+external=json.load(open(sys.argv[2]))
+cpu=recorded['cpuSeconds']; target_cpu=external['externalCPUSeconds']
+ratio=cpu/target_cpu if target_cpu>0 else float('nan')
+print('cburn recorded CPU=%.6f external CPU=%.6f target wall=%.6f ratio=%.6f' % (cpu,target_cpu,external['wallSeconds'],ratio))
+sys.exit(0 if recorded['topFunctions'][0]['symbol']=='hot_inner' and math.isfinite(ratio) and 0.85 <= ratio <= 1.10 else 1)
 EOF"
 check "cburn: two threads" "python3 -c 'import json,sys; sys.exit(0 if len(json.load(open(sys.argv[1]))[\"threads\"])==2 else 1)' '$OUT/cburn.json'"
 "$GSTRACE" report "$OUT/cburn.gstrace" leaks >"$OUT/cburn-leaks.txt" 2>/dev/null
@@ -334,6 +446,16 @@ if [ "${SKIP_GUI:-0}" != 1 ] && command -v Xvfb >/dev/null 2>&1; then
       pass "welcome: native controller bindings, modes, policies and scrolling in both themes"
     else
       fail "native welcome controller checks"
+    fi
+  fi
+  if [ "$(uname -s)" = Linux ]; then
+    if DISPLAY="$DISP" PD_OWNED_XVFB_PID="$xvfb_pid" timeout --signal=TERM --kill-after=5s 180s \
+        bash "$ROOT/Tests/display-cycle-checks.sh" >"$OUT/display-cycle.log" 2>&1; then
+      cat "$OUT/display-cycle.log"
+      pass "Display Cycle: exact storm, event-to-paint, disabled hooks and overhead in both themes"
+    else
+      cat "$OUT/display-cycle.log"
+      fail "Display Cycle checks"
     fi
   fi
   # Exercise packaged environment cleanup while connecting a real GUI target

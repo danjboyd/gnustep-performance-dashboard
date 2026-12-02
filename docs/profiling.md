@@ -28,7 +28,9 @@ A sample that lands while the thread is inside `malloc`, `free` or another
 allocator entry point is unwound with frame pointers instead of libunwind,
 because libunwind can allocate while the interrupted allocator holds its lock.
 `gstrace info` shows the total as a warning,
-`Allocator-interrupted signal frame-pointer fallbacks: N`. For CPU-bound code
+`Allocator-interrupted signal frame-pointer fallbacks: N`, and (from v0.1.10)
+always prints `allocator frame-pointer fallbacks: N of M signal samples`,
+including when N is 0; each such sample is flagged in the trace. For CPU-bound code
 it is usually zero; for allocation-heavy code it is roughly the share of time
 spent in the allocator. Those samples keep full callers only where code is
 built with `-fno-omit-frame-pointer`.
@@ -43,6 +45,12 @@ specific interaction. Stop, select the relevant timeline range, and inspect
 the call tree and Extended Detail. Hangs identify main-thread stalls.
 Start a separate Allocations or Leaks recording for memory questions:
 allocation instrumentation and stop-the-world scanning change timing.
+
+Sanitizer-built programs (AddressSanitizer, ThreadSanitizer, MemorySanitizer,
+HWAddressSanitizer) own the allocator. With one loaded, the agent forwards every
+allocation call to the sanitizer and turns off Allocations, Leaks and Zombies;
+the target prints a `gsperf: warning:` line and `gstrace info` shows the same
+warning. Time Profiler, hangs and blocked-thread sampling still record.
 
 Use the same inputs and interaction before and after a change. Warm up both
 runs consistently, avoid competing workloads, and repeat runs rather than
@@ -159,3 +167,265 @@ are documented in [the blocked stack design](v019-blocked-stacks.md). Use
 `--wall-threads blocked` for launch recording and `--kind wall-blocked` for
 reports. `wall-running` uses CPU weights at one millisecond per tick. This
 local development feature has not passed the ARM64 or server rerun gates.
+
+## Source lines in reports
+
+`report TRACE top --lines`, `calltree --lines`, and
+`allocations --by-stack --lines` annotate each displayed function with a
+representative source location. A function can cover several source lines;
+that annotation is a navigation aid, not a claim that every sample belongs
+to the displayed line. Missing debug information is shown as unavailable.
+Use `top --by-line` for self time by function and source line, or
+`allocations --by-line` for self and inclusive allocated bytes by function
+and line. Allocation categories have no stack location; `allocations --lines`
+without `--by-stack` or `--by-line` is rejected. Reports without stacks reject
+`--lines` rather than silently ignoring it.
+
+Line grouping preserves the report's sample interval, range, thread selectors
+and call-tree filters. Each sample or allocation contributes self weight only
+to its leaf after those filters. Unknown locations remain explicit buckets;
+no source line is guessed from a nearby symbol. Optimized builds can move or
+combine instructions, so line attribution follows their DWARF mappings.
+
+Source lookup uses a persistent `addr2line -a -i -f -C` session per image,
+with at most 32 persistent helpers, and caches answers by recorded image
+identity, verified local debug-file identity and offset. Helpers have bounded
+response size and read time; missing tools/debug information or broken helpers
+leave source locations unavailable. A failed or timed-out address is not
+asked again, and an image whose helper fails twice and whose one-shot
+fallback then also fails is marked unavailable: further lookups for it start
+no process, and `gstrace` prints `source lines unavailable for <image>` once.
+Process image updates, a reload, or a changed image or debug file clear these
+marks and the caches. This changes analysis only; trace records remain
+unchanged.
+
+Inline DWARF chains expand into synthetic frames labelled `[inline]` in
+call trees, top functions and displayed allocation stacks. The outer frame
+remains the real function. Self time or bytes belong to the innermost inline
+frame and its source line; outer inline/physical frames receive inclusive
+weight. Per-line mode retains each chain entry's own location, including the
+call site for outer frames. This happens at analysis time; saved stacks,
+addresses, trace format and physical-stack exporters are unchanged. Missing
+or invalid debug information keeps the physical frame rather than inventing
+inline attribution. Inline annotations require the matching local debug file
+and are not part of the portable name-only embedded symbol snapshot.
+
+A local synthetic benchmark with 300,000 samples and 3,000 distinct optimized
+addresses resolved every address in three fresh-process runs per version.
+Median source-lookup time was 62.707 seconds with per-address subprocesses and
+0.617 seconds with persistent sessions (101.7 times faster). These numbers
+exclude trace parsing and fixture build time and do not predict whole-app
+speed. `Tests/source-line-benchmark.py --baseline-framework PATH` reproduces
+that comparison using a separately built baseline framework.
+
+Persistent helpers allow 30 seconds for their first DWARF query and 3 seconds
+for subsequent queries. A failed process is evicted and respawned once for
+that image; after a second failure, bounded one-shot queries use address
+markers to delimit their result. Failed lookups are not cached. Images beyond
+the persistent helper limit also use one-shot queries. A verified image/debug
+file stamp pair bypasses repeated ELF/build-ID checks on cache hits; a changed
+stamp forces verification again.
+
+The app resolves source/inline cache misses in the background. Its inspector
+and call trees initially keep physical frames, then refresh after a coalesced
+main-thread notification. No symbolicator map lock spans subprocess I/O;
+requests for the same image are serialized independently. CLI and existing
+background analysis workers use synchronous lookup. Stale worker results are
+discarded after image invalidation, and failed queries do not create an
+automatic GUI retry loop. Windows pipe I/O still requires native validation.
+
+## Measure phases with signposts
+
+Give phases stable names so recordings can be compared across builds. A
+Trellis-style render pass can mark a containing `Frame` and its `Style`,
+`Layout` and `Draw` phases:
+
+```objc
+os_log_t phases = os_log_create("com.example.renderer", "Phases");
+os_signpost_id_t frame = os_signpost_id_generate(phases);
+os_signpost_interval_begin(phases, frame, "Frame", "");
+os_signpost_id_t style = os_signpost_id_generate(phases);
+os_signpost_interval_begin(phases, style, "Style", "");
+updateStyles();
+os_signpost_interval_end(phases, style, "Style", "");
+os_signpost_id_t layout = os_signpost_id_generate(phases);
+os_signpost_interval_begin(phases, layout, "Layout", "");
+layoutTree();
+os_signpost_interval_end(phases, layout, "Layout", "");
+os_signpost_id_t draw = os_signpost_id_generate(phases);
+os_signpost_interval_begin(phases, draw, "Draw", "");
+drawTree();
+os_signpost_interval_end(phases, draw, "Draw", "");
+os_signpost_interval_end(phases, frame, "Frame", "");
+```
+
+Record Points of Interest together with Time Profiler and Allocations to
+correlate phases with CPU and allocation events:
+
+```sh
+gstrace record --instrument points-of-interest --instrument time-profiler \
+  --instrument allocations --launch ./renderer
+gstrace report run.gstrace signposts --rollup --sort p95
+gstrace report run.gstrace signposts --rollup --exclusive --thread main --range 1.0-2.0
+gstrace export run.gstrace --format csv --table signpost-rollup -o phases.csv
+gstrace diff before.gstrace after.gstrace --kind signposts --fail-above 10
+```
+
+Each `(subsystem, category, name)` row contains interval count, total, mean,
+p50, p95, maximum and minimum duration. Percentiles use nearest rank:
+`ceil(count * percentile / 100)`, counting from one. For small groups p95
+can therefore equal the maximum. Zero-duration intervals remain in the
+count and distribution. `--sort` accepts `total` (default), `p95`, `max`
+and `count`. `--limit` limits displayed rows.
+
+Intervals use half-open windows `[begin, end)`. An allocation, CPU sample or
+event exactly at the begin belongs to the interval; one exactly at the end
+does not. The recording's final zero-duration intervals are still counted.
+`--range` clips overlapping intervals before duration statistics and work
+metrics are calculated, and reports the number clipped. `--thread` selects
+intervals by their begin thread; the own-thread CPU column uses that thread.
+The all-thread column continues to include other recorded threads in the
+selected intervals. Cross-thread begin/end pairs keep the begin thread as
+their owner.
+
+CPU columns are sampled milliseconds: CPU sample weights multiplied by the
+recorded CPU interval. Wall samples are excluded. Weights belong to their
+sample timestamps and are not prorated at range edges. Parallel CPU time can
+exceed wall duration. Allocation count and bytes count allocation events,
+including reallocations at their new size; they are not live-heap growth,
+and frees do not subtract from them. CPU and allocation fields are marked
+unavailable when the recording cannot establish that they were captured.
+Known recorded zero work is shown as zero.
+
+Inclusive rollups count nested work in each containing interval.
+`--exclusive` subtracts the union of strictly contained intervals on the
+same begin thread from duration, CPU, allocations and event counts. Two
+levels of nesting are subtracted once, and overlapping child windows are
+merged. Equal-boundary intervals are peers; partially crossing spans are
+not parent/child. Named signpost events from all threads are counted in
+the remaining windows. All-thread CPU, allocations and events are temporal
+correlations, so unrelated concurrent work can appear in a phase.
+
+Unmatched end markers are retained and reported, including rows with no
+matched interval. Unmatched begins are truncated at the process's last
+recorded timestamp and counted as truncated intervals. Their observed
+durations enter the distribution; their true duration remains unknown.
+The rollup header and CSV include clipped, unmatched-begin, unmatched-end
+and truncated counts. The CSV table exports whole-process inclusive
+rollups, integer duration nanoseconds, sampled CPU milliseconds, recorded
+capability flags, allocation fields and an `events_json` name/count object.
+
+`diff --kind signposts` now compares **per-name p95**, replacing its earlier
+mean-duration comparison. Count and total duration appear alongside p95.
+`--fail-above` checks every name's p95 even when `--limit` hides a row; a
+new name with positive p95 also fails a finite threshold. A count or total
+increase alone does not fail this gate. The framework's whole-trace
+signpost comparison value is the pooled interval p95, not a sum of phase
+percentiles. Phase rollups do not change the trace format or the recording
+agent. The optional in-app rollup table is deferred; existing Points of
+Interest views remain available.
+
+### Inspect event-to-paint latency and redraw storms
+
+On 64-bit GNUstep/Linux, launch with the **Display Cycle** template or add
+`--instrument display`. For example:
+
+```sh
+gstrace record --template 'Display Cycle' --output ui.gstrace --launch ./MyApp
+gstrace report ui.gstrace display --limit 20
+gstrace report ui.gstrace signposts --rollup --exclusive
+```
+
+The headline latency runs from main-thread `NSApplication sendEvent:` entry
+through the end of the first `NSWindow displayIfNeeded` pass whose entry
+follows that event handler's return. Each pending event gets that next pass;
+several events may share one pass. A synchronous paint inside an event
+handler is included in event handling time, but does not consume the next
+pass. A pass can be an inexpensive no-op. These are application display
+boundaries, not compositor presentation or proof that a pixel changed.
+Events without a subsequent complete pass are counted separately and do not
+enter latency percentiles. Main-thread passes without a pending completed
+event have separate unattributed-pass statistics. No idle wait is called a
+stall, and no backend wait or run-loop observer is interposed.
+
+Invalidations count outermost `setNeedsDisplay:YES` and
+`setNeedsDisplayInRect:` requests on each thread. Calls with `NO` are not
+redraw requests; forwarding and ancestor propagation inside another request
+are suppressed. The optional companion closes intervals and restores its
+recursion state even when a draw throws an Objective-C exception.
+
+The report lists worst latencies with event type, event handling and display
+time, view display calls, invalidations and requested area. Per-class totals
+include inclusive and exclusive display time; passes show their redraw work.
+These are **view display calls**, a proxy for draw work, not exact isolated
+`drawRect:` calls. The hooked base method is
+`NSView displayRectIgnoringOpacity:inContext:`: its duration includes focus,
+drawing, and traversal of descendants. Exclusive time subtracts nested view
+display intervals on the same thread. Empty rectangles or views that cannot
+draw may still enter the method. Requested area is the supplied positive
+width times height, before internal clipping; overlapping and repeated areas
+are counted again. It is not a count of unique painted pixels.
+
+Invalidations count outermost `setNeedsDisplay:YES` and
+`setNeedsDisplayInRect:` calls by receiver class. Calls to clear the flag are
+ignored; propagation and forwarding nested inside an invalidation are
+suppressed, so one caller request counts once. Zero/empty rect requests are
+still requests. View totals include selected threads; event-to-paint metrics
+use only the process main thread. `--thread` restricts the selection and
+`--range` includes only complete intervals fully contained in the half-open
+selection, without clipping their durations. Percentiles use nearest rank.
+
+Records reuse ordinary signposts in subsystem `gsperf.display`, categories
+`event-handling`, `display-pass`, `view-display`, `invalidation`, and
+`diagnostic`. Interval names are receiver classes. Rect messages contain
+`v1 ` followed by four fixed-width hexadecimal IEEE754 binary64 bit patterns
+(x, y, width, height), separated by commas; event messages contain
+`v1 type=N`. No trace-format addition is required. Existing signpost rollups
+also work; their exclusive mode subtracts all contained signpost intervals,
+whereas the display report subtracts only descendant view display work.
+
+When disabled, no display IMP is replaced and the optional display companion
+is not loaded. When enabled, the writer installs base-method hooks once GUI
+classes are registered; the `hooks-installed` diagnostic marks the start of
+coverage. Early startup work before that marker is not covered. The preload
+agent stays libc-only; the optional `libgsperf-display.so` uses the platform
+unwind runtime to close scopes and restore nesting after exceptions. Both
+libraries must be installed together. Failure to load the companion is shown
+as `hooks-unavailable` / `hook_status=unavailable` in the report.
+
+Subclasses overriding the base display method can bypass its hook (unless
+they call `super`). Loaded direct overrides are counted once at installation,
+without replacing them; later dynamic classes and later method replacements
+are not rescanned. The same base-hook limitation applies to overrides of the
+other hooked selectors. The instrument does not enumerate and swizzle view
+subclasses or filter message dispatch. Attach, 32-bit recording and Windows
+recording are unsupported; existing display traces can still be analyzed.
+Caller-stack sampling and a dedicated GUI track are deferred.
+
+A GNUstep theme can replace one of the hooked methods when it activates
+(Adwaita overrides `-[NSApplication sendEvent:]`). The agent checks the hooks
+on every writer poll (at most 20 ms apart) and reinstalls a replaced one in
+front of the theme's implementation, recording a `hooks-reinstalled`
+diagnostic; events in that short window are not recorded. A theme override
+that calls the hook it replaced is forwarded to the original implementation,
+so each event is still recorded once.
+
+If launch recording fails before the agent creates a process stream,
+`gstrace record` reports the target's exit code or signal and repeats up to
+20 stderr lines (at most 16 KiB). Stderr still appears live; this diagnostic
+tail stays in memory and is not saved in the trace. Recognized loader,
+missing-executable and permission failures include a likely cause.
+
+To keep that tail, a launched target's stderr is a pipe under `gstrace`, so
+`isatty(2)` is false in the target (color and progress output may change).
+A dedicated reader drains it continuously and copies it to `gstrace`'s own
+stderr, so a chatty target does not stall on a full pipe. Pass
+`--inherit-stderr` when the target needs the real terminal: its stderr is then
+`gstrace`'s own, and the start-failure tail is unavailable.
+
+Use `gstrace record -o existing.gstrace --force --launch ./MyApp` to replace
+an existing recording. Replacement requires a directory with a regular
+`Info.plist`, `FormatVersion = 1`, and the Performance Dashboard
+`TraceBundleKind` marker. Symlinks, arbitrary directories, and older bundles
+without that marker are refused. Bundles recorded before v0.1.10 have no
+marker and must be removed by hand if you intend to reuse their path.

@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <unistd.h>
+#include <signal.h>
 
 static unsigned checks, failures;
 #define CHECK(condition, label) do { checks++; if (!(condition)) { \
@@ -40,13 +42,38 @@ static NSView *viewWithAction(NSView *root, SEL action)
   return nil;
 }
 
+static NSString *privateDisplay(void)
+{
+  return [[[NSProcessInfo processInfo] environment] objectForKey: @"PD_PRIVATE_X_DISPLAY"] ?: @":151";
+}
+
+static void probeTimeout(int signalNumber)
+{
+  static const char message[] = "welcome probe timed out after 90 seconds\n";
+  (void)signalNumber;
+  write(STDERR_FILENO, message, sizeof(message) - 1);
+  _Exit(124);
+}
+
 static BOOL captureScreen(NSString *path)
 {
+  if (![[NSFileManager defaultManager] isExecutableFileAtPath: @"/usr/bin/import"])
+    { fprintf(stderr, "welcome screenshot requires /usr/bin/import (ImageMagick)\n"); return NO; }
   NSTask *capture = [NSTask new];
-  [capture setLaunchPath: @"/usr/bin/import"];
-  [capture setArguments: @[@"-display", @":151", @"-window", @"root", path]];
-  [capture launch]; [capture waitUntilExit];
-  return [capture terminationStatus] == 0;
+  capture.launchPath = @"/usr/bin/import";
+  capture.arguments = @[@"-display", privateDisplay(), @"-window", @"root", path];
+  @try { [capture launch]; }
+  @catch (NSException *exception)
+    { fprintf(stderr, "screenshot launch failed: %s\n", exception.reason.UTF8String); return NO; }
+  NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow: 10];
+  while (capture.isRunning && deadline.timeIntervalSinceNow > 0) usleep(10000);
+  if (capture.isRunning)
+    {
+      fprintf(stderr, "screenshot capture timed out after 10 seconds\n");
+      kill(capture.processIdentifier, SIGKILL);
+      return NO;
+    }
+  return capture.terminationStatus == 0;
 }
 
 static void checkFooter(PDWelcomeWindowController *window)
@@ -133,9 +160,16 @@ int main(int argc, const char **argv)
 {
   @autoreleasepool
     {
+      signal(SIGALRM, probeTimeout); alarm(90);
+      REQUIRE([[NSFileManager defaultManager] isExecutableFileAtPath: @"/usr/bin/import"], "ImageMagick /usr/bin/import required");
       REQUIRE(argc == 3, "theme and screenshot arguments");
       NSDictionary *env = [[NSProcessInfo processInfo] environment];
-      REQUIRE([[env objectForKey: @"DISPLAY"] isEqual: @":151"], "private display151 only");
+      NSString *display = privateDisplay();
+      NSInteger displayNumber = display.length > 1 ? [[display substringFromIndex: 1] integerValue] : 0;
+      NSString *canonicalDisplay = [NSString stringWithFormat: @":%ld", (long)displayNumber];
+      REQUIRE([display isEqual: canonicalDisplay]
+        && displayNumber > 0 && displayNumber != 120 && displayNumber != 152, "valid non-reserved private display required");
+      REQUIRE([[env objectForKey: @"DISPLAY"] isEqual: privateDisplay()], "configured private display required");
       REQUIRE([[env objectForKey: @"GNUSTEP_HOME"] length] > 0, "private GNUstep home");
       NSString *home = [NSHomeDirectory() stringByResolvingSymlinksInPath];
       NSString *homePrefix = [home stringByAppendingString: @"/"];

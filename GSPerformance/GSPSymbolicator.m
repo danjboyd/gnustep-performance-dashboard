@@ -2,6 +2,7 @@
 #import "GSPSymbolicator.h"
 #import "GSPTrace.h"
 #import "GSPStackTable.h"
+#import "GSPSourceResolver.h"
 
 #include "GSPELF.h"
 #include "Runtime/gsp_build_id.h"
@@ -13,6 +14,7 @@
 #  include <dlfcn.h>
 #endif
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
 
 /* ------------------------------------------------------------------ */
@@ -617,18 +619,40 @@ file_stamp(NSString *path)
   return [_imagePath lastPathComponent];
 }
 
+- (NSString *) displayName
+{
+  return _isInline ? [_name stringByAppendingString: @" [inline]"] : _name;
+}
+
 - (NSString *) key
 {
-  return [NSString stringWithFormat: @"%@\t%@", _name, [self imageName] ?: @""];
+  return [NSString stringWithFormat: @"%@\t%@%@%@", _name, _imagePath ?: @"",
+    _isInline ? @"\tinline" : @"",
+    _groupsBySourceLine && _sourceLocation ? [@"\t" stringByAppendingString: _sourceLocation] : @""];
 }
 
 @end
+
+NSString * const GSPSymbolicatorSourceLocationsDidChangeNotification = @"GSPSymbolicatorSourceLocationsDidChange";
+static atomic_bool asynchronousMainSourceLookup;
+static void (^sourceUnavailableHandler)(NSString *);
 
 @implementation GSPSymbolicator
 {
   __weak GSPProcess *_process;
   NSMutableDictionary *_cache;     /* NSNumber -> GSPSymbol */
   NSMutableDictionary *_lines;
+  NSMutableDictionary *_sourceSessions;
+  NSMutableDictionary *_sourceImages; /* verified image/debug-file stamps */
+  NSMutableSet *_sourcePending;
+  /* Negative entries: key -> offsets that failed; keys already reported as
+     unavailable. Keys carry the image and debug stamps, so a changed file
+     starts fresh; reload clears both. */
+  NSMutableDictionary *_sourceFailures;
+  NSMutableSet *_sourceUnavailableReported;
+  NSOperationQueue *_sourceQueue;
+  NSUInteger _sourceGeneration;
+  BOOL _sourceNotificationPending;
   uint64_t *_imps;
   NSUInteger _impCount;
   NSArray *_impNames;
@@ -698,6 +722,13 @@ static char *(*cxa_demangle)(const char *, char *, size_t *, int *);
       _process = process;
       _cache = [NSMutableDictionary dictionary];
       _lines = [NSMutableDictionary dictionary];
+      _sourceSessions = [NSMutableDictionary dictionary];
+      _sourceImages = [NSMutableDictionary dictionary];
+      _sourcePending = [NSMutableSet set];
+      _sourceFailures = [NSMutableDictionary dictionary];
+      _sourceUnavailableReported = [NSMutableSet set];
+      _sourceQueue = [NSOperationQueue new];
+      _sourceQueue.maxConcurrentOperationCount = 2;
       NSString *dir = [process.streamPath stringByDeletingLastPathComponent];
       NSString *embedded = [dir stringByAppendingPathComponent:
         [NSString stringWithFormat: @"symbols-%d.plist", process.pid]];
@@ -719,13 +750,29 @@ static char *(*cxa_demangle)(const char *, char *, size_t *, int *);
 
 - (void) invalidate
 {
-  [_cache removeAllObjects];
-  [_stackSymbols removeAllObjects];
-  [_stackAddresses removeAllObjects];
-  free(_imps);
-  _imps = NULL;
-  _impCount = 0;
-  _impNames = nil;
+  NSDictionary *oldSessions;
+  @synchronized (self)
+    {
+      [_lines removeAllObjects];
+      _sourceGeneration++;
+      [_sourcePending removeAllObjects];
+      [_sourceFailures removeAllObjects];
+      [_sourceUnavailableReported removeAllObjects];
+      [_sourceImages removeAllObjects];
+      /* Running operations retain their own managers. Never wait for their
+         I/O while holding this map lock (or from GUI invalidation). */
+      [_sourceQueue cancelAllOperations];
+      oldSessions = _sourceSessions;
+      _sourceSessions = [NSMutableDictionary dictionary];
+      [_cache removeAllObjects];
+      [_stackSymbols removeAllObjects];
+      [_stackAddresses removeAllObjects];
+      free(_imps);
+      _imps = NULL;
+      _impCount = 0;
+      _impNames = nil;
+    }
+  [_sourceQueue addOperationWithBlock: ^{ (void)oldSessions.count; }];
 }
 
 - (void) buildMethodIndex
@@ -1084,6 +1131,39 @@ is_agent(GSPSymbol *s)
   return v == [NSNull null] ? nil : v;
 }
 
+- (NSArray *) expandedSymbolsForStack: (uint32_t)stack
+{
+  NSArray *physical = [self symbolsForStack: stack];
+  if (!physical) return nil;
+  NSMutableArray *expanded = [NSMutableArray array];
+  for (GSPSymbol *symbol in physical)
+    {
+      NSArray *chain = [self sourceFramesForFrame: symbol.address index: 0];
+      if (chain.count <= 1)
+        { [expanded addObject: symbol]; continue; }
+      BOOL valid = YES;
+      for (NSDictionary *frame in chain)
+        if (![frame[@"function"] length] || [frame[@"function"] isEqual: @"??"])
+          { valid = NO; break; }
+      if (!valid) { [expanded addObject: symbol]; continue; }
+      for (NSUInteger i = 0; i < chain.count; i++)
+        {
+          GSPSymbol *frame = [GSPSymbol new];
+          frame.isInline = i + 1 < chain.count;
+          frame.name = frame.isInline ? chain[i][@"function"] : symbol.name;
+          frame.imagePath = symbol.imagePath;
+          frame.isSystem = symbol.isSystem;
+          frame.isUnknown = frame.isInline ? NO : symbol.isUnknown;
+          frame.address = symbol.address;
+          frame.start = symbol.start;
+          NSDictionary *location = [GSPSymbolicator sourceFileAndLine: chain[i][@"location"] mappings: nil];
+          if (location) frame.sourceLocation = [NSString stringWithFormat: @"%@:%@", location[@"path"], location[@"line"]];
+          [expanded addObject: frame];
+        }
+    }
+  return expanded;
+}
+
 - (NSArray *) addressesForStack: (uint32_t)stack
 {
   NSNumber *key = [NSNumber numberWithUnsignedInt: stack];
@@ -1154,70 +1234,184 @@ is_agent(GSPSymbol *s)
   return path;
 }
 
-- (NSString *) sourceLocationForFrame: (uint64_t)address index: (NSUInteger)index
++ (void) setResolvesSourcesAsynchronouslyOnMainThread: (BOOL)enabled
 {
-  if (index > 0 && address > 0)
-    address -= 1;
-  NSNumber *key = [NSNumber numberWithUnsignedLongLong: address];
-  id cached = [_lines objectForKey: key];
-  if (cached != nil)
-    return cached == [NSNull null] ? nil : cached;
+  atomic_store(&asynchronousMainSourceLookup, enabled);
+}
 
-  NSString *result = nil;
-  GSPImage *image = [self imageFor: address];
-  NSString *tool = [GSPSymbolicator addr2linePath];
-  if (image != nil && tool != nil && !image.buildIDInvalid && !image.identityAmbiguous)
++ (void) setSourceUnavailableHandler: (void (^)(NSString *))handler
+{
+  @synchronized (self) { sourceUnavailableHandler = [handler copy]; }
+}
+
+/* Caller holds the map lock. Known failures never start a process. */
+- (BOOL) sourceKnownUnavailable: (NSArray *)key offset: (NSNumber *)offset
+{
+  GSPImageSourceResolver *session = _sourceSessions[key];
+  return (session && session.unavailable) || [_sourceFailures[key] containsObject: offset];
+}
+
+- (void) scheduleSourceNotification
+{
+  if (_sourceNotificationPending) return;
+  _sourceNotificationPending = YES;
+  [self performSelector: @selector(announceSourceLocations) withObject: nil afterDelay: 0.05];
+}
+
+- (void) announceSourceLocations
+{
+  _sourceNotificationPending = NO;
+  [[NSNotificationCenter defaultCenter] postNotificationName:
+    GSPSymbolicatorSourceLocationsDidChangeNotification object: self];
+}
+
+/* This helper never reads the live process. File verification, ELF parsing,
+   process startup and protocol I/O all run outside the symbolicator map lock. */
+- (NSArray *) resolveSourceImage: (GSPImage *)image address: (uint64_t)address generation: (NSUInteger)generation
+{
+  id identity = image_identity(image);
+  NSString *tool = [[self class] addr2linePath];
+  if (!tool || image.buildIDInvalid || image.identityAmbiguous) return nil;
+  NSDictionary *known;
+  @synchronized (self)
     {
-      /* ELF: the address in the file is the offset from the load bias;
-         PE: addr2line wants the address at the preferred image base.  */
+      if (generation != _sourceGeneration) return nil;
+      known = _sourceImages[identity];
+    }
+  NSArray *imageStamp = file_stamp(image.path);
+  NSArray *debugStamp = known ? file_stamp(known[@"path"]) : nil;
+  if (!known || ![known[@"imageStamp"] isEqual: imageStamp]
+      || ![known[@"debugStamp"] isEqual: debugStamp])
+    {
       GSPELFFile *file = [GSPELFFile fileAtPath: image.path expectedBuildID: image.buildID];
-      if (file == nil)
-        { [_lines setObject: [NSNull null] forKey: key]; return nil; }
-      if (!file->isPE && [file->buildID length]
-          && ![[GSPSymbolicator buildIDForImageAtPath: file->symbolPath] isEqual: file->buildID])
-        { [_lines setObject: [NSNull null] forKey: key]; return nil; }
-      uint64_t where = address - image.base;
-      if (file != nil && file->isPE)
-        where += file->imageBase;
-      NSTask *task = [NSTask new];
-      NSPipe *pipe = [NSPipe pipe];
-      [task setLaunchPath: tool];
-      [task setArguments: [NSArray arrayWithObjects: @"-e", file ? file->symbolPath : image.path,
-        [NSString stringWithFormat: @"0x%llx", (unsigned long long)where], nil]];
-      [task setStandardOutput: pipe];
-      [task setStandardError: [NSFileHandle fileHandleWithNullDevice]];
-      @try
+      if (!file || !imageStamp) return nil;
+      debugStamp = file_stamp(file->symbolPath);
+      if (!debugStamp || (!file->isPE && file->buildID.length
+          && ![[[self class] buildIDForImageAtPath: file->symbolPath] isEqual: file->buildID])) return nil;
+      if (![imageStamp isEqual: file_stamp(image.path)]
+          || ![debugStamp isEqual: file_stamp(file->symbolPath)]) return nil;
+      known = @{ @"path": file->symbolPath, @"imageStamp": imageStamp,
+        @"debugStamp": debugStamp, @"preferredBase": @(file->isPE ? file->imageBase : 0) };
+    }
+  NSArray *key = @[identity, known[@"path"], known[@"imageStamp"], known[@"debugStamp"]];
+  NSNumber *offset = @(address - image.base + [known[@"preferredBase"] unsignedLongLongValue]);
+  GSPImageSourceResolver *session;
+  @synchronized (self)
+    {
+      if (generation != _sourceGeneration) return nil;
+      _sourceImages[identity] = known;
+      NSMutableDictionary *cache = _lines[key];
+      if (cache[offset]) return cache[offset];
+      if ([self sourceKnownUnavailable: key offset: offset]) return nil;
+      if (!cache) { cache = [NSMutableDictionary dictionary]; _lines[key] = cache; }
+      session = _sourceSessions[key];
+      if (!session)
         {
-          [task launch];
-          NSData *d = [[pipe fileHandleForReading] readDataToEndOfFile];
-          [task waitUntilExit];
-          NSString *s = [[NSString alloc] initWithData: d
-                                              encoding: NSUTF8StringEncoding];
-          s = [s stringByTrimmingCharactersInSet:
-                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-          NSRange disc = [s rangeOfString: @" (discriminator"];
-          if (disc.location != NSNotFound)
-            s = [s substringToIndex: disc.location];
-          if ([s length] && ![s hasPrefix: @"??"])
-            {
-              /* "path:line"; a Windows path has a drive colon too */
-              NSRange colon = [s rangeOfString: @":" options: NSBackwardsSearch];
-              NSString *line = colon.location != NSNotFound
-                ? [s substringFromIndex: NSMaxRange(colon)] : nil;
-              NSString *file = colon.location != NSNotFound
-                ? [[s substringToIndex: colon.location]
-                    stringByReplacingOccurrencesOfString: @"\\" withString: @"/"] : nil;
-              if (line && [line length] && ![line isEqual: @"0"] && ![line isEqual: @"?"])
-                result = [NSString stringWithFormat: @"%@:%@", file, line];
-            }
-        }
-      @catch (NSException *e)
-        {
-          result = nil;
+          session = [[GSPImageSourceResolver alloc] initWithTool: tool image: known[@"path"]];
+          _sourceSessions[key] = session;
         }
     }
-  [_lines setObject: result ? (id)result : (id)[NSNull null] forKey: key];
-  return result;
+  NSArray *frames = [session framesAtOffset: offset.unsignedLongLongValue];
+  BOOL fresh = [known[@"imageStamp"] isEqual: file_stamp(image.path)]
+    && [known[@"debugStamp"] isEqual: file_stamp(known[@"path"])];
+  BOOL report = NO;
+  @synchronized (self)
+    {
+      if (generation != _sourceGeneration || !fresh) return nil;
+      if (frames) _lines[key][offset] = frames;
+      else
+        {
+          /* A timeout or failed answer is not retried for this address; an
+             unknown ("??") answer is a valid frame array cached above. */
+          NSMutableSet *failed = _sourceFailures[key];
+          if (!failed) { failed = [NSMutableSet set]; _sourceFailures[key] = failed; }
+          [failed addObject: offset];
+          if (session.unavailable && ![_sourceUnavailableReported containsObject: key])
+            {
+              [_sourceUnavailableReported addObject: key];
+              report = YES;
+            }
+        }
+    }
+  if (report)
+    {
+      void (^handler)(NSString *);
+      @synchronized ([GSPSymbolicator class]) { handler = sourceUnavailableHandler; }
+      if (handler) handler(image.path);
+    }
+  return frames;
+}
+
+- (NSArray *) sourceFramesForFrame: (uint64_t)address index: (NSUInteger)index
+{
+  if (index > 0 && address > 0) address--;
+  GSPImage *snapshot;
+  NSDictionary *known;
+  NSUInteger generation;
+  @synchronized (self)
+    {
+      GSPImage *image = [self imageFor: address];
+      if (!image || image.buildIDInvalid || image.identityAmbiguous) return @[];
+      /* Capture immutable query metadata on the owning thread. A worker must
+         not traverse image arrays while a live process reloads them. */
+      snapshot = [GSPImage new];
+      snapshot.path = image.path; snapshot.base = image.base;
+      snapshot.start = image.start; snapshot.end = image.end;
+      snapshot.buildID = image.buildID;
+      known = _sourceImages[image_identity(snapshot)];
+      generation = _sourceGeneration;
+    }
+  if (!atomic_load(&asynchronousMainSourceLookup) || ![NSThread isMainThread])
+    return [self resolveSourceImage: snapshot address: address generation: generation] ?: @[];
+
+  id identity = image_identity(snapshot);
+  /* The main-thread hit path does only stamp checks and dictionary lookups.
+     Cold verification/ELF work is scheduled with the subprocess query. */
+  BOOL current = known && [known[@"imageStamp"] isEqual: file_stamp(snapshot.path)]
+    && [known[@"debugStamp"] isEqual: file_stamp(known[@"path"])];
+  @synchronized (self)
+    {
+      if (generation != _sourceGeneration) return @[];
+      if (current)
+        {
+          NSArray *key = @[identity, known[@"path"], known[@"imageStamp"], known[@"debugStamp"]];
+          NSNumber *offset = @(address - snapshot.base + [known[@"preferredBase"] unsignedLongLongValue]);
+          if (_lines[key][offset]) return _lines[key][offset];
+          /* Refreshes never re-request a failed address or image. */
+          if ([self sourceKnownUnavailable: key offset: offset]) return @[];
+        }
+      NSArray *token = @[identity, @(address)];
+      if ([_sourcePending containsObject: token]) return @[];
+      [_sourcePending addObject: token];
+      __weak GSPSymbolicator *weakSelf = self;
+      [_sourceQueue addOperationWithBlock: ^{
+        @autoreleasepool
+          {
+            GSPSymbolicator *owner = weakSelf;
+            if (!owner) return;
+            @synchronized (owner) { if (generation != owner->_sourceGeneration) return; }
+            NSArray *frames = [owner resolveSourceImage: snapshot address: address generation: generation];
+            @synchronized (owner)
+              {
+                if (generation != owner->_sourceGeneration) return;
+                [owner->_sourcePending removeObject: token];
+              }
+            /* Failures leave the physical display intact, without creating an
+               automatic retry loop. A later user request is allowed to retry. */
+            if (frames) [owner performSelectorOnMainThread: @selector(scheduleSourceNotification)
+              withObject: nil waitUntilDone: NO];
+          }
+      }];
+    }
+  return @[];
+}
+
+- (NSString *) sourceLocationForFrame: (uint64_t)address index: (NSUInteger)index
+{
+  NSDictionary *frame = [[self sourceFramesForFrame: address index: index] firstObject];
+  NSString *location = frame[@"location"];
+  NSDictionary *parsed = [GSPSymbolicator sourceFileAndLine: location mappings: nil];
+  return parsed ? [NSString stringWithFormat: @"%@:%@", parsed[@"path"], parsed[@"line"]] : nil;
 }
 
 - (NSDictionary *) resolutionSummary

@@ -23,6 +23,7 @@
 gsp_config gsp_cfg;
 atomic_int gsp_recording;
 atomic_int gsp_alloc_on;
+static bool sanitizer_disabled;   /* sanitizer runtime turned instruments off */
 uintptr_t gsp_agent_text_lo, gsp_agent_text_hi;
 uintptr_t gsp_writer_stack_lo, gsp_writer_stack_hi;
 
@@ -242,6 +243,7 @@ read_config(void)
   gsp_cfg.allocations = env_flag("GSP_ALLOCATIONS", false);
   gsp_cfg.leaks = env_flag("GSP_LEAKS", false);
   gsp_cfg.refcounts = env_flag("GSP_REFCOUNTS", false);
+  gsp_cfg.display = env_flag("GSP_DISPLAY", false);
   gsp_cfg.signposts = env_flag("GSP_SIGNPOSTS", true);
   gsp_cfg.zombies = env_flag("GSP_ZOMBIES", false);
   gsp_cfg.file_io = env_flag("GSP_FILE_IO", false);
@@ -268,6 +270,12 @@ read_config(void)
     gsp_cfg.allocations = true;
   if (gsp_cfg.refcounts)
     gsp_cfg.allocations = true;
+  /* A sanitizer owns the allocator: the interposer only forwards to it. */
+  sanitizer_disabled = gsp_sanitizer_runtime() != NULL
+    && (gsp_cfg.allocations || gsp_cfg.zombies);
+  if (gsp_sanitizer_runtime() != NULL)
+    gsp_cfg.allocations = gsp_cfg.leaks = gsp_cfg.refcounts
+      = gsp_cfg.zombies = false;
 }
 
 /* Keep injection settings across exec in the recorded process. A wrapper
@@ -665,16 +673,47 @@ gsp_thread_finish(gsp_thread *t)
   gsp_writer_wake();
 }
 
+/* pthread_getattr_np holds the calling thread's internal lock while it
+   reallocates. When registration is reached from that realloc through the
+   allocation interposer, asking again would self-deadlock, so registration in
+   allocator context defers the bounds to the thread's next non-allocator
+   entry. Readers treat 0/0 as unknown. */
+static void
+fill_stack_bounds(gsp_thread *t)
+{
+  pthread_attr_t attr;
+  t->stack_pending = false;
+  if (pthread_getattr_np(pthread_self(), &attr) == 0)
+    {
+      void *addr;
+      size_t size;
+      if (pthread_attr_getstack(&attr, &addr, &size) == 0)
+        {
+          t->stack_lo = (uintptr_t)addr;
+          __atomic_store_n(&t->stack_hi, (uintptr_t)addr + size, __ATOMIC_RELEASE);
+        }
+      pthread_attr_destroy(&attr);
+    }
+}
+
 gsp_thread *
 gsp_thread_current(void)
 {
   gsp_thread *t = gsp_self_thread;
   int idx = -1;
-  pthread_attr_t attr;
   char name[32] = "";
 
   if (t != NULL)
-    return t;
+    {
+      if (__builtin_expect(t->stack_pending, 0) && !gsp_allocator_depth
+          && !gsp_in_agent)
+        {
+          gsp_in_agent++;
+          fill_stack_bounds(t);
+          gsp_in_agent--;
+        }
+      return t;
+    }
   if (gsp_is_internal || thread_exiting || !atomic_load(&gsp_recording)
       || atomic_load(&finished))
     return NULL;
@@ -724,17 +763,11 @@ gsp_thread_current(void)
   t->dropped_signal = 0;
   atomic_store(&t->suspended, 0);
   t->stack_lo = t->stack_hi = 0;
-  if (pthread_getattr_np(pthread_self(), &attr) == 0)
-    {
-      void *addr;
-      size_t size;
-      if (pthread_attr_getstack(&attr, &addr, &size) == 0)
-        {
-          t->stack_lo = (uintptr_t)addr;
-          t->stack_hi = (uintptr_t)addr + size;
-        }
-      pthread_attr_destroy(&attr);
-    }
+  t->stack_pending = false;
+  if (gsp_allocator_depth)
+    t->stack_pending = true;
+  else
+    fill_stack_bounds(t);
   t->tls_base = gsp_thread_pointer();
   gsp_threads[idx] = t;
   if (idx == count)
@@ -1014,6 +1047,7 @@ writer_main(void *arg)
       if (output_state.error)
         break;
       gsp_objc_poll();
+      if (gsp_cfg.display) gsp_display_poll();
       now = gsp_now();
       if (gsp_cfg.thread_states && now >= next_states)
         {
@@ -1143,6 +1177,51 @@ exit(int status)
       gsp_in_agent--;
     }
   real_exit(status);
+}
+
+/* Shells (dash, bash) and many servers leave through _exit(), which runs
+   no atexit handlers, so the stream got no END record or completion
+   receipt and the capture was "incomplete".  Finish first, but only in the
+   process that owns the stream: a vfork or posix_spawn child shares this
+   memory (writer_running and traced_pid included) until it execs, and
+   finishing there would stop the parent's writer.  The raw getpid syscall
+   tells them apart; a fork child already stopped recording in fork_child.
+   Never finish from inside the agent (a signal handler that interrupted
+   it), and do not wait long: _exit callers expect to leave promptly.  The
+   real functions are resolved at start-up, never with dlsym in a child. */
+typedef void (*gsp_exit_fn)(int) __attribute__((noreturn));
+static gsp_exit_fn real__exit, real__Exit;
+
+static void
+finish_before__exit(void)
+{
+  if (atomic_load(&writer_running) && !gsp_is_internal && !gsp_in_agent
+      && traced_pid != 0 && (pid_t)syscall(SYS_getpid) == traced_pid)
+    {
+      gsp_in_agent++;
+      stop_and_wait_for(5);
+      gsp_in_agent--;
+    }
+}
+
+GSP_EXPORT void
+_exit(int status)
+{
+  finish_before__exit();
+  if (real__exit)
+    real__exit(status);
+  syscall(SYS_exit_group, status);
+  __builtin_unreachable();
+}
+
+GSP_EXPORT void
+_Exit(int status)
+{
+  finish_before__exit();
+  if (real__Exit)
+    real__Exit(status);
+  syscall(SYS_exit_group, status);
+  __builtin_unreachable();
 }
 
 static void
@@ -1280,8 +1359,11 @@ gsp_init(void)
         return;
       }
   }
-  preserve_exec_environment();
-  traced_pid = getpid();
+  /* Read the status endpoint before preserve_exec_environment() calls
+     setenv: bash exports its own getenv/setenv, and once its setenv has
+     created bash's variable table its getenv no longer sees the inherited
+     environment, so GSP_STATUS_FD came back NULL and no completion receipt
+     was ever sent.  Nothing else here reads the environment after it.  */
   {
     const char *text = getenv("GSP_STATUS_FD");
     char *end = NULL;
@@ -1293,6 +1375,10 @@ gsp_init(void)
         && type == SOCK_DGRAM)
       status_fd = (int)fd;
   }
+  preserve_exec_environment();
+  traced_pid = getpid();
+  real__exit = (gsp_exit_fn)dlsym(RTLD_NEXT, "_exit");
+  real__Exit = (gsp_exit_fn)dlsym(RTLD_NEXT, "_Exit");
   gsp_real_pthread_create = dlsym(RTLD_NEXT, "pthread_create");
   find_agent_text();
 
@@ -1328,7 +1414,7 @@ gsp_init(void)
   hdr.start_realtime_ns = (uint64_t)rt.tv_sec * 1000000000ull
     + (uint64_t)rt.tv_nsec;
   hdr.pointer_size = sizeof(void *);
-  hdr.flags = GSP_STREAM_FROM_AGENT
+  hdr.flags = GSP_STREAM_FROM_AGENT | GSP_STREAM_ALLOCATOR_FALLBACK
     | (gsp_cfg.wall_threads_blocked ? GSP_STREAM_BLOCKED_STACKS | GSP_STREAM_BLOCKED_BUDGET : 0);
   hdr.sample_interval_us = gsp_cfg.cpu_sampling ? gsp_cfg.sample_interval_us : 0;
   hdr.thread_state_interval_us = gsp_cfg.thread_states ? 10000 : 0;
@@ -1378,6 +1464,18 @@ gsp_init(void)
   gsp_emit_normal(main_thread, GSP_REC_MARK, GSP_MARK_START, 0, start_ns,
                   NULL, 0, NULL, 0);
   gsp_images_emit_new(main_thread);
+  if (sanitizer_disabled)
+    {
+      char message[200];
+      snprintf(message, sizeof(message),
+               "%s runtime detected: Allocations, Leaks and Zombies are disabled "
+               "and allocation calls go to the sanitizer; CPU, wall and blocked "
+               "sampling continue.", gsp_sanitizer_runtime());
+      gsp_emit_normal(main_thread, GSP_REC_DIAGNOSTIC,
+                      GSP_DIAGNOSTIC_SANITIZER_RUNTIME, 0, gsp_now(),
+                      message, strlen(message) + 1, NULL, 0);
+      fprintf(stderr, "gsperf: warning: %s\n", message);
+    }
 
   atomic_store(&writer_running, 1);
   int thread_error = gsp_real_pthread_create(&writer_thread, NULL, writer_main, NULL);

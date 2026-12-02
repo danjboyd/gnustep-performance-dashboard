@@ -3,8 +3,8 @@
 pd_start_private_xvfb() {
   local pd_display="${PD_PRIVATE_X_DISPLAY:-:151}"
   local pd_log="$1"
-  if [[ ! "$pd_display" =~ ^:([1-9][0-9]*)$ ]] || [[ "$pd_display" == :120 ]]; then
-    printf 'private-xvfb: require an explicit numeric display other than :0/:120\n' >&2
+  if [[ ! "$pd_display" =~ ^:([1-9][0-9]*)$ ]] || [[ "$pd_display" == :120 || "$pd_display" == :152 ]]; then
+    printf 'private-xvfb: require an explicit numeric display other than :0/:120/:152\n' >&2
     return 1
   fi
   if [[ -e "/tmp/.X${pd_display#:}-lock" || -e "/tmp/.X11-unix/X${pd_display#:}" ]]; then

@@ -108,12 +108,10 @@ collect_paths(GSPCallTreeNode *node, NSString *prefix, double interval, NSMutabl
       }
     case GSPCompareSignposts:
       {
-        NSMutableArray *intervals = [NSMutableArray array];
-        for (GSPSignpost *s in p.signposts)
-          if (!s.isOpen && !s.isEvent && s.beginTime >= start && (!end || s.endTime <= end))
-            [intervals addObject: s];
-        for (GSPSignpostSummary *s in [GSPSignpostAnalysis summariesForSignposts: intervals])
-          v[[NSString stringWithFormat: @"%@ / %@ / %@", s.subsystem, s.category, s.name]] = @(s.averageDuration);
+        GSPSignpostRollupAnalysis *analysis = [[GSPSignpostRollupAnalysis alloc]
+          initWithTrace: trace process: p start: start end: end threads: nil exclusive: NO];
+        for (GSPSignpostRollup *row in analysis.rows)
+          v[[row.identity componentsJoinedByString: @" / "]] = @(row.p95NS / 1e9);
         break;
       }
     case GSPCompareFiles:
@@ -140,6 +138,33 @@ collect_paths(GSPCallTreeNode *node, NSString *prefix, double interval, NSMutabl
                  kind: (GSPComparisonKind)kind
 {
   NSParameterAssert((!beforeEnd || beforeStart <= beforeEnd) && (!afterEnd || afterStart <= afterEnd));
+  if (kind == GSPCompareSignposts)
+    {
+      GSPSignpostRollupAnalysis *left = [[GSPSignpostRollupAnalysis alloc] initWithTrace: before
+        process: before.targetProcess start: beforeStart end: beforeEnd threads: nil exclusive: NO];
+      GSPSignpostRollupAnalysis *right = [[GSPSignpostRollupAnalysis alloc] initWithTrace: after
+        process: after.targetProcess start: afterStart end: afterEnd threads: nil exclusive: NO];
+      NSMutableDictionary *a = [NSMutableDictionary dictionary], *b = [NSMutableDictionary dictionary];
+      for (GSPSignpostRollup *row in left.rows) a[row.identity] = row;
+      for (GSPSignpostRollup *row in right.rows) b[row.identity] = row;
+      NSMutableSet *keys = [NSMutableSet setWithArray: a.allKeys]; [keys addObjectsFromArray: b.allKeys];
+      NSMutableArray *rows = [NSMutableArray array];
+      for (NSArray *key in keys)
+        {
+          GSPSignpostRollup *x = a[key], *y = b[key];
+          GSPComparisonRow *row = [GSPComparisonRow new];
+          row.name = [key componentsJoinedByString: @" / "];
+          row.before = x.p95NS / 1e9; row.after = y.p95NS / 1e9;
+          row.beforeCount = x.count; row.afterCount = y.count;
+          row.beforeTotal = x.totalNS / 1e9; row.afterTotal = y.totalNS / 1e9;
+          if (row.before != row.after || row.beforeCount != row.afterCount || row.beforeTotal != row.afterTotal)
+            [rows addObject: row];
+        }
+      return [rows sortedArrayUsingComparator: ^NSComparisonResult(GSPComparisonRow *x, GSPComparisonRow *y) {
+        if (fabs(x.delta) != fabs(y.delta)) return fabs(x.delta) > fabs(y.delta) ? NSOrderedAscending : NSOrderedDescending;
+        return [x.name compare: y.name];
+      }];
+    }
   NSDictionary *a = [self valuesFor: before start: beforeStart end: beforeEnd kind: kind];
   NSDictionary *b = [self valuesFor: after start: afterStart end: afterEnd kind: kind];
   NSMutableSet *names = [NSMutableSet setWithArray: [a allKeys]];
@@ -167,6 +192,17 @@ collect_paths(GSPCallTreeNode *node, NSString *prefix, double interval, NSMutabl
 + (GSPComparisonRow *) totalFor: (GSPTrace *)before with: (GSPTrace *)after
                            kind: (GSPComparisonKind)kind
 {
+  if (kind == GSPCompareSignposts)
+    {
+      GSPSignpostRollupAnalysis *a = [[GSPSignpostRollupAnalysis alloc] initWithTrace: before
+        process: before.targetProcess start: 0 end: 0 threads: nil exclusive: NO];
+      GSPSignpostRollupAnalysis *b = [[GSPSignpostRollupAnalysis alloc] initWithTrace: after
+        process: after.targetProcess start: 0 end: 0 threads: nil exclusive: NO];
+      GSPComparisonRow *row = [GSPComparisonRow new];
+      row.name = @"All intervals (pooled p95)";
+      row.before = a.overallP95NS / 1e9; row.after = b.overallP95NS / 1e9;
+      return row;
+    }
   GSPComparisonRow *r = [GSPComparisonRow new];
   r.name = @"Total";
   if (kind == GSPCompareCPUCallPaths) kind = GSPCompareCPU;

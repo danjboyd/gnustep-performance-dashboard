@@ -120,6 +120,8 @@ check_box(NSString *title, NSRect frame, id target, SEL action)
 {
   if ((self = [super init]) == nil)
     return nil;
+  [[NSNotificationCenter defaultCenter] addObserver: self selector: @selector(sourceLocationsChanged:)
+    name: GSPSymbolicatorSourceLocationsDidChangeNotification object: nil];
   _inspector = inspector;
   _view = [[NSView alloc] initWithFrame: frame];
   [_view setAutoresizingMask: NSViewWidthSizable | NSViewHeightSizable];
@@ -1041,6 +1043,28 @@ col(NSString *ident, NSString *title, CGFloat width)
     }
   [_status setStringValue: [NSString stringWithFormat: @"%lu messages to deallocated objects",
     (unsigned long)[_rows count]]];
+}
+
+- (void) dealloc
+{
+  [[NSNotificationCenter defaultCenter] removeObserver: self];
+}
+
+- (void) sourceLocationsChanged: (NSNotification *)notification
+{
+  if (notification.object != _renderer.process.symbolicator || ![self isCallTreeMode]) return;
+  GSPCallTreeNode *selected = _outline.selectedRow >= 0 ? [_outline itemAtRow: _outline.selectedRow] : nil;
+  NSString *key = [selected isKindOfClass: [GSPCallTreeNode class]] ? selected.symbol.key : nil;
+  [self buildCallTree];
+  [_outline reloadData];
+  [self expandHeaviest];
+  if (key)
+    for (NSInteger row = 0; row < _outline.numberOfRows; row++)
+      {
+        GSPCallTreeNode *node = [_outline itemAtRow: row];
+        if ([node.symbol.key isEqual: key])
+          { [_outline selectRowIndexes: [NSIndexSet indexSetWithIndex: row] byExtendingSelection: NO]; break; }
+      }
 }
 
 - (void) reload

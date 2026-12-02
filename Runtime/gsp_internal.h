@@ -57,6 +57,7 @@ typedef struct gsp_config
   bool refcounts;
   bool leaks;
   bool signposts;
+  bool display;                /* opt-in GNUstep base display hooks */
   bool zombies;
   bool file_io;               /* File Activity */
   bool network;               /* Network */
@@ -122,7 +123,10 @@ typedef struct gsp_thread
   unsigned flags;              /* GSP_THREAD_* */
   gsp_ring ring_signal;
   gsp_ring ring_normal;
+  /* 0/0 until known. stack_hi is published last (release), so a reader that
+     sees it nonzero also sees stack_lo. */
   uintptr_t stack_lo, stack_hi;
+  bool stack_pending;          /* bounds deferred: registered in allocator context */
   uintptr_t tls_base;          /* architecture's thread pointer */
   timer_t cpu_timer;
   timer_t wall_timer;
@@ -159,6 +163,8 @@ gsp_allocator_leave(int *scope)
 GSP_HIDDEN extern GSP_TLS int gsp_is_internal;
 
 GSP_HIDDEN gsp_thread *gsp_thread_current(void); /* registers lazily */
+GSP_HIDDEN const char *gsp_sanitizer_runtime(void); /* NULL when none */
+GSP_HIDDEN void gsp_alloc_resolve_sanitizer(void);
 GSP_HIDDEN void gsp_thread_start_timers(gsp_thread *t);
 GSP_HIDDEN void gsp_thread_finish(gsp_thread *t);
 
@@ -231,6 +237,8 @@ GSP_HIDDEN int gsp_agent_mappings(uintptr_t (*out)[2], int max);
 /* ---- unwinding ---- */
 
 GSP_HIDDEN void gsp_unwind_init(void);
+/* 1 after gsp_unwind_signal when that sample used the allocator fallback. */
+GSP_HIDDEN extern GSP_TLS volatile sig_atomic_t gsp_unwind_alloc_fallback;
 GSP_HIDDEN unsigned gsp_unwind_signal(gsp_thread *t, void *ucontext,
                                       uint64_t *frames, unsigned max);
 GSP_HIDDEN unsigned gsp_unwind_here(gsp_thread *t, uint64_t *frames,
@@ -256,6 +264,7 @@ GSP_HIDDEN void gsp_objc_dump_methods(void); /* writer: method table */
 GSP_HIDDEN void gsp_leaks_init(void);
 GSP_HIDDEN void gsp_leaks_snapshot(void);    /* writer thread */
 GSP_HIDDEN void gsp_signpost_init(void);
+GSP_HIDDEN void gsp_display_poll(void);
 GSP_HIDDEN void gsp_io_resolve(void);
 GSP_HIDDEN void gsp_io_init(void);
 GSP_HIDDEN void gsp_io_stop(void);

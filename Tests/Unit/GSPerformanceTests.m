@@ -172,6 +172,76 @@ child(GSPCallTreeNode *n, NSString *name)
   return nil;
 }
 
+/* Different PCs in one function must remain distinct in per-line trees. */
+@interface LineTestSymbols : GSPSymbolicator
+@end
+@implementation LineTestSymbols
+- (NSArray *) symbolsForStack: (uint32_t)stack
+{
+  GSPSymbol *symbol = [GSPSymbol new];
+  symbol.name = @"work"; symbol.imagePath = @"/fixture/app";
+  symbol.address = stack == 1 ? 100 : 200;
+  return @[symbol];
+}
+- (NSString *) sourceLocationForFrame: (uint64_t)address index: (NSUInteger)index
+{
+  return address == 100 ? @"/fixture/work.c:10" : @"/fixture/work.c:20";
+}
+@end
+@interface DisplayTestProcess : GSPProcess
+@property (nonatomic, copy) NSArray *displayPosts;
+@property (nonatomic, strong) GSPThreadInfo *displayMain;
+@end
+@implementation DisplayTestProcess
+- (NSArray *) signposts { return _displayPosts; }
+- (GSPThreadInfo *) mainThread { return _displayMain; }
+@end
+static GSPSignpost *display_post(NSString *category, NSString *name, uint64_t begin, uint64_t end)
+{
+  GSPSignpost *post = [GSPSignpost new];
+  post.subsystem = @"gsperf.display"; post.category = category; post.name = name;
+  post.tid = 1; post.beginTime = begin; post.endTime = end;
+  post.isEvent = [category isEqual: @"invalidation"] || [category isEqual: @"diagnostic"];
+  post.beginMessage = @"v1 0000000000000000,0000000000000000,4020000000000000,4020000000000000";
+  return post;
+}
+
+@interface LineTestProcess : GSPProcess
+@end
+@implementation LineTestProcess
+- (GSPSymbolicator *) symbolicator
+{
+  return [[LineTestSymbols alloc] initWithProcess: self];
+}
+@end
+
+@interface InlineTestSymbols : LineTestSymbols
+@end
+@implementation InlineTestSymbols
+- (NSArray *) expandedSymbolsForStack: (uint32_t)stack
+{
+  NSMutableArray *frames = [NSMutableArray array];
+  for (NSString *name in (stack == 1 ? @[@"accessor", @"middle", @"caller"] : @[@"caller"]))
+    {
+      GSPSymbol *symbol = [GSPSymbol new];
+      symbol.name = name; symbol.imagePath = @"/fixture/app";
+      symbol.isInline = ![name isEqual: @"caller"];
+      symbol.address = stack == 1 ? 100 : 200;
+      symbol.sourceLocation = stack == 1 ? @"/fixture/work.c:10" : @"/fixture/work.c:20";
+      [frames addObject: symbol];
+    }
+  return frames;
+}
+@end
+@interface InlineTestProcess : GSPProcess
+@end
+@implementation InlineTestProcess
+- (GSPSymbolicator *) symbolicator
+{
+  return [[InlineTestSymbols alloc] initWithProcess: self];
+}
+@end
+
 @interface GSPerformanceTests : XCTestCase
 @end
 
@@ -382,7 +452,7 @@ child(GSPCallTreeNode *n, NSString *name)
   XCTAssertEqual([GSPComparison compare: t with: t kind: GSPCompareCPUCallPaths].count, (NSUInteger)0);
 }
 
-- (void) testComparisonExcludesPartialSignpostsAndLaterLeaks
+- (void) testComparisonClipsSignpostsAndBoundsLaterLeaks
 {
   TraceBuilder *b = named_builder();
   [b string: 1 value: "Work"]; [b string: 2 value: "PointsOfInterest"];
@@ -397,6 +467,9 @@ child(GSPCallTreeNode *n, NSString *name)
     with: t start: b.start end: b.start + 7 * MS kind: GSPCompareSignposts];
   XCTAssertEqual(rows.count, (NSUInteger)1);
   XCTAssertEqualWithAccuracy([(GSPComparisonRow *)rows[0] after], .003, .000001);
+  XCTAssertEqualWithAccuracy([(GSPComparisonRow *)rows[0] before], .002, .000001);
+  XCTAssertEqual([(GSPComparisonRow *)rows[0] beforeCount], (uint64_t)1);
+  XCTAssertEqual([(GSPComparisonRow *)rows[0] afterCount], (uint64_t)2);
   rows = [GSPComparison compare: t start: b.start end: b.start + 3 * MS
     with: t start: b.start end: b.start + 7 * MS kind: GSPCompareLeaks];
   XCTAssertEqual(rows.count, (NSUInteger)1);
@@ -612,6 +685,64 @@ child(GSPCallTreeNode *n, NSString *name)
   XCTAssertNil(child(focus.root, @"main"));
 }
 
+- (void) testRecursiveTopRetainsLeafSelfWeight
+{
+  TraceBuilder *builder = named_builder();
+  uint64_t frames[] = { A_RECURSE + 0x10, A_RECURSE + 0x20, A_MAIN + 0x10 };
+  [builder sampleAt: builder.start + MS tid: 4242 kind: GSP_SAMPLE_CPU weight: 9 frames: frames count: 3];
+  GSPTrace *trace = [self traceFrom: builder name: @"recursive-top-self" instruments: nil];
+  GSPCallTree *tree = [GSPCallTree cpuTreeForProcess: trace.targetProcess start: 0 end: 0
+    threads: nil options: GSPCallTreeTopFunctions];
+  XCTAssertEqual(child(tree.root, @"recurse").selfWeight, (uint64_t)9);
+  XCTAssertEqual(child(tree.root, @"recurse").totalWeight, (uint64_t)9);
+}
+
+- (void) testInlineChainsChargeSelfOnlyToInnermostFrame
+{
+  GSPCallTree *tree = [[GSPCallTree alloc] initWithProcess: [InlineTestProcess new]];
+  GSPWeightedStack input[] = { { 1, 1, 3 }, { 2, 1, 7 } };
+  [tree buildFromStacks: input count: 2];
+  GSPCallTreeNode *caller = child(tree.root, @"caller");
+  GSPCallTreeNode *middle = child(caller, @"middle [inline]");
+  GSPCallTreeNode *accessor = child(middle, @"accessor [inline]");
+  XCTAssertEqual(caller.totalWeight, (uint64_t)10);
+  XCTAssertEqual(caller.selfWeight, (uint64_t)7);
+  XCTAssertEqual(middle.selfWeight, (uint64_t)0);
+  XCTAssertEqual(accessor.selfWeight, (uint64_t)3);
+  XCTAssertTrue(accessor.symbol.isInline);
+  tree.options = GSPCallTreeTopFunctions;
+  [tree rebuild];
+  XCTAssertEqual(child(tree.root, @"accessor [inline]").selfWeight, (uint64_t)3);
+  XCTAssertEqual(child(tree.root, @"caller").selfWeight, (uint64_t)7);
+  tree.options |= GSPCallTreeBySourceLine;
+  [tree rebuild];
+  uint64_t selfTotal = 0;
+  for (GSPCallTreeNode *node in tree.root.children) selfTotal += node.selfWeight;
+  XCTAssertEqual(selfTotal, tree.totalWeight);
+}
+
+- (void) testPerLineSelfAttributionPreservesWeights
+{
+  GSPProcess *process = [LineTestProcess new];
+  GSPWeightedStack samples[] = { { 1, 1, 3 }, { 2, 1, 7 } };
+  GSPCallTree *tree = [[GSPCallTree alloc] initWithProcess: process];
+  tree.options = GSPCallTreeTopFunctions | GSPCallTreeBySourceLine;
+  [tree buildFromStacks: samples count: 2];
+  XCTAssertEqual(tree.totalWeight, (uint64_t)10);
+  XCTAssertEqual(tree.root.children.count, (NSUInteger)2);
+  for (GSPCallTreeNode *node in tree.root.children)
+    XCTAssertEqual(node.selfWeight, [node.symbol.sourceLocation hasSuffix: @":10"] ? (uint64_t)3 : (uint64_t)7);
+  GSPWeightedStack bytes[] = { { 1, 1, 40 }, { 2, 1, 60 } };
+  [tree buildFromStacks: bytes count: 2];
+  XCTAssertEqual(tree.totalWeight, (uint64_t)100);
+  for (GSPCallTreeNode *node in tree.root.children)
+    XCTAssertEqual(node.selfWeight, [node.symbol.sourceLocation hasSuffix: @":10"] ? (uint64_t)40 : (uint64_t)60);
+  tree.options = GSPCallTreeTopFunctions;
+  [tree rebuild];
+  XCTAssertEqual(tree.root.children.count, (NSUInteger)1);
+  XCTAssertEqual(((GSPCallTreeNode *)tree.root.children[0]).selfWeight, (uint64_t)100);
+}
+
 - (void) testCallTreeGroupsRepeatedStacks
 {
   /* The tree adds up the samples of each stack before walking it: counts,
@@ -672,6 +803,144 @@ child(GSPCallTreeNode *n, NSString *name)
   GSPCallTreeNode *rec = child(child(flat.root, @"main"), @"recurse");
   XCTAssertEqual(rec.selfWeight, (uint64_t)2);
   XCTAssertEqual([rec.children count], (NSUInteger)0);
+}
+
+- (void) testDisplayAnalysisCorrelatesEventsAndSeparatesNestedViewWork
+{
+  DisplayTestProcess *process = [DisplayTestProcess new];
+  process.displayMain = [GSPThreadInfo new]; process.displayMain.tid = 1;
+  GSPSignpost *open = display_post(@"view-display", @"Open", 70, 100); open.isOpen = YES;
+  GSPSignpost *worker = display_post(@"display-pass", @"Worker", 50, 60); worker.tid = 2;
+  GSPSignpost *diagnostic = display_post(@"diagnostic", @"hooks-installed", 0, 0);
+  diagnostic.beginMessage = @"v1 overrides=2";
+  process.displayPosts = @[diagnostic, display_post(@"event-handling", @"Event", 1, 3),
+    display_post(@"event-handling", @"Event", 2, 4), display_post(@"invalidation", @"Parent", 5, 5),
+    display_post(@"display-pass", @"Window", 10, 30), display_post(@"view-display", @"Parent", 12, 28),
+    display_post(@"view-display", @"Child", 15, 20), display_post(@"display-pass", @"Window", 35, 38),
+    display_post(@"view-display", @"Parent", 36, 37), display_post(@"event-handling", @"Event", 40, 41), worker, open];
+  GSPDisplayAnalysis *analysis = [[GSPDisplayAnalysis alloc] initWithProcess: process from: 0 to: 100 threads: nil];
+  GSPDisplayAnalysis *whole = [[GSPDisplayAnalysis alloc] initWithProcess: process from: 0 to: 0 threads: nil];
+  XCTAssertEqual(whole.latencies.count, analysis.latencies.count);
+  XCTAssertEqualObjects(analysis.hookStatus, @"installed");
+  XCTAssertEqual(analysis.latencies.count, (NSUInteger)2);
+  XCTAssertEqual([analysis.latencyStatistics[@"p50_ns"] unsignedLongLongValue], (uint64_t)28);
+  XCTAssertEqual([analysis.latencyStatistics[@"p95_ns"] unsignedLongLongValue], (uint64_t)29);
+  XCTAssertEqual([analysis.unattributedStatistics[@"count"] unsignedLongLongValue], (uint64_t)1);
+  XCTAssertEqual(analysis.eventsWithoutPaint, (NSUInteger)1);
+  XCTAssertEqual(analysis.incompleteIntervals, (NSUInteger)1);
+  XCTAssertEqual(analysis.overrideCount, (NSUInteger)2);
+  NSDictionary *parent = analysis.viewClasses.firstObject;
+  XCTAssertEqualObjects(parent[@"class"], @"Parent");
+  XCTAssertEqual([parent[@"inclusive_ns"] unsignedLongLongValue], (uint64_t)17);
+  XCTAssertEqual([parent[@"exclusive_ns"] unsignedLongLongValue], (uint64_t)12);
+  XCTAssertEqual([parent[@"display_calls"] unsignedLongLongValue], (uint64_t)2);
+  XCTAssertEqualWithAccuracy([parent[@"requested_area"] doubleValue], 128, .001);
+  XCTAssertEqual([analysis.latencies[0][@"invalidations"] unsignedLongLongValue], (uint64_t)1);
+  XCTAssertEqual([analysis.latencies[0][@"view_display_calls"] unsignedLongLongValue], (uint64_t)2);
+  XCTAssertEqual([analysis.passes[0][@"view_display_calls"] unsignedLongLongValue], (uint64_t)2);
+  GSPDisplayAnalysis *workerOnly = [[GSPDisplayAnalysis alloc] initWithProcess: process from: 0 to: 100 threads: [NSSet setWithObject: @2]];
+  XCTAssertEqual(workerOnly.latencies.count, (NSUInteger)0);
+  XCTAssertEqual(workerOnly.passes.count, (NSUInteger)1);
+  GSPDisplayAnalysis *selection = [[GSPDisplayAnalysis alloc] initWithProcess: process from: 11 to: 25 threads: nil];
+  XCTAssertEqual(selection.latencies.count, (NSUInteger)0);
+  XCTAssertEqual(selection.passes.count, (NSUInteger)0);
+  XCTAssertEqual(selection.incompleteIntervals, (NSUInteger)1);
+  XCTAssertEqualObjects(selection.viewClasses[0][@"class"], @"Child");
+}
+
+- (void) testSignpostRollupsIncludeNestedWorkAndExclusiveSelf
+{
+  TraceBuilder *b = named_builder();
+  [b string: 1 value: "Style"]; [b string: 2 value: "Phases"];
+  [b string: 3 value: "Layout"]; [b string: 4 value: "Draw"];
+  [b string: 5 value: "Tick"]; [b string: 6 value: "Open"];
+  [b string: 7 value: "Ghost"]; [b string: 8 value: "Zero"];
+  uint64_t base = b.start;
+  for (NSArray *span in @[@[@1,@11,@1,@1], @[@3,@8,@3,@2], @[@4,@6,@4,@3], @[@12,@16,@1,@4], @[@19,@19,@8,@5]])
+    {
+      [b signpostAt: base + [span[0] unsignedLongLongValue] * MS kind: GSP_SIGNPOST_BEGIN
+        spid: [span[3] unsignedLongLongValue] name: [span[2] unsignedIntValue] category: 2 message: NULL];
+      [b signpostAt: base + [span[1] unsignedLongLongValue] * MS kind: GSP_SIGNPOST_END
+        spid: [span[3] unsignedLongLongValue] name: [span[2] unsignedIntValue] category: 2 message: NULL];
+    }
+  [b signpostAt: base + 5 * MS kind: GSP_SIGNPOST_EVENT spid: 0 name: 5 category: 2 message: NULL];
+  [b signpostAt: base + 17 * MS kind: GSP_SIGNPOST_BEGIN spid: 6 name: 6 category: 2 message: NULL];
+  [b signpostAt: base + 18 * MS kind: GSP_SIGNPOST_END spid: 99 name: 7 category: 2 message: NULL];
+  uint64_t stack[] = { A_MAIN + 0x10 };
+  for (NSArray *sample in @[@[@2,@4242,@2], @[@5,@4242,@3], @[@5,@5000,@7], @[@7,@4242,@5], @[@9,@5000,@11], @[@14,@4242,@17]])
+    [b sampleAt: base + [sample[0] unsignedLongLongValue] * MS tid: [sample[1] unsignedIntValue]
+      kind: GSP_SAMPLE_CPU weight: [sample[2] unsignedIntValue] frames: stack count: 1];
+  [b sampleAt: base + 5 * MS tid: 4242 kind: GSP_SAMPLE_WALL weight: 100 frames: stack count: 1];
+  uint64_t address = 0x10000;
+  for (NSArray *allocation in @[@[@2,@10], @[@5,@20], @[@5,@30], @[@7,@40], @[@9,@50], @[@14,@70], @[@18,@80]])
+    { [b allocAt: base + [allocation[0] unsignedLongLongValue] * MS address: address size: [allocation[1] unsignedLongLongValue] stack: 0]; address += 4096; }
+  [b end: base + 20 * MS];
+  GSPTrace *trace = [self traceFrom: b name: @"signpost-rollups" instruments: @[@"allocations", @"time-profiler"]];
+  GSPSignpostRollupAnalysis *all = [[GSPSignpostRollupAnalysis alloc] initWithTrace: trace
+    process: trace.targetProcess start: 0 end: 0 threads: nil exclusive: NO];
+  GSPSignpostRollup *style = nil;
+  for (GSPSignpostRollup *row in all.rows) if ([row.name isEqual: @"Style"]) style = row;
+  XCTAssertNotNil(style);
+  XCTAssertEqual(style.count, (uint64_t)2);
+  XCTAssertEqual(style.totalNS, 14 * MS);
+  XCTAssertEqual(style.p50NS, 4 * MS); XCTAssertEqual(style.p95NS, 10 * MS);
+  XCTAssertEqualWithAccuracy(style.cpuAllMilliseconds, 45, .001);
+  XCTAssertEqualWithAccuracy(style.cpuOwnMilliseconds, 27, .001);
+  XCTAssertEqual(style.allocationCount, (uint64_t)6); XCTAssertEqual(style.allocationBytes, (uint64_t)220);
+  XCTAssertEqualObjects(style.eventCounts[@"Tick"], @1);
+  XCTAssertEqual(all.unmatchedEndCount, (uint64_t)1); XCTAssertEqual(all.truncatedCount, (uint64_t)1);
+  XCTAssertEqual(trace.targetProcess.unmatchedSignpostEnds.count, (NSUInteger)1);
+  GSPSignpostRollupAnalysis *own = [[GSPSignpostRollupAnalysis alloc] initWithTrace: trace
+    process: trace.targetProcess start: 0 end: 0 threads: nil exclusive: YES];
+  for (GSPSignpostRollup *row in own.rows) if ([row.name isEqual: @"Style"]) style = row;
+  XCTAssertEqual(style.totalNS, 9 * MS); XCTAssertEqual(style.p95NS, 5 * MS);
+  XCTAssertEqualWithAccuracy(style.cpuAllMilliseconds, 30, .001); XCTAssertEqualWithAccuracy(style.cpuOwnMilliseconds, 19, .001);
+  XCTAssertEqual(style.allocationCount, (uint64_t)3); XCTAssertEqual(style.allocationBytes, (uint64_t)130);
+  XCTAssertEqual(style.eventCounts.count, (NSUInteger)0);
+  GSPSignpostRollupAnalysis *clipped = [[GSPSignpostRollupAnalysis alloc] initWithTrace: trace
+    process: trace.targetProcess start: base + 4 * MS end: base + 10 * MS threads: nil exclusive: NO];
+  XCTAssertEqual(clipped.clippedCount, (uint64_t)2);
+  for (GSPSignpostRollup *row in clipped.rows) if ([row.name isEqual: @"Style"]) style = row;
+  XCTAssertEqual(style.totalNS, 6 * MS); XCTAssertEqual(style.allocationBytes, (uint64_t)140);
+}
+
+- (void) testSignpostMarkersAtRecordingEndRemainVisible
+{
+  TraceBuilder *builder = named_builder();
+  [builder string: 1 value: "OpenAtEnd"]; [builder string: 2 value: "Phases"];
+  [builder string: 3 value: "ZeroAtEnd"];
+  uint64_t time = builder.start + MS;
+  [builder signpostAt: time kind: GSP_SIGNPOST_BEGIN spid: 1 name: 1 category: 2 message: NULL];
+  [builder signpostAt: time kind: GSP_SIGNPOST_BEGIN spid: 2 name: 3 category: 2 message: NULL];
+  [builder signpostAt: time kind: GSP_SIGNPOST_END spid: 2 name: 3 category: 2 message: NULL];
+  [builder end: time];
+  GSPTrace *trace = [self traceFrom: builder name: @"signpost-recording-edge" instruments: nil];
+  GSPSignpostRollupAnalysis *analysis = [[GSPSignpostRollupAnalysis alloc] initWithTrace: trace
+    process: trace.targetProcess start: 0 end: 0 threads: nil exclusive: NO];
+  XCTAssertEqual(analysis.rows.count, (NSUInteger)2);
+  XCTAssertEqual(analysis.truncatedCount, (uint64_t)1);
+  XCTAssertEqual(analysis.unmatchedEndCount, (uint64_t)0);
+  for (GSPSignpostRollup *row in analysis.rows)
+    { XCTAssertEqual(row.count, (uint64_t)1); XCTAssertEqual(row.totalNS, (uint64_t)0); }
+}
+
+- (void) testSignpostRollupNearestRankTail
+{
+  TraceBuilder *builder = named_builder();
+  [builder string: 1 value: "Frame"]; [builder string: 2 value: "Phases"];
+  for (unsigned i = 0; i < 20; i++)
+    {
+      uint64_t start = builder.start + (i * 20 + 1) * MS;
+      [builder signpostAt: start kind: GSP_SIGNPOST_BEGIN spid: i + 1 name: 1 category: 2 message: NULL];
+      [builder signpostAt: start + (i == 19 ? 10 : 1) * MS kind: GSP_SIGNPOST_END spid: i + 1 name: 1 category: 2 message: NULL];
+    }
+  [builder end: builder.start + 500 * MS];
+  GSPTrace *trace = [self traceFrom: builder name: @"signpost-tail" instruments: nil];
+  GSPSignpostRollupAnalysis *analysis = [[GSPSignpostRollupAnalysis alloc] initWithTrace: trace
+    process: trace.targetProcess start: 0 end: 0 threads: nil exclusive: NO];
+  GSPSignpostRollup *row = analysis.rows[0];
+  XCTAssertEqual(row.count, (uint64_t)20); XCTAssertEqual(row.p95NS, MS);
+  XCTAssertEqual(row.maxNS, 10 * MS); XCTAssertEqual(row.totalNS, 29 * MS);
 }
 
 - (void) testSignpostMatching
@@ -1850,6 +2119,49 @@ child(GSPCallTreeNode *n, NSString *name)
   XCTAssertNil([out objectForKey: @"APPIMAGE"]);
   XCTAssertEqualObjects([out objectForKey: @"GSP_OUTPUT"], @"/t.gstrace");
   XCTAssertEqualObjects([out objectForKey: @"HOME"], @"kept");
+}
+
+- (void) testAllocatorFallbackSamplesAreCountedOnlyWhenRecorded
+{
+  const uint64_t frames[] = { 0x1000, 0x2000 };
+  TraceBuilder *b = [[TraceBuilder alloc] initWithPID: 51];
+  [b allocatorFallbackStream];
+  [b thread: 51 name: "main" main: YES at: b.start];
+  [b sampleAt: b.start + 1 tid: 51 kind: GSP_SAMPLE_CPU weight: 1 frames: frames count: 2];
+  [b sampleAt: b.start + 2 tid: 51 kind: GSP_SAMPLE_CPU weight: 1
+        flags: GSP_FRAMES_FP_FALLBACK frames: frames count: 2];
+  [b sampleAt: b.start + 3 tid: 51 kind: GSP_SAMPLE_WALL weight: 1
+        flags: GSP_FRAMES_TRUNCATED frames: frames count: 2];
+  [b end: b.start + 4];
+  NSError *error = nil;
+  GSPTrace *trace = [GSPTrace traceWithPath: [b writeBundleNamed: @"fallback-flags" instruments: @[]]
+                                      error: &error];
+  XCTAssertNotNil(trace, @"%@", error);
+  XCTAssertTrue(trace.targetProcess.allocatorFallbackRecorded);
+  XCTAssertEqual(trace.targetProcess.allocatorFallbackSampleCount, (NSUInteger)1);
+  XCTAssertEqual(trace.targetProcess.signalSampleCount, (NSUInteger)3);
+
+  TraceBuilder *none = [[TraceBuilder alloc] initWithPID: 52];
+  [none allocatorFallbackStream];
+  [none thread: 52 name: "main" main: YES at: none.start];
+  [none sampleAt: none.start + 1 tid: 52 kind: GSP_SAMPLE_CPU weight: 1 frames: frames count: 2];
+  [none sampleAt: none.start + 2 tid: 52 kind: GSP_SAMPLE_CPU weight: 1 frames: frames count: 2];
+  [none end: none.start + 3];
+  trace = [GSPTrace traceWithPath: [none writeBundleNamed: @"fallback-zero" instruments: @[]]
+                            error: &error];
+  XCTAssertNotNil(trace, @"%@", error);
+  XCTAssertTrue(trace.targetProcess.allocatorFallbackRecorded);
+  XCTAssertEqual(trace.targetProcess.allocatorFallbackSampleCount, (NSUInteger)0);
+  XCTAssertEqual(trace.targetProcess.signalSampleCount, (NSUInteger)2);
+
+  TraceBuilder *old = [[TraceBuilder alloc] initWithPID: 53];
+  [old thread: 53 name: "main" main: YES at: old.start];
+  [old sampleAt: old.start + 1 tid: 53 kind: GSP_SAMPLE_CPU weight: 1 frames: frames count: 2];
+  [old end: old.start + 2];
+  trace = [GSPTrace traceWithPath: [old writeBundleNamed: @"fallback-unrecorded" instruments: @[]]
+                            error: &error];
+  XCTAssertNotNil(trace, @"%@", error);
+  XCTAssertFalse(trace.targetProcess.allocatorFallbackRecorded);
 }
 
 - (void) testThreadStatesKeepPollCountsAndLegacyHeader
