@@ -8,7 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-static volatile double sink;
+/* One accumulator per thread, a cache line apart, so the two threads'
+   sink += never race and the printed result is exact.  */
+static struct { volatile double value; char pad[64 - sizeof(double)]; } sink[2];
 
 __attribute__((noinline)) double
 spin_inner(int n)
@@ -20,10 +22,10 @@ spin_inner(int n)
 }
 
 __attribute__((noinline)) void
-spin_rounds(int rounds)
+spin_rounds(int slot, int rounds)
 {
   for (int i = 0; i < rounds; i++)
-    sink += spin_inner(400000);
+    sink[slot].value += spin_inner(400000);
 }
 
 static int scale = 1;
@@ -31,7 +33,7 @@ static int scale = 1;
 static void *
 worker(void *arg)
 {
-  spin_rounds(300 * scale);
+  spin_rounds(1, 300 * scale);
   return arg;
 }
 
@@ -55,16 +57,16 @@ main(int argc, char **argv)
              signpost call after the agent is loaded, independent of CPU speed. */
           for (int batch = 0; batch < 10 * scale; batch++)
             {
-              spin_rounds(10);
+              spin_rounds(0, 10);
               os_signpost_event_emit(log, OS_SIGNPOST_ID_EXCLUSIVE,
                                     "AttachHeartbeat", "batch %d", batch);
             }
         }
       else
-        spin_rounds(100 * scale);
+        spin_rounds(0, 100 * scale);
       os_signpost_interval_end(log, id, "Round", "%s", "");
     }
   pthread_join(t, NULL);
-  printf("spin %f\n", sink);
+  printf("spin %f\n", sink[0].value + sink[1].value);
   return 0;
 }
