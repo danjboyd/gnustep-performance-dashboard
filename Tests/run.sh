@@ -267,6 +267,17 @@ check "run-set diff against itself passes the gate" "'$GSTRACE' diff '$OUT/repea
 record repeat-two --repeat 2 --warmup 0 --instrument time-profiler --launch "$OUT/cburn"
 "$GSTRACE" diff "$OUT/repeat-a.gstrace" "$OUT/repeat-two.gstrace" --fail-above 5 >/dev/null 2>&1
 check "run-set gate with under 3 usable runs exits 3" "[ $? = 3 ]"
+# --force over an existing run set: re-recorded with fewer runs and another
+# workload, nothing of the old set may survive (no runs/3, a new identifier
+# in RunSet.plist and in every run, every run slowed).
+rm -rf "$OUT/repeat-force.gstrace"
+"$GSTRACE" record --repeat 3 --warmup 0 --instrument time-profiler -o "$OUT/repeat-force.gstrace" \
+  --launch "$OUT/cburn" >"$OUT/repeat-force-1.log" 2>&1
+"$GSTRACE" record --repeat 2 --warmup 0 --instrument time-profiler -o "$OUT/repeat-force.gstrace" --force \
+  --env PD_CBURN_SLOWDOWN_PERCENT=25 --launch "$OUT/cburn" >"$OUT/repeat-force-2.log" 2>&1
+check "--force over a run set replaces every run, the set plist and the identifier" \
+  "python3 '$ROOT/Tests/runset-force-check.py' '$OUT/repeat-force.gstrace' '$OUT/repeat-force-1.log' \
+     '$OUT/repeat-force-2.log' 2 PD_CBURN_SLOWDOWN_PERCENT"
 "$GSTRACE" record --repeat 2 --attach $$ >/dev/null 2>"$OUT/repeat-attach.err"
 check "--repeat with --attach is a usage error (exit 2) that says why" \
   "[ $? = 2 ] && grep -q 'needs --launch' '$OUT/repeat-attach.err'"
@@ -506,6 +517,12 @@ check "export collapsed --table allocations: stacks weighted by allocated bytes"
 check "collapsed allocation bytes add up to the CSV's allocation sizes" \
   "[ \"\$(awk '{s+=\$NF} END {print s}' '$OUT/allocstorm.folded')\" = \"\$(awk -F, 'NR>1 {s+=\$4} END {print s}' '$OUT/allocstorm.csv')\" ]"
 check "allocations CSV has one row per allocation, attributed to its site" "[ \$(grep -c ',make_[a-z]*$' '$OUT/allocstorm.csv') = 300000 ]"
+# export -o over an existing file replaces all of it (Windows rename does not
+# replace; the Linux path must keep doing so) and leaves no partial file.
+printf 'stale export that must not survive\n%.0s' $(seq 1 20000) >"$OUT/allocstorm-replace.csv"
+"$GSTRACE" export "$OUT/allocstorm.gstrace" --format csv --table allocations -o "$OUT/allocstorm-replace.csv" 2>/dev/null
+check "export -o over an existing file replaces it with the new export, no partial left" \
+  "cmp -s '$OUT/allocstorm.csv' '$OUT/allocstorm-replace.csv' && ! ls '$OUT'/.allocstorm-replace.csv.partial-* >/dev/null 2>&1"
 rm -f "$OUT/allocstorm-cpu.folded"
 "$GSTRACE" export "$OUT/allocstorm.gstrace" --format collapsed -o "$OUT/allocstorm-cpu.folded" \
   2>"$OUT/allocstorm-cpu.err"
