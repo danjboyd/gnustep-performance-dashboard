@@ -632,6 +632,25 @@ for f in chrome speedscope; do
 done
 "$GSTRACE" export "$OUT/cburn.gstrace" --format collapsed -o "$OUT/cburn.folded" 2>/dev/null
 check "export collapsed has hot_inner stacks" "grep -q 'hot_outer;hot_inner ' '$OUT/cburn.folded'"
+# Frames in an unexported function of a library with only .dynsym are
+# located by the nearest preceding export, marked "~" as approximate.
+for v in plain stripped; do
+  mkdir -p "$OUT/dynsym-$v"
+  cc -O2 -g -fno-omit-frame-pointer -fno-toplevel-reorder -fPIC -shared "$ROOT/Tests/fixtures/dynsym-only.c" \
+    -o "$OUT/dynsym-$v/libdynsymfix.so" || exit 1
+  [ $v = stripped ] && strip --strip-all "$OUT/dynsym-$v/libdynsymfix.so"
+  cc -O2 -DDYNSYM_MAIN "$ROOT/Tests/fixtures/dynsym-only.c" -o "$OUT/dynsym-$v/dynmain" \
+    -L"$OUT/dynsym-$v" -ldynsymfix -Wl,-rpath,"$OUT/dynsym-$v" || exit 1
+  record dynsym-$v --instrument time-profiler --launch "$OUT/dynsym-$v/dynmain" 300
+done
+check "with .symtab, an unexported function keeps its exact name" \
+  "'$GSTRACE' report '$OUT/dynsym-plain.gstrace' top --limit 1 2>/dev/null | grep -q ' hidden_spin  (libdynsymfix.so)'"
+check ".dynsym only: an unexported function is named ~<nearest export>+0x<offset>" \
+  "'$GSTRACE' report '$OUT/dynsym-stripped.gstrace' top --limit 1 2>/dev/null | grep -q ' ~dyn_first+0x20  (libdynsymfix.so)'"
+"$GSTRACE" symbolicate "$OUT/dynsym-stripped.gstrace" --embed >/dev/null 2>&1
+check "the ~ name survives symbol embedding and still counts as unresolved" \
+  "'$GSTRACE' report '$OUT/dynsym-stripped.gstrace' top --limit 1 2>/dev/null | grep -q ' ~dyn_first+0x' && '$GSTRACE' info '$OUT/dynsym-stripped.gstrace' 2>/dev/null | grep -A3 -i 'unresolved' | grep -q libdynsymfix"
+
 # Allocation exports at scale: folded allocation stacks, streamed CSV.
 cc -O2 -g -fno-omit-frame-pointer "$ROOT/Tests/fixtures/allocstorm.c" -o "$OUT/allocstorm" || exit 1
 record allocstorm --template Allocations --launch "$OUT/allocstorm" 300000 4

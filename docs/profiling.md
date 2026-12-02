@@ -233,6 +233,17 @@ and image-name/hex-offset label forms against the recorded image/address,
 including a zero return address, without treating an arbitrary function-name
 `+0x` suffix as unresolved. It does not fetch symbols or rewrite trace files.
 
+When an image has no `.symtab` and no debug file, only exported functions
+are named from `.dynsym`. A frame in an unexported function (common in
+Debian's libc) is then labelled with the nearest exported function that starts
+before it, as `~export+0xN`, where N is the offset of the frame's function
+from that export (or of the address, when function boundaries are unknown).
+The `~` means "located by", not "is": the frame is in an unnamed function
+somewhere after `export`, and it still counts as unresolved in
+`--symbol-summary`. Exports more than 256 KiB away are not used. Nothing is
+fetched over the network (no debuginfod); installing the distribution's debug
+symbols gives exact names.
+
 ## Blocked Linux wall attribution (development)
 
 Opt-in x86_64 cooperative caller stacks and explicit partial syscall leaves

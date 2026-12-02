@@ -49,6 +49,7 @@ typedef struct elf_sym
 + (GSPELFFile *) fileAtPath: (NSString *)path;
 + (GSPELFFile *) fileAtPath: (NSString *)path expectedBuildID: (NSData *)expected;
 - (const elf_sym *) symbolFor: (uint64_t)vaddr;
+- (const elf_sym *) precedingExportedSymbol: (uint64_t)vaddr;
 - (NSString *) nameOf: (const elf_sym *)s;
 @end
 
@@ -603,6 +604,25 @@ file_stamp(NSString *path)
   return s;
 }
 
+/* For an image with only .dynsym (no .symtab, no debug file): the nearest
+   exported function starting at or before vaddr, within 256 KiB.  Only a
+   locator for an unexported function; callers mark the name with "~". */
+- (const elf_sym *) precedingExportedSymbol: (uint64_t)vaddr
+{
+  if (hasSymtab || isPE || count == 0 || vaddr < syms[0].start)
+    return NULL;
+  NSUInteger lo = 0, hi = count;
+  while (hi - lo > 1)
+    {
+      NSUInteger mid = (lo + hi) / 2;
+      if (syms[mid].start <= vaddr)
+        lo = mid;
+      else
+        hi = mid;
+    }
+  return vaddr - syms[lo].start < 256 * 1024 ? &syms[lo] : NULL;
+}
+
 - (NSString *) nameOf: (const elf_sym *)s
 {
   return [NSString stringWithUTF8String: (const char *)[names bytes] + s->name];
@@ -927,6 +947,15 @@ embeddedFallback(NSString *name, uint64_t address, GSPImage *image)
   if ([name isEqual: [NSString stringWithFormat: @"0x%llx",
                       (unsigned long long)address]])
     return YES;
+  /* "~export+0xN": located by the nearest export, still unresolved.  No
+     demangled name starts with "~" (destructors read "A::~A()"). */
+  NSRange plus = [name rangeOfString: @"+0x" options: NSBackwardsSearch];
+  if ([name hasPrefix: @"~"] && plus.location != NSNotFound && plus.location > 1
+      && NSMaxRange(plus) < [name length]
+      && [[name substringFromIndex: NSMaxRange(plus)] rangeOfCharacterFromSet:
+           [[NSCharacterSet characterSetWithCharactersInString: @"0123456789abcdefABCDEF"] invertedSet]].location
+         == NSNotFound)
+    return YES;
   if (image == nil || address < image.base)
     return NO;
   NSString *prefix = [image.name stringByAppendingString: @"+0x"];
@@ -1022,10 +1051,13 @@ embeddedFallback(NSString *name, uint64_t address, GSPImage *image)
             name = [GSPSymbolicator demangle: [elf nameOf: es]];
           else
             {
-              name = [NSString stringWithFormat: @"%@+0x%llx", image.name,
-                               (unsigned long long)fstart];
+              const elf_sym *near = [elf precedingExportedSymbol: fstart];
+              name = near
+                ? [NSString stringWithFormat: @"~%@+0x%llx", [GSPSymbolicator demangle: [elf nameOf: near]],
+                     (unsigned long long)(fstart - near->start)]
+                : [NSString stringWithFormat: @"%@+0x%llx", image.name, (unsigned long long)fstart];
               start = fabs_;
-              sym.isUnknown = YES;
+              sym.isUnknown = YES;   /* "~": located by the nearest export, not named */
             }
         }
       else
@@ -1043,6 +1075,13 @@ embeddedFallback(NSString *name, uint64_t address, GSPImage *image)
             }
           if (name == nil && es != NULL)
             name = [GSPSymbolicator demangle: [elf nameOf: es]];
+          const elf_sym *near = name == nil && image != nil ? [elf precedingExportedSymbol: address - image.base] : NULL;
+          if (near)
+            {
+              name = [NSString stringWithFormat: @"~%@+0x%llx", [GSPSymbolicator demangle: [elf nameOf: near]],
+                (unsigned long long)(address - image.base - near->start)];
+              sym.isUnknown = YES;
+            }
         }
     }
 

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Frames in unexported functions of libraries with only `.dynsym`, such as
+  Debian's libc without debug symbols, are labelled `~export+0xN` after the
+  nearest preceding exported function instead of `libc.so.6+0x9a700`. The `~`
+  marks the name as approximate, and such frames still count as unresolved.
+  There is no network lookup.
 - With `--wall-threads blocked`, a thread's blocked time is split by what it
   waited for: lock, socket/poll, sleep, or other (anything unknown, including
   plain read/write). This uses the interposed wait or the leaf syscall. It
