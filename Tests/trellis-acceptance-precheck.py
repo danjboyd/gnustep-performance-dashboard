@@ -17,6 +17,18 @@ Run against real traces (gnustep-cssbox against Trellis):
 
 Each group is optional; give at least one. FILE may be a basename.
 
+The v0.1.10 plan's acceptance text, and invocations for it (names from the
+plan; the trace paths and file:line are cssbox's to fill in):
+
+  "TRStyleStorageForDirection shows as an inline frame under its real caller"
+    check --cpu-trace trellis-cpu.gstrace \
+          --inline TRStyleStorageForDirection --caller <its real caller>
+  "the 221 MiB "TRLayoutNode" allocation resolves to file:line"
+    check --alloc-trace trellis-alloc.gstrace --alloc-site <File.m>:<line>
+  "the 67-redraws-per-pass storm is visible directly in `report display`"
+    check --display-trace trellis-display.gstrace \
+          --storm-class <the storming view class> --min-invalidations 67
+
 Or check the checker on synthetic stand-ins (Tests/fixtures/acceptance-standin.c
 for 1 and 2, Tests/fixtures/display-cycle.m for 3), including negative
 controls that must fail:
