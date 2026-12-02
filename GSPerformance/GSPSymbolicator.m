@@ -1067,10 +1067,10 @@ embeddedFallback(NSString *name, uint64_t address, GSPImage *image)
             name = [GSPSymbolicator demangle: [elf nameOf: es]];
           else
             {
-              const elf_sym *near = [elf precedingExportedSymbol: fstart];
-              name = near
-                ? [NSString stringWithFormat: @"~%@+0x%llx", [GSPSymbolicator demangle: [elf nameOf: near]],
-                     (unsigned long long)(fstart - near->start)]
+              const elf_sym *nearest = [elf precedingExportedSymbol: fstart];
+              name = nearest
+                ? [NSString stringWithFormat: @"~%@+0x%llx", [GSPSymbolicator demangle: [elf nameOf: nearest]],
+                     (unsigned long long)(fstart - nearest->start)]
                 : [NSString stringWithFormat: @"%@+0x%llx", image.name, (unsigned long long)fstart];
               start = fabs_;
               sym.isUnknown = YES;   /* "~": located by the nearest export, not named */
@@ -1091,11 +1091,11 @@ embeddedFallback(NSString *name, uint64_t address, GSPImage *image)
             }
           if (name == nil && es != NULL)
             name = [GSPSymbolicator demangle: [elf nameOf: es]];
-          const elf_sym *near = name == nil && image != nil ? [elf precedingExportedSymbol: address - image.base] : NULL;
-          if (near)
+          const elf_sym *nearest = name == nil && image != nil ? [elf precedingExportedSymbol: address - image.base] : NULL;
+          if (nearest)
             {
-              name = [NSString stringWithFormat: @"~%@+0x%llx", [GSPSymbolicator demangle: [elf nameOf: near]],
-                (unsigned long long)(address - image.base - near->start)];
+              name = [NSString stringWithFormat: @"~%@+0x%llx", [GSPSymbolicator demangle: [elf nameOf: nearest]],
+                (unsigned long long)(address - image.base - nearest->start)];
               sym.isUnknown = YES;
             }
         }
