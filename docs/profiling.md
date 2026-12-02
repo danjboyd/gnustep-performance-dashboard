@@ -200,6 +200,14 @@ With a real 3% slowdown on top, abba bench reports +3.0% (noise 6.1) and
 fails `--fail-above 2`. An unpaired diff of the same runs passes
 `--fail-above 5`.
 
+The test suite's own noise check (`Tests/repeat-noise-check.sh`) gates on
+bench for this reason. cburn against itself must pass `--fail-above 10`.
+cburn with a 25% busy-loop slowdown must fail and measure at least +15%. The
+check also records three sequential run sets and logs their diff, without
+gating on it, as a record of how much the host drifts. On a laptop on the
+powersave governor, two sequential sets of the same workload differed by
+19.4%, and the 25% slowdown read −10.2%.
+
 On Linux, `gstrace record --launch` propagates a program's normal exit code.
 A recorder-requested time limit or user stop remains successful when the
 program exits successfully or terminates from the requested SIGTERM. If it

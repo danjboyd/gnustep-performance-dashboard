@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Tests: the repeat-noise check now gates on `gstrace bench` (abba,
+  paired) instead of sequential run sets. Its sequential-set diff is still
+  logged, but drift between sets does not fail it. On a laptop, two sets
+  of one workload drifted 19.4% and hid a 25% slowdown.
+
 - `report display`: each pass counts the invalidations on its thread since
   the previous pass ended, which it redraws; before, it counted only those
   during the pass, so passes driven by layout between them all showed 0. A

@@ -1,23 +1,30 @@
 #!/bin/bash
 # Tests/repeat-noise-check.sh - false-positive rate and negative control for
-# `record --repeat` + run-set `diff --fail-above`.
+# the paired comparison of `gstrace bench`, with sequential run sets kept as
+# evidence of the drift that comparison cancels.
 #
 #   bash Tests/repeat-noise-check.sh [iterations] [gstrace] [cburn] [outdir]
 #
-# Each iteration records two independent cburn run sets (--repeat 5, default
-# warm-up) and diffs them with --fail-above 10: that must pass (a fail is a
-# false positive).  It also records a set with a 25% busy-loop slowdown
-# (PD_CBURN_SLOWDOWN_PERCENT=25), which must fail with exit 1 at the same
-# threshold.  10% rather than 5%: sets recorded one after the other drift
-# (up to 3.8% on a quiet development host, more on shared CI runners), and
-# drift between sets is not part of the noise model.
-# The slowdown must also measure at least MIN_SLOWDOWN (15%) on the total:
-# a 25% slowdown that reads near 0% means the measurement, not the gate,
-# failed.  Each record log is checked too: cburn prints its result ("done N"),
-# which grows by exactly the slowdown, so a missed slowdown can be told apart
-# from an environment variable that never reached the target.
-# Prints one line per iteration and a summary; exits 0 only when there are
-# no false positives and every slowdown is caught and measured.
+# The gate, per iteration, is two `gstrace bench` runs (5 abba pairs, one
+# warm-up pair, --fail-above 10):
+#  - cburn against itself must pass (a fail is a false positive);
+#  - cburn against cburn with a 25% busy-loop slowdown
+#    (PD_CBURN_SLOWDOWN_PERCENT=25) must fail with exit 1, and the total must
+#    have grown by MIN_SLOWDOWN (15%) or more: a 25% slowdown that reads near
+#    0% means the measurement, not the gate, failed.
+# cburn prints its result ("done N"), which grows by exactly the slowdown, so
+# each bench's output also shows whether the slowdown reached every slowed
+# run and no other: a missed slowdown can be told apart from an environment
+# variable that never reached the target.
+#
+# Evidence only, not gated: it also records two cburn run sets and a slowed
+# set one after the other (record --repeat 5) and diffs them.  Drift between
+# sequential sets (heat, frequency scaling, other load) is not cancelled
+# there: on a laptop on the powersave governor two sets of the same workload
+# differed by 19.4% and the 25% slowdown read -10.2%.  Those lines show how
+# much this host drifts; only a recording error there fails the check.
+# Prints one line per iteration and a summary; exits 0 only when the bench
+# gate holds every time and nothing failed to record.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 N=${1:-10}
@@ -27,7 +34,16 @@ OUT=${4:-$ROOT/Tests/out/repeat-noise}
 FAIL_ABOVE=10
 MIN_SLOWDOWN=15
 SLOWDOWN=25
+PAIRS=5
+WARMUP=1
 mkdir -p "$OUT"
+
+bench() { # name after-command...  (before is always plain cburn)
+  local name=$1; shift
+  "$GSTRACE" bench --pairs "$PAIRS" --warmup "$WARMUP" --order abba --instrument time-profiler \
+    --kind cpu --fail-above "$FAIL_ABOVE" --force --output "$OUT/bench-$name" \
+    -- "$CBURN" --vs "$@" >"$OUT/bench-$name.txt" 2>"$OUT/bench-$name.err"
+}
 
 record_set() { # name [env...]
   local name=$1; shift
@@ -35,40 +51,52 @@ record_set() { # name [env...]
     "$@" --launch "$CBURN" >"$OUT/$name.record.log" 2>&1
 }
 
-# The distinct "done" values cburn printed in a record log (warm-up and runs).
-done_values() { awk '/^done / {print $2}' "$1" | sort -u; }
+# "<count> <value>" for each distinct result cburn printed, smallest first.
+done_counts() { awk '/^done / {print $2}' "$1" | sort -g | uniq -c | awk '{print $1, $2}'; }
+# The total row of a comparison: "before +-MAD -> after +-MAD, change%, noise n".
+total() { awk '/\(total\)$/ {print $1 $2 " +-" $3 $4 " -> " $5 $6 " +-" $7 $8 ", " $12 ", noise " $13; exit}' "$1"; }
+total_pct() { awk '/\(total\)$/ {sub(/%$/, "", $12); print $12; exit}' "$1"; }
 
+runs=$((2 * (PAIRS + WARMUP)))
 false_pos=0 missed=0 errors=0 unmeasured=0 undelivered=0
 for i in $(seq 1 "$N"); do
-  record_set a || { errors=$((errors + 1)); echo "iteration $i: recording a failed"; continue; }
-  record_set b || { errors=$((errors + 1)); echo "iteration $i: recording b failed"; continue; }
-  record_set slow --env PD_CBURN_SLOWDOWN_PERCENT=$SLOWDOWN \
-    || { errors=$((errors + 1)); echo "iteration $i: recording slow failed"; continue; }
-  "$GSTRACE" diff "$OUT/a.gstrace" "$OUT/b.gstrace" --fail-above "$FAIL_ABOVE" >"$OUT/same-$i.txt" 2>&1
-  same=$?
-  "$GSTRACE" diff "$OUT/a.gstrace" "$OUT/slow.gstrace" --fail-above "$FAIL_ABOVE" >"$OUT/slow-$i.txt" 2>&1
-  slow=$?
-  [ "$same" = 0 ] || false_pos=$((false_pos + 1))
-  [ "$slow" = 1 ] || missed=$((missed + 1))
-  total() { awk '/\(total\)$/ {print $1 $2 " +-" $3 $4 " -> " $5 $6 " +-" $7 $8 ", " $12 ", noise " $13; exit}' "$1"; }
-  echo "iteration $i: same exit=$same ($(total "$OUT/same-$i.txt")); slowdown exit=$slow ($(total "$OUT/slow-$i.txt"))"
-  # Did every slow run do SLOWDOWN% more work than every normal run?
-  normal=$(done_values "$OUT/a.record.log"); slowed=$(done_values "$OUT/slow.record.log")
-  if [ "$(printf '%s\n' "$normal" | wc -l)" != 1 ] || [ "$(printf '%s\n' "$slowed" | wc -l)" != 1 ] \
-     || [ "$(done_values "$OUT/b.record.log")" != "$normal" ] \
-     || ! awk -v n="$normal" -v s="$slowed" -v p="$SLOWDOWN" \
-          'BEGIN { exit !(n > 0 && s / n > 1 + p / 200 && s / n < 1 + 3 * p / 200) }'; then
+  bench same "$CBURN"; same=$?
+  bench slow /usr/bin/env PD_CBURN_SLOWDOWN_PERCENT=$SLOWDOWN "$CBURN"; slow=$?
+  case $same in 0) ;; 1) false_pos=$((false_pos + 1)) ;;
+    *) errors=$((errors + 1)); echo "iteration $i: bench same exited $same (see bench-same.err)" ;; esac
+  case $slow in 1) ;; 0) missed=$((missed + 1)) ;;
+    *) errors=$((errors + 1)); echo "iteration $i: bench slow exited $slow (see bench-slow.err)" ;; esac
+  echo "iteration $i: bench same exit=$same ($(total "$OUT/bench-same.txt")); bench slowdown exit=$slow ($(total "$OUT/bench-slow.txt"))"
+
+  # Same: every run printed one result.  Slow: half the runs printed that
+  # result and the other half SLOWDOWN% more.
+  same_counts=$(done_counts "$OUT/bench-same.txt"); slow_counts=$(done_counts "$OUT/bench-slow.txt")
+  if ! awk -v same="$same_counts" -v slow="$slow_counts" -v runs="$runs" -v p="$SLOWDOWN" 'BEGIN {
+         if (split(same, s, /[ \n]/) != 2 || s[1] != runs) exit 1
+         if (split(slow, w, /[ \n]/) != 4 || w[1] != runs / 2 || w[3] != runs / 2 || w[2] != s[2]) exit 1
+         exit !(s[2] > 0 && w[4] / s[2] > 1 + p / 200 && w[4] / s[2] < 1 + 3 * p / 200) }'; then
     undelivered=$((undelivered + 1))
-    echo "iteration $i: the slowdown did not reach every slow run (cburn results: normal [$normal], slow [$slowed])"
+    echo "iteration $i: the slowdown did not reach exactly the slowed runs (cburn results as count value:" \
+         "same [$(echo $same_counts)], slow [$(echo $slow_counts)], want $runs and $((runs / 2))+$((runs / 2)))"
   fi
-  # A slowdown that is caught must also measure: the total grew MIN_SLOWDOWN% or more.
-  pct=$(awk '/\(total\)$/ {sub(/%$/, "", $12); print $12; exit}' "$OUT/slow-$i.txt")
+  pct=$(total_pct "$OUT/bench-slow.txt")
   if ! awk -v x="${pct:-x}" -v m="$MIN_SLOWDOWN" 'BEGIN { exit !(x + 0 == x && x >= m) }'; then
     unmeasured=$((unmeasured + 1))
-    echo "iteration $i: the ${SLOWDOWN}% slowdown measured ${pct:-nothing}% (needs ${MIN_SLOWDOWN}% or more);" \
-         "if the target did the extra work, the host's CPU speed changed between sets (compare the same-workload change)"
+    echo "iteration $i: the ${SLOWDOWN}% slowdown measured ${pct:-nothing}% in bench (needs ${MIN_SLOWDOWN}% or more)"
+  fi
+
+  # Evidence only: sequential sets on the same host.
+  if record_set a && record_set b && record_set seq-slow --env PD_CBURN_SLOWDOWN_PERCENT=$SLOWDOWN; then
+    "$GSTRACE" diff "$OUT/a.gstrace" "$OUT/b.gstrace" --fail-above "$FAIL_ABOVE" >"$OUT/seq-same-$i.txt" 2>&1
+    seq_same=$?
+    "$GSTRACE" diff "$OUT/a.gstrace" "$OUT/seq-slow.gstrace" --fail-above "$FAIL_ABOVE" >"$OUT/seq-slow-$i.txt" 2>&1
+    seq_slow=$?
+    echo "iteration $i: sequential sets (evidence, not gated): same exit=$seq_same ($(total "$OUT/seq-same-$i.txt"));" \
+         "slowdown exit=$seq_slow ($(total "$OUT/seq-slow-$i.txt"))"
+  else
+    errors=$((errors + 1)); echo "iteration $i: recording a sequential set failed (see *.record.log)"
   fi
 done
-echo "false positives: $false_pos/$N; slowdowns missed: $missed/$N; slowdowns measured under ${MIN_SLOWDOWN}%: $unmeasured/$N;" \
-     "slowdown not delivered: $undelivered/$N; recording errors: $errors"
+echo "bench: false positives: $false_pos/$N; slowdowns missed: $missed/$N; slowdowns measured under ${MIN_SLOWDOWN}%: $unmeasured/$N;" \
+     "slowdown not delivered: $undelivered/$N; errors: $errors"
 [ "$false_pos" = 0 ] && [ "$missed" = 0 ] && [ "$unmeasured" = 0 ] && [ "$undelivered" = 0 ] && [ "$errors" = 0 ]

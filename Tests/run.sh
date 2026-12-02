@@ -302,7 +302,7 @@ repeat_pid=$!
 sleep 1.5; kill -INT $repeat_pid; wait $repeat_pid
 check "Ctrl-C mid-set: exit 130, set kept, the stopped run is not usable" \
   "[ $? = 130 ] && '$GSTRACE' info '$OUT/repeat-int.gstrace' 2>/dev/null | grep -q 'run 2 .*stopped early'"
-check "run-set gate: same workload passes, 25% slowdown fails (1 iteration)" \
+check "bench gate (abba, paired): same workload passes, 25% slowdown fails and measures 15% or more (1 iteration; sequential sets logged, not gated)" \
   "bash '$ROOT/Tests/repeat-noise-check.sh' 1 '$GSTRACE' '$OUT/cburn' '$OUT/repeat-noise' >'$OUT/repeat-noise.log' 2>&1"
 
 # Targets that leave without exit(): _exit() (dash, bash's children), a
