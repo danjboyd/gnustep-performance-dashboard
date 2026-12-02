@@ -15,6 +15,21 @@
 {
   return _before != 0 ? 100.0 * (_after - _before) / _before : NAN;
 }
+- (BOOL) isRunSetRow
+{
+  return _beforeValues != nil && _afterValues != nil;
+}
+- (double) spread
+{
+  return fmax(fmax(_beforeMAD, _afterMAD), _noiseFloor);
+}
+- (double) noise
+{
+  if (![self isRunSetRow])
+    return NAN;
+  double s = [self spread];
+  return s > 0 ? fabs([self delta]) / s : (self.delta == 0 ? 0 : INFINITY);
+}
 @end
 
 @implementation GSPComparison
@@ -187,6 +202,162 @@ collect_paths(GSPCallTreeNode *node, NSString *prefix, double interval, NSMutabl
     return [x.name compare: y.name];
   }];
   return rows;
+}
+
++ (double) medianOf: (NSArray *)values
+{
+  NSUInteger n = values.count;
+  if (n == 0)
+    return NAN;
+  NSArray *sorted = [values sortedArrayUsingSelector: @selector(compare:)];
+  double mid = [sorted[n / 2] doubleValue];
+  return n % 2 ? mid : (mid + [sorted[n / 2 - 1] doubleValue]) / 2;
+}
+
++ (double) medianAbsoluteDeviationOf: (NSArray *)values
+{
+  double m = [self medianOf: values];
+  if (isnan(m))
+    return NAN;
+  NSMutableArray *dev = [NSMutableArray arrayWithCapacity: values.count];
+  for (NSNumber *v in values)
+    [dev addObject: @(fabs([v doubleValue] - m))];
+  return [self medianOf: dev];
+}
+
++ (double) quantumForTrace: (GSPTrace *)trace kind: (GSPComparisonKind)kind
+{
+  switch (kind)
+    {
+    case GSPCompareCPU:
+    case GSPCompareCPUCallPaths:
+      return (trace.targetProcess.sampleIntervalMicroseconds ?: 1000) / 1e6;
+    case GSPCompareSignposts:
+      return 1e-6;
+    default:
+      return 1;
+    }
+}
+
+/* Per-run values for every row name; signposts also keep counts and totals. */
++ (NSDictionary *) runValuesFor: (GSPTrace *)trace kind: (GSPComparisonKind)kind
+                         counts: (NSMutableDictionary *)counts totals: (NSMutableDictionary *)totals
+{
+  if (kind != GSPCompareSignposts)
+    return [self valuesFor: trace kind: kind];
+  NSMutableDictionary *v = [NSMutableDictionary dictionary];
+  GSPSignpostRollupAnalysis *analysis = [[GSPSignpostRollupAnalysis alloc] initWithTrace: trace
+    process: trace.targetProcess start: 0 end: 0 threads: nil exclusive: NO];
+  for (GSPSignpostRollup *row in analysis.rows)
+    {
+      NSString *name = [row.identity componentsJoinedByString: @" / "];
+      v[name] = @(row.p95NS / 1e9);
+      counts[name] = @(row.count);
+      totals[name] = @(row.totalNS / 1e9);
+    }
+  return v;
+}
+
+static NSArray *
+column(NSArray *runs, NSString *name)
+{
+  NSMutableArray *out = [NSMutableArray arrayWithCapacity: runs.count];
+  for (NSDictionary *run in runs)
+    [out addObject: run[name] ?: @0];   /* a row missing from a run is zero there */
+  return out;
+}
+
+static void
+fill_run_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double quantum)
+{
+  row.beforeValues = before; row.afterValues = after;
+  row.before = [GSPComparison medianOf: before];
+  row.after = [GSPComparison medianOf: after];
+  row.beforeMAD = [GSPComparison medianAbsoluteDeviationOf: before];
+  row.afterMAD = [GSPComparison medianAbsoluteDeviationOf: after];
+  row.noiseFloor = fmax(quantum, 0.005 * fabs(row.before));
+}
+
++ (NSArray *) compareRuns: (NSArray *)beforeRuns with: (NSArray *)afterRuns
+                     kind: (GSPComparisonKind)kind
+{
+  NSParameterAssert(beforeRuns.count && afterRuns.count);
+  NSMutableArray *a = [NSMutableArray array], *b = [NSMutableArray array];
+  NSMutableArray *ac = [NSMutableArray array], *bc = [NSMutableArray array];
+  NSMutableArray *at = [NSMutableArray array], *bt = [NSMutableArray array];
+  NSMutableSet *names = [NSMutableSet set];
+  for (GSPTrace *t in beforeRuns)
+    {
+      NSMutableDictionary *c = [NSMutableDictionary dictionary], *tot = [NSMutableDictionary dictionary];
+      NSDictionary *v = [self runValuesFor: t kind: kind counts: c totals: tot];
+      [a addObject: v]; [ac addObject: c]; [at addObject: tot];
+      [names addObjectsFromArray: v.allKeys];
+    }
+  for (GSPTrace *t in afterRuns)
+    {
+      NSMutableDictionary *c = [NSMutableDictionary dictionary], *tot = [NSMutableDictionary dictionary];
+      NSDictionary *v = [self runValuesFor: t kind: kind counts: c totals: tot];
+      [b addObject: v]; [bc addObject: c]; [bt addObject: tot];
+      [names addObjectsFromArray: v.allKeys];
+    }
+  double quantum = [self quantumForTrace: beforeRuns[0] kind: kind];
+  NSMutableArray *rows = [NSMutableArray array];
+  for (NSString *name in names)
+    {
+      GSPComparisonRow *row = [GSPComparisonRow new];
+      row.name = name;
+      fill_run_row(row, column(a, name), column(b, name), quantum);
+      if (kind == GSPCompareSignposts)
+        {
+          row.beforeCount = (uint64_t)llround([self medianOf: column(ac, name)]);
+          row.afterCount = (uint64_t)llround([self medianOf: column(bc, name)]);
+          row.beforeTotal = [self medianOf: column(at, name)];
+          row.afterTotal = [self medianOf: column(bt, name)];
+        }
+      if (![row.beforeValues isEqual: row.afterValues] || row.before != row.after
+          || row.beforeCount != row.afterCount || row.beforeTotal != row.afterTotal)
+        [rows addObject: row];
+    }
+  [rows sortUsingComparator: ^NSComparisonResult(GSPComparisonRow *x, GSPComparisonRow *y) {
+    double dx = fabs(x.delta), dy = fabs(y.delta);
+    if (dx != dy)
+      return dx > dy ? NSOrderedAscending : NSOrderedDescending;
+    return [x.name compare: y.name];
+  }];
+  return rows;
+}
+
++ (GSPComparisonRow *) totalForRuns: (NSArray *)beforeRuns with: (NSArray *)afterRuns
+                               kind: (GSPComparisonKind)kind
+{
+  NSParameterAssert(beforeRuns.count && afterRuns.count);
+  NSMutableArray *a = [NSMutableArray array], *b = [NSMutableArray array];
+  NSUInteger n = MAX(beforeRuns.count, afterRuns.count);
+  GSPComparisonRow *row = nil;
+  for (NSUInteger i = 0; i < n; i++)
+    {
+      GSPTrace *x = i < beforeRuns.count ? beforeRuns[i] : nil;
+      GSPTrace *y = i < afterRuns.count ? afterRuns[i] : nil;
+      GSPComparisonRow *r = [self totalFor: x ?: y with: y ?: x kind: kind];
+      row = row ?: r;
+      if (x) [a addObject: @(r.before)];
+      if (y) [b addObject: @(r.after)];
+    }
+  GSPComparisonRow *total = [GSPComparisonRow new];
+  total.name = row.name;
+  fill_run_row(total, a, b, [self quantumForTrace: beforeRuns[0] kind: kind]);
+  return total;
+}
+
++ (BOOL) row: (GSPComparisonRow *)row regressesAbove: (double)percent noiseK: (double)noiseK
+{
+  if (isnan(percent) || !(row.after > row.before))
+    return NO;
+  if (row.before != 0 && !(row.percentChange > percent))
+    return NO;
+  if ([row isRunSetRow] && !(fabs(row.delta) > noiseK * [row spread]))
+    return NO;
+  return YES;
 }
 
 + (GSPComparisonRow *) totalFor: (GSPTrace *)before with: (GSPTrace *)after

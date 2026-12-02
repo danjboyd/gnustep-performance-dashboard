@@ -14,6 +14,19 @@
 @property (nonatomic) double after;
 @property (nonatomic, readonly) double delta;          /* after - before */
 @property (nonatomic, readonly) double percentChange;  /* NAN when before == 0 */
+/* Run-set rows only (nil for plain bundles): one value per usable run, in run
+   order; before/after then hold the medians.  The spread is the raw median
+   absolute deviation, not scaled to sigma: 3 x raw MAD is about 2 sigma for
+   normally distributed noise. */
+@property (nonatomic, copy) NSArray *beforeValues, *afterValues;
+@property (nonatomic) double beforeMAD, afterMAD;
+/* Smallest spread the noise test trusts: max(one sampling quantum for the
+   kind, 0.5% of the before median).  Identical runs have MAD 0, and without
+   this floor any one-quantum change would look infinitely significant. */
+@property (nonatomic) double noiseFloor;
+@property (nonatomic, readonly) double spread;  /* max(beforeMAD, afterMAD, noiseFloor) */
+@property (nonatomic, readonly) double noise;   /* |delta| / spread; NAN for plain bundles */
+@property (nonatomic, readonly) BOOL isRunSetRow;
 @end
 
 typedef NS_ENUM(NSInteger, GSPComparisonKind)
@@ -41,6 +54,22 @@ typedef NS_ENUM(NSInteger, GSPComparisonKind)
 /* Whole-trace totals; signposts return pooled interval p95 (not a sum of p95s). */
 + (GSPComparisonRow *) totalFor: (GSPTrace *)before with: (GSPTrace *)after
                            kind: (GSPComparisonKind)kind;
+/* Run sets: arrays of GSPTrace, one per usable run (a plain bundle is an
+   array of one).  Rows carry per-run values, medians and MADs; sorted like
+   the plain comparison, by absolute change in the medians. */
++ (NSArray *) compareRuns: (NSArray *)beforeRuns with: (NSArray *)afterRuns
+                     kind: (GSPComparisonKind)kind;
++ (GSPComparisonRow *) totalForRuns: (NSArray *)beforeRuns with: (NSArray *)afterRuns
+                               kind: (GSPComparisonKind)kind;
+/* One sampling quantum in the kind's unit: the sample interval for CPU time,
+   1 us for signpost durations, 1 byte otherwise. */
++ (double) quantumForTrace: (GSPTrace *)trace kind: (GSPComparisonKind)kind;
++ (double) medianOf: (NSArray *)values;
++ (double) medianAbsoluteDeviationOf: (NSArray *)values;
+/* The regression gate.  A row regresses when it grew by more than percent
+   (a row new in after counts as over); for run-set rows it must also be
+   outside noise: |delta| > noiseK x spread.  Plain rows ignore noiseK. */
++ (BOOL) row: (GSPComparisonRow *)row regressesAbove: (double)percent noiseK: (double)noiseK;
 + (BOOL) kindFromString: (NSString *)s kind: (GSPComparisonKind *)kind;
 + (BOOL) kindIsTime: (GSPComparisonKind)kind;
 @end

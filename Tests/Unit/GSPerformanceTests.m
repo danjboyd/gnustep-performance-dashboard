@@ -500,6 +500,88 @@ top_rows(GSPCallTree *tree)
   XCTAssertEqual([GSPComparison compare: t with: t kind: GSPCompareCPUCallPaths].count, (NSUInteger)0);
 }
 
+/* One run of a CPU workload: `compute` 1 ms samples in -[Worker compute]. */
+- (NSArray *) cpuRuns: (NSArray *)computeSamples tag: (NSString *)tag
+{
+  NSMutableArray *runs = [NSMutableArray array];
+  uint64_t a[] = { A_COMPUTE + 0x10, A_RUN + 0x10, A_MAIN + 0x10 };
+  for (NSNumber *count in computeSamples)
+    {
+      TraceBuilder *b = named_builder();
+      int n = [count intValue];
+      for (int i = 0; i < n; i++)
+        [b sampleAt: b.start + (uint64_t)(i + 1) * MS tid: 4242 kind: GSP_SAMPLE_CPU weight: 1 frames: a count: 3];
+      [b end: b.start + (uint64_t)(n + 2) * MS];
+      [runs addObject: [self traceFrom: b name: [NSString stringWithFormat: @"%@-%lu", tag,
+        (unsigned long)runs.count] instruments: nil]];
+    }
+  return runs;
+}
+
+- (void) testRunSetMedianAndRawMAD
+{
+  XCTAssertEqualWithAccuracy(([GSPComparison medianOf: @[@4, @1, @100, @3, @2]]), 3, 1e-12);
+  XCTAssertEqualWithAccuracy(([GSPComparison medianOf: @[@4, @1, @3, @2]]), 2.5, 1e-12);
+  /* Raw MAD: |x - 3| = 2 1 0 1 97, median 1 (no 1.4826 sigma scaling). */
+  XCTAssertEqualWithAccuracy(([GSPComparison medianAbsoluteDeviationOf: @[@4, @1, @100, @3, @2]]), 1, 1e-12);
+  NSArray *empty = @[];
+  XCTAssertTrue(isnan([GSPComparison medianOf: empty]));
+  NSArray *before = [self cpuRuns: @[@10, @14, @6, @12, @8] tag: @"mad-a"];
+  NSArray *after = [self cpuRuns: @[@11, @11, @11] tag: @"mad-b"];
+  GSPComparisonRow *row = [GSPComparison compareRuns: before with: after kind: GSPCompareCPU][0];
+  XCTAssertTrue([row.name hasPrefix: @"-[Worker compute]"]);
+  XCTAssertEqual(row.beforeValues.count, (NSUInteger)5);
+  XCTAssertEqualWithAccuracy(row.before, .010, 1e-9);
+  XCTAssertEqualWithAccuracy(row.beforeMAD, .002, 1e-9);
+  XCTAssertEqualWithAccuracy(row.after, .011, 1e-9);
+  XCTAssertEqualWithAccuracy(row.afterMAD, 0, 1e-9);
+  XCTAssertEqualWithAccuracy(row.noise, .5, 1e-9);
+  GSPComparisonRow *total = [GSPComparison totalForRuns: before with: after kind: GSPCompareCPU];
+  XCTAssertEqualWithAccuracy(total.before, .010, 1e-9);
+  XCTAssertEqualWithAccuracy(total.afterMAD, 0, 1e-9);
+}
+
+/* The gate fires only when the change is over the percentage AND outside
+   noise; the noise floor keeps MAD-0 sets from firing on one quantum. */
+- (void) testRunSetGateTruthTable
+{
+  double P = 5, k = 3;
+  NSArray *ten = [self cpuRuns: @[@10, @10, @10, @10, @10] tag: @"gate-ten"];
+  struct { NSArray *after; BOOL fires; const char *why; } cases[] = {
+    /* identical runs, MAD 0, +1 sample quantum (+10%): floor 1 ms, 1 < 3 x 1 */
+    { [self cpuRuns: @[@11, @11, @11, @11, @11] tag: @"gate-q"], NO, "one quantum on a MAD-0 set" },
+    /* +100%, far outside noise */
+    { [self cpuRuns: @[@20, @20, @20, @20, @20] tag: @"gate-2x"], YES, "doubled" },
+    /* +40% median but spread 2 ms: 4 < 3 x 2 */
+    { [self cpuRuns: @[@14, @18, @10, @16, @12] tag: @"gate-noisy"], NO, "within noise" },
+    /* faster is never a regression */
+    { [self cpuRuns: @[@5, @5, @5, @5, @5] tag: @"gate-fast"], NO, "faster" },
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++)
+    {
+      GSPComparisonRow *total = [GSPComparison totalForRuns: ten with: cases[i].after kind: GSPCompareCPU];
+      XCTAssertEqual([GSPComparison row: total regressesAbove: P noiseK: k], cases[i].fires, @"%s", cases[i].why);
+    }
+  /* Outside noise but under the percentage: +4 ms on 100 ms is 4%. */
+  NSArray *hundred = [self cpuRuns: @[@100, @100, @100] tag: @"gate-100"];
+  GSPComparisonRow *small = [GSPComparison totalForRuns: hundred
+    with: [self cpuRuns: @[@104, @104, @104] tag: @"gate-104"] kind: GSPCompareCPU];
+  XCTAssertEqualWithAccuracy(small.noiseFloor, .001, 1e-9);
+  XCTAssertFalse([GSPComparison row: small regressesAbove: P noiseK: k]);
+  XCTAssertTrue([GSPComparison row: small regressesAbove: 3 noiseK: k]);
+  /* 0.5% of the median sets the floor once it exceeds one quantum. */
+  NSArray *big = [self cpuRuns: @[@400, @400, @400] tag: @"gate-400"];
+  GSPComparisonRow *floor = [GSPComparison totalForRuns: big with: big kind: GSPCompareCPU];
+  XCTAssertEqualWithAccuracy(floor.noiseFloor, .002, 1e-9);
+  /* Plain rows keep the old single-run behaviour: no noise test. */
+  GSPComparisonRow *plain = [GSPComparison totalFor: ten[0] with: [self cpuRuns: @[@11] tag: @"gate-plain"][0]
+    kind: GSPCompareCPU];
+  XCTAssertFalse(plain.isRunSetRow);
+  XCTAssertTrue(isnan(plain.noise));
+  XCTAssertTrue([GSPComparison row: plain regressesAbove: P noiseK: k]);
+  XCTAssertFalse([GSPComparison row: plain regressesAbove: NAN noiseK: k]);
+}
+
 - (void) testComparisonClipsSignpostsAndBoundsLaterLeaks
 {
   TraceBuilder *b = named_builder();
