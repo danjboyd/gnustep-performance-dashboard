@@ -311,7 +311,8 @@ run_entry(NSUInteger index, NSString *relative, record_result *r)
 {
   return @{@"Index": @(index), @"Path": relative, @"StartDate": r->startDate,
            @"WallSeconds": @(r->wallSeconds), @"ExitCode": @(r->code),
-           @"Capture": r->complete ? @"complete" : @"incomplete"};
+           @"Capture": r->complete ? @"complete" : @"incomplete",
+           @"Interrupted": @(r->interrupted)};
 }
 
 /* record --repeat: K warm-up recordings (discarded), then N runs into one
@@ -397,6 +398,8 @@ record_run_set(GSPRecordingOptions *opts, NSString *templateName, NSUInteger rep
                [error localizedDescription]]);
           return 1;
         }
+      if (r.interrupted)
+        break;                  /* stopped by the user: not a failed run */
       if (code == 0 && r.complete)
         usable++;
       else

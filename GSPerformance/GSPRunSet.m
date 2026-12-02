@@ -126,6 +126,8 @@ launch_checks(void)
             run.problem = [NSString stringWithFormat: @"the target exited with status %d", run.exitCode];
           else if (!run.captureComplete || (info[@"CaptureStatus"] && ![info[@"CaptureStatus"] isEqual: @"complete"]))
             run.problem = @"its capture is incomplete";
+          else if ([e[@"Interrupted"] boolValue])
+            run.problem = @"it was stopped early (Ctrl-C or SIGTERM)";
           else if (![info[@"RunSetIdentifier"] isEqual: set->_identifier]
                    || [info[@"RunSetIndex"] unsignedIntegerValue] != run.index)
             run.problem = @"it belongs to a different run set";

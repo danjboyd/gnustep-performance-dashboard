@@ -85,7 +85,10 @@ gstrace diff before.gstrace after.gstrace --fail-above 5
 same executable, arguments, `--env` additions, working directory and
 instruments; `--time-limit` applies to each run. A failed run (non-zero exit
 or incomplete capture) stops the set unless you pass `--keep-going`; the
-command then exits with the first failure's code. `--repeat` needs
+command then exits with the first failure's code. Ctrl-C stops the current
+run and records no more; the set is kept, the stopped run is marked
+interrupted and never counts as usable (it measured only part of the
+workload), and `record` exits 130. `--repeat` needs
 `--launch`: an attached process is already running and can be recorded only
 once, so `--repeat` with `--attach` is a usage error (exit 2).
 

@@ -14,7 +14,8 @@
    EnvironmentAdditions, Template, Instruments, SampleIntervalMicroseconds,
    TimeLimitSeconds}, RequestedRuns, WarmupRuns, KeepGoing, and Runs, an
    array of {Index, Path (relative to the bundle; "." for run 1),
-   StartDate, WallSeconds, ExitCode, Capture ("complete"|"incomplete")}.  */
+   StartDate, WallSeconds, ExitCode, Capture ("complete"|"incomplete"),
+   Interrupted (stopped by Ctrl-C/SIGTERM; never usable)}.  */
 
 #import <Foundation/Foundation.h>
 
@@ -30,8 +31,8 @@ extern NSString * const GSPRunSetFileName;  /* RunSet.plist */
 @property (nonatomic, readonly) double wallSeconds;
 @property (nonatomic, readonly) int exitCode;
 @property (nonatomic, readonly) BOOL captureComplete;
-/* Usable means: exit 0, capture complete, the bundle exists and its
-   Info.plist matches the set's launch.  Otherwise `problem` says why. */
+/* Usable means: exit 0, capture complete, not interrupted, the bundle
+   exists and its Info.plist matches the set's launch.  Otherwise `problem` says why. */
 @property (nonatomic, readonly) BOOL usable;
 @property (nonatomic, readonly, copy) NSString *problem;
 @end

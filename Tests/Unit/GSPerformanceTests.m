@@ -658,6 +658,14 @@ top_rows(GSPCallTree *tree)
   XCTAssertTrue([[set.runs[1] problem] containsString: @"status 3"]);
   XCTAssertTrue([[set.runs[2] problem] containsString: @"outside"]);
 
+  /* A run stopped by Ctrl-C measured only part of the workload. */
+  entries[0][@"Interrupted"] = @YES;
+  [GSPRunSet writeRunSetAtPath: path identifier: @"ID-1" launch: launch requested: 4
+    warmup: 1 keepGoing: YES runs: entries error: NULL];
+  set = [GSPRunSet runSetWithPath: path error: &error];
+  XCTAssertTrue([[set.runs[0] problem] containsString: @"stopped early"]);
+  XCTAssertEqual(set.usableRuns.count, (NSUInteger)0);
+
   /* A newer format is refused by name, not misread. */
   NSString *plistPath = [path stringByAppendingPathComponent: GSPRunSetFileName];
   NSMutableDictionary *plist = [[NSDictionary dictionaryWithContentsOfFile: plistPath] mutableCopy];

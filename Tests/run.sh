@@ -38,6 +38,7 @@ cc -O0 -g "$ROOT/Tests/fixtures/cburn.c" -o "$OUT/cburn" -lpthread || exit 1
 cc -O2 -shared -fPIC -Wall -Wextra -Werror "$ROOT/Tests/fixtures/cburn-rusage.c" -o "$OUT/libcburn-rusage.so" || exit 1
 cc -O1 -g -fno-omit-frame-pointer "$ROOT/Tests/fixtures/stress.c" -o "$OUT/stress" -lpthread || exit 1
 cc -O1 -g -fno-omit-frame-pointer -Wall -Werror "$ROOT/Tests/fixtures/exitpaths.c" -o "$OUT/exitpaths" || exit 1
+cc -O0 -Wall -Werror "$ROOT/Tests/fixtures/failnth.c" -o "$OUT/failnth" || exit 1
 cc -O0 -g -Wno-unused-result "$ROOT/Tests/fixtures/iofix.c" -o "$OUT/iofix" || exit 1
 cc -shared -fPIC "$ROOT/Tests/fixtures/preloadmark.c" -o "$OUT/libpreloadmark.so" || exit 1
 cc -shared -fPIC "$ROOT/Tests/fixtures/deniedread.c" -o "$OUT/libdeniedread.so" || exit 1
@@ -270,6 +271,23 @@ check "--repeat with --attach is a usage error (exit 2) that says why" \
   --launch /bin/false >/dev/null 2>&1
 check "--repeat stops at the first failed run without --keep-going" \
   "'$GSTRACE' info '$OUT/repeat-fail.gstrace' 2>/dev/null | grep -q 'Run set: *0 of 1 runs usable'"
+printf 0 >"$OUT/failnth.count"
+record repeat-keep --repeat 3 --warmup 0 --keep-going --instrument time-profiler \
+  --launch "$OUT/failnth" "$OUT/failnth.count" 2
+check "--keep-going: run 2 fails, runs 1 and 3 usable, exit 1" \
+  "[ $? = 1 ] && '$GSTRACE' info '$OUT/repeat-keep.gstrace' 2>/dev/null | grep -q 'Run set: *2 of 3 runs usable'"
+printf 0 >"$OUT/failnth.count"
+record repeat-stop --repeat 3 --warmup 0 --instrument time-profiler \
+  --launch "$OUT/failnth" "$OUT/failnth.count" 2
+check "without --keep-going the set stops after failed run 2, exit 1" \
+  "[ $? = 1 ] && '$GSTRACE' info '$OUT/repeat-stop.gstrace' 2>/dev/null | grep -q 'Run set: *1 of 2 runs usable'"
+rm -rf "$OUT/repeat-int.gstrace"
+"$GSTRACE" record --repeat 5 --warmup 0 --instrument time-profiler -o "$OUT/repeat-int.gstrace" \
+  --launch /bin/sleep 1 >"$OUT/repeat-int.log" 2>&1 &
+repeat_pid=$!
+sleep 1.5; kill -INT $repeat_pid; wait $repeat_pid
+check "Ctrl-C mid-set: exit 130, set kept, the stopped run is not usable" \
+  "[ $? = 130 ] && '$GSTRACE' info '$OUT/repeat-int.gstrace' 2>/dev/null | grep -q 'run 2 .*stopped early'"
 check "run-set gate: same workload passes, 25% slowdown fails (1 iteration)" \
   "bash '$ROOT/Tests/repeat-noise-check.sh' 1 '$GSTRACE' '$OUT/cburn' '$OUT/repeat-noise' >'$OUT/repeat-noise.log' 2>&1"
 

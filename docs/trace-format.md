@@ -58,13 +58,15 @@ so older readers open it as an ordinary trace (and ignore the rest).
 only, not the inherited environment), `Template`, `Instruments`,
 `SampleIntervalMicroseconds`, `TimeLimitSeconds`. Each entry of `Runs` has
 `Index` (1-based), `Path` (relative to the set; `.` for run 1), `StartDate`,
-`WallSeconds`, `ExitCode` and `Capture` (`complete` or `incomplete`). The
+`WallSeconds`, `ExitCode`, `Capture` (`complete` or `incomplete`) and
+`Interrupted` (stopped early by Ctrl-C or SIGTERM). The
 recorder rewrites the file after every run, so an interrupted set stays
 readable.
 
 Each run's `Info.plist` also carries `RunSetIdentifier`, `RunSetIndex`,
 `WorkingDirectory` and `EnvironmentAdditions`. A reader counts a run as
-usable only when its exit code is 0, its capture is complete, its identifier
+usable only when its exit code is 0, its capture is complete, it was not
+interrupted, its identifier
 and index match, and its target path, arguments, template, instruments,
 sample interval, working directory and environment additions equal
 `Launch`. Paths that leave the set are refused. A reader that does not know
