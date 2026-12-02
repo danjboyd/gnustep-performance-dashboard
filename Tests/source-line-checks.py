@@ -186,19 +186,32 @@ else:
     header_return=return_after_call(body,'style_storage')
     header_trace=out/'header-inline.gstrace'
     trace(header_trace,header_image,[header_names['style_storage']],caller=header_return)
-    def header_tree(tool):
+    def header_tree(tool, report=('calltree','--lines')):
         env=dict(os.environ,GSP_ADDR2LINE=str(tool))
-        return run([CLI,'report',header_trace,'calltree','--lines'],env=env)
+        return run([CLI,'report',header_trace,*report],env=env)
     text=header_tree(llvm_tools[0])
     rows=[row for row in text.splitlines() if '[inline]' in row]
     assert len(rows)==2 and 'layout_flex [inline]' in rows[0] and 'layout.c:6' in rows[0],text
     assert 'child_style [inline]' in rows[1] and 'style.h:12' in rows[1],text
     assert text.index('layout_node') < text.index('layout_flex [inline]') < text.index('child_style [inline]') < text.index('style_storage'),text
+    # The same chain in allocations --by-line: each line's row is named by
+    # the inline function it is in, not by the physical function that
+    # contains it (Trellis: TRLayout.m:871 in TRLayoutFlex [inline], shown
+    # as TRLayoutNode under binutils).
+    text=header_tree(llvm_tools[0],('allocations','--by-line'))
+    named=[(row.split('  (header-inline)')[0].split('  ')[-1].strip(), row)
+           for row in text.splitlines() if '(header-inline)' in row]
+    assert any(n=='layout_flex [inline]' and 'layout.c:6' in r for n,r in named),text
+    assert any(n=='child_style [inline]' and 'style.h:12' in r for n,r in named),text
+    assert not any(n=='layout_node' and ('layout.c:6' in r or 'style.h' in r) for n,r in named),text
     # Control: binutils on the same trace, which shows the reported failure
     # while that bug lasts (printed, not asserted, so a fixed binutils passes).
     if os.access('/usr/bin/addr2line',os.X_OK):
         control=header_tree('/usr/bin/addr2line')
         print('header inline under binutils addr2line:',
+              'misnamed (known binutils limit)' if 'child_style [inline]' not in control else 'named', flush=True)
+        control=header_tree('/usr/bin/addr2line',('allocations','--by-line'))
+        print('header inline allocations --by-line under binutils addr2line:',
               'misnamed (known binutils limit)' if 'child_style [inline]' not in control else 'named', flush=True)
 # Compile a small framework consumer for protocol lifetime and timing probes.
 flags=shlex.split(run(['gnustep-config','--objc-flags']))
