@@ -34,9 +34,13 @@ including when N is 0; each such sample is flagged in the trace. For CPU-bound c
 it is usually zero; for allocation-heavy code it is roughly the share of time
 spent in the allocator. Those samples keep full callers only where code is
 built with `-fno-omit-frame-pointer`.
-`addr2line` enables source-line lookup: on Linux `llvm-addr2line` when it is
-installed (`/usr/bin/llvm-addr2line`, a versioned `llvm-addr2line-N` or
-`/usr/lib/llvm-N/bin`, newest first), otherwise binutils' `/usr/bin/addr2line`.
+`addr2line` enables source-line lookup. On Linux the search order is:
+1. A packaged `llvm-addr2line`, found from the program's own path. The
+   AppImage ships one in `usr/runtime/bin`, beside `gstrace` and three
+   directories above the app's executable.
+2. The host's `llvm-addr2line`: `/usr/bin/llvm-addr2line`, a versioned
+   `llvm-addr2line-N` or `/usr/lib/llvm-N/bin`, newest first.
+3. binutils' `/usr/bin/addr2line`.
 Prefer LLVM's for clang-built code: binutils `addr2line` 2.44 and earlier drops
 an inlined function whose code is split into several ranges (DWARF 5, clang's
 default), so a `static inline` from a header is shown under its caller's

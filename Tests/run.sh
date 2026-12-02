@@ -769,6 +769,27 @@ sys.exit(0 if not os.path.exists(out) and not glob.glob(sys.argv[2] + \"/.allocs
 check "symbolicate --embed writes symbols plist" "ls '$OUT/cburn.gstrace'/symbols-*.plist >/dev/null 2>&1"
 check "embedded symbols still resolve" "'$GSTRACE' report '$OUT/cburn.gstrace' top --limit 1 2>/dev/null | grep -q hot_inner"
 
+# A relocatable package (the AppImage) ships llvm-addr2line in
+# usr/runtime/bin beside gstrace; gstrace finds it from its own path and
+# prefers it to the host's.  Without it the host's resolves the same lines.
+# The stand-in logs its arguments and runs binutils addr2line.
+if [ -x /usr/bin/addr2line ]; then
+  PKG="$OUT/packaged-addr2line"
+  rm -rf "$PKG"; mkdir -p "$PKG/usr/runtime/bin"
+  cp "$GSTRACE" "$PKG/usr/runtime/bin/gstrace-bin"
+  printf '#!/bin/sh\necho "$@" >>"%s/used.log"\nexec /usr/bin/addr2line "$@"\n' "$PKG" >"$PKG/usr/runtime/bin/llvm-addr2line"
+  chmod 755 "$PKG/usr/runtime/bin/llvm-addr2line"
+  pkg_lines() { env -u GSP_ADDR2LINE LD_LIBRARY_PATH="$ROOT/GSPerformance/obj${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    "$PKG/usr/runtime/bin/gstrace-bin" report "$OUT/cburn.gstrace" calltree --lines 2>/dev/null; }
+  check "packaged llvm-addr2line beside gstrace resolves the source lines" \
+    "pkg_lines | grep -q 'cburn.c:' && grep -q -- '-a -i -f -C -e .*/cburn\$' '$PKG/used.log'"
+  rm -f "$PKG/used.log" "$PKG/usr/runtime/bin/llvm-addr2line"
+  check "without a packaged llvm-addr2line the host's resolves them" \
+    "pkg_lines | grep -q 'cburn.c:' && [ ! -e '$PKG/used.log' ]"
+else
+  echo "SKIP packaged llvm-addr2line checks: no /usr/bin/addr2line to stand in"
+fi
+
 echo "== Trace comparison"
 check "diff of a trace with itself shows no change" "'$GSTRACE' diff '$OUT/objcwork.gstrace' '$OUT/objcwork.gstrace' 2>/dev/null | grep -E -q '^ .* \+ +0.00 µs +0.0%  \(total\)'"
 check "diff --fail-above fails when CPU time grows" "! '$GSTRACE' diff '$OUT/objcwork.gstrace' '$OUT/cburn.gstrace' --fail-above 50 >/dev/null 2>&1"

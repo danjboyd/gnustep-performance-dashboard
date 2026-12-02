@@ -12,6 +12,8 @@
 #  include <windows.h>
 #else
 #  include <dlfcn.h>
+#  include <limits.h>
+#  include <unistd.h>
 #endif
 #include <stdlib.h>
 #include <stdatomic.h>
@@ -1240,9 +1242,9 @@ is_agent(GSPSymbol *s)
   return [self symbolForAddress: address];
 }
 
-/* On Linux llvm-addr2line when installed, else binutils addr2line;
-   GSP_ADDR2LINE (an absolute path) chooses one.  On Windows llvm-addr2line
-   (MSYS2's clang ships it) or binutils' addr2line from PATH.  */
+/* On Linux the packaged llvm-addr2line, else the host's, else binutils
+   addr2line; GSP_ADDR2LINE (an absolute path) chooses one.  On Windows
+   llvm-addr2line (MSYS2's clang ships it) or binutils' addr2line from PATH.  */
 + (NSString *) executableSearchPathInEnvironment: (NSDictionary *)environment
 {
   NSString *path = environment[@"PATH"];
@@ -1255,6 +1257,77 @@ is_agent(GSPSymbol *s)
   return nil;
 }
 
+/* A relocatable package (the AppImage) ships llvm-addr2line in runtime/bin:
+   next to gstrace, and three directories above the app's executable
+   (app/PerformanceDashboard.app/PerformanceDashboard).  Found from the
+   program's own path, so nothing is exported into the environment that
+   profiled targets inherit.  */
++ (NSArray *) bundledAddr2lineCandidatesForExecutable: (NSString *)executable
+{
+  NSMutableArray *candidates = [NSMutableArray array];
+  NSString *dir = [executable stringByDeletingLastPathComponent];
+  if (![dir isAbsolutePath])
+    return candidates;
+  [candidates addObject: [dir stringByAppendingPathComponent: @"llvm-addr2line"]];
+  for (int up = 0; up < 3 && [dir length] > 1; up++)
+    {
+      dir = [dir stringByDeletingLastPathComponent];
+      [candidates addObject: [dir stringByAppendingPathComponent: @"runtime/bin/llvm-addr2line"]];
+    }
+  return candidates;
+}
+
++ (NSString *) addr2linePathForExecutable: (NSString *)executable
+                              environment: (NSDictionary *)environment
+{
+  NSFileManager *fm = [NSFileManager defaultManager];
+#if defined(_WIN32)
+  NSArray *dirs = [[self executableSearchPathInEnvironment: environment]
+                    componentsSeparatedByString: @";"];
+  for (NSString *name in [NSArray arrayWithObjects: @"llvm-addr2line.exe",
+                           @"addr2line.exe", nil])
+    for (NSString *dir in dirs)
+      {
+        NSString *c = [dir stringByAppendingPathComponent: name];
+        if ([fm isExecutableFileAtPath: c])
+          return c;
+      }
+  return nil;
+#else
+  /* GSP_ADDR2LINE (an absolute path) overrides everything. */
+  NSString *chosen = environment[@"GSP_ADDR2LINE"];
+  if ([chosen isAbsolutePath])
+    return [fm isExecutableFileAtPath: chosen] ? chosen : nil;
+  /* Then the packaged tool, then the host's.  llvm-addr2line first:
+     binutils addr2line (2.44 and earlier) drops an inlined subroutine
+     whose ranges are a DWARF 5 range list (clang's default) and gives its
+     line to the caller, so a header inline takes its caller's name.  */
+  NSMutableArray *candidates = [NSMutableArray arrayWithArray:
+    [self bundledAddr2lineCandidatesForExecutable: executable]];
+  [candidates addObject: @"/usr/bin/llvm-addr2line"];
+  /* Versioned installs, newest first: [version, path] pairs. */
+  NSMutableArray *versioned = [NSMutableArray array];
+  for (NSString *name in [fm contentsOfDirectoryAtPath: @"/usr/bin" error: NULL])
+    if ([name hasPrefix: @"llvm-addr2line-"])
+      [versioned addObject: @[[name substringFromIndex: 15],
+        [@"/usr/bin" stringByAppendingPathComponent: name]]];
+  for (NSString *name in [fm contentsOfDirectoryAtPath: @"/usr/lib" error: NULL])
+    if ([name hasPrefix: @"llvm-"])
+      [versioned addObject: @[[name substringFromIndex: 5],
+        [NSString stringWithFormat: @"/usr/lib/%@/bin/llvm-addr2line", name]]];
+  [versioned sortUsingComparator: ^NSComparisonResult(NSArray *a, NSArray *b) {
+    return [b[0] compare: a[0] options: NSNumericSearch];
+  }];
+  for (NSArray *pair in versioned)
+    [candidates addObject: pair[1]];
+  [candidates addObject: @"/usr/bin/addr2line"];
+  for (NSString *c in candidates)
+    if ([fm isExecutableFileAtPath: c])
+      return c;
+  return nil;
+#endif
+}
+
 + (NSString *) addr2linePath
 {
   static NSString *path;
@@ -1264,57 +1337,16 @@ is_agent(GSPSymbol *s)
       if (!looked)
         {
           looked = YES;
-          NSFileManager *fm = [NSFileManager defaultManager];
-#if defined(_WIN32)
-          NSArray *dirs = [[self executableSearchPathInEnvironment: [[NSProcessInfo processInfo] environment]]
-                            componentsSeparatedByString: @";"];
-          for (NSString *name in [NSArray arrayWithObjects: @"llvm-addr2line.exe",
-                                   @"addr2line.exe", nil])
-            {
-              for (NSString *dir in dirs)
-                {
-                  NSString *c = [dir stringByAppendingPathComponent: name];
-                  if ([fm isExecutableFileAtPath: c])
-                    {
-                      path = c;
-                      break;
-                    }
-                }
-              if (path)
-                break;
-            }
-#else
-          /* llvm-addr2line first: binutils addr2line (2.44 and earlier)
-             drops an inlined subroutine whose ranges are a DWARF 5 range
-             list (clang's default) and gives its line to the caller, so a
-             header inline takes its caller's name.  */
-          NSMutableArray *candidates = [NSMutableArray arrayWithObject: @"/usr/bin/llvm-addr2line"];
-          /* Versioned installs, newest first: [version, path] pairs. */
-          NSMutableArray *versioned = [NSMutableArray array];
-          for (NSString *name in [fm contentsOfDirectoryAtPath: @"/usr/bin" error: NULL])
-            if ([name hasPrefix: @"llvm-addr2line-"])
-              [versioned addObject: @[[name substringFromIndex: 15],
-                [@"/usr/bin" stringByAppendingPathComponent: name]]];
-          for (NSString *name in [fm contentsOfDirectoryAtPath: @"/usr/lib" error: NULL])
-            if ([name hasPrefix: @"llvm-"])
-              [versioned addObject: @[[name substringFromIndex: 5],
-                [NSString stringWithFormat: @"/usr/lib/%@/bin/llvm-addr2line", name]]];
-          [versioned sortUsingComparator: ^NSComparisonResult(NSArray *a, NSArray *b) {
-            return [b[0] compare: a[0] options: NSNumericSearch];
-          }];
-          for (NSArray *pair in versioned)
-            [candidates addObject: pair[1]];
-          [candidates addObject: @"/usr/bin/addr2line"];
-          NSString *chosen = [[[NSProcessInfo processInfo] environment] objectForKey: @"GSP_ADDR2LINE"];
-          if ([chosen isAbsolutePath])
-            candidates = [NSMutableArray arrayWithObject: chosen];
-          for (NSString *c in candidates)
-            if ([fm isExecutableFileAtPath: c])
-              {
-                path = c;
-                break;
-              }
+          NSString *executable = nil;
+#if !defined(_WIN32)
+          char buffer[PATH_MAX];
+          ssize_t length = readlink("/proc/self/exe", buffer, sizeof buffer - 1);
+          if (length > 0)
+            executable = [[NSFileManager defaultManager]
+                           stringWithFileSystemRepresentation: buffer length: (NSUInteger)length];
 #endif
+          path = [self addr2linePathForExecutable: executable
+                                      environment: [[NSProcessInfo processInfo] environment]];
         }
     }
   return path;

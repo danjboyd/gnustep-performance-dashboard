@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Source lines on Linux prefer an `llvm-addr2line` that ships with the
+  program, found from the program's own path. It sits beside `gstrace` or
+  in the `runtime/bin` of the package around the app. Next come the host's
+  tools, as before. `GSP_ADDR2LINE` still overrides both. Nothing is
+  exported into the environment, so profiled targets don't inherit the
+  choice.
+
 - Tests: the repeat-noise check now gates on `gstrace bench` (abba,
   paired) instead of sequential run sets. Its sequential-set diff is still
   logged, but drift between sets does not fail it. On a laptop, two sets

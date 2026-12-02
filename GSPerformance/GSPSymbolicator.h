@@ -104,6 +104,14 @@ FOUNDATION_EXPORT NSString * const GSPSymbolicatorSourceLocationsDidChangeNotifi
 + (NSString *) matchingDebugFileForImageAtPath: (NSString *)path;
 
 + (NSString *) addr2linePath;   /* nil when no addr2line is installed */
+/* The search behind addr2linePath, for this program's executable path
+   (/proc/self/exe on Linux) and environment.  On Linux: GSP_ADDR2LINE
+   when absolute; else the llvm-addr2line a relocatable package ships
+   (bundledAddr2lineCandidatesForExecutable:), then the host's
+   llvm-addr2line, newest version first, then binutils addr2line.  */
++ (NSString *) addr2linePathForExecutable: (NSString *)executable
+                              environment: (NSDictionary *)environment;
++ (NSArray *) bundledAddr2lineCandidatesForExecutable: (NSString *)executable;
 + (NSString *) prettyObjCName: (NSString *)elfName;
 + (NSString *) demangle: (NSString *)name;
 

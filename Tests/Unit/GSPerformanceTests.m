@@ -760,6 +760,52 @@ top_rows(GSPCallTree *tree)
   XCTAssertEqual([a wallTreeForHang: h options: 0].totalWeight, (uint64_t)2);
 }
 
+#if !defined(_WIN32)
+/* The AppImage's llvm-addr2line is found from the program's own path:
+   gstrace in usr/runtime/bin and the app in usr/app/<app>.app both pick
+   usr/runtime/bin/llvm-addr2line; GSP_ADDR2LINE still wins; without the
+   packaged tool the host search is unchanged.  */
+- (void) testPackagedAddr2lineIsPreferredByExecutablePath
+{
+  XCTAssertEqualObjects([GSPSymbolicator bundledAddr2lineCandidatesForExecutable: @"/a/usr/app/X.app/X"],
+    (@[@"/a/usr/app/X.app/llvm-addr2line", @"/a/usr/app/runtime/bin/llvm-addr2line",
+       @"/a/usr/runtime/bin/llvm-addr2line", @"/a/runtime/bin/llvm-addr2line"]));
+  XCTAssertEqual([[GSPSymbolicator bundledAddr2lineCandidatesForExecutable: nil] count], (NSUInteger)0);
+  XCTAssertEqual([[GSPSymbolicator bundledAddr2lineCandidatesForExecutable: @"gstrace"] count], (NSUInteger)0);
+
+  NSFileManager *fm = [NSFileManager defaultManager];
+  NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:
+    [NSString stringWithFormat: @"gsp-packaged-addr2line-%d", getpid()]];
+  [fm removeItemAtPath: root error: NULL];
+  NSString *bin = [root stringByAppendingPathComponent: @"usr/runtime/bin"];
+  NSString *appDir = [root stringByAppendingPathComponent: @"usr/app/PerformanceDashboard.app"];
+  XCTAssertTrue([fm createDirectoryAtPath: bin withIntermediateDirectories: YES attributes: nil error: NULL]);
+  XCTAssertTrue([fm createDirectoryAtPath: appDir withIntermediateDirectories: YES attributes: nil error: NULL]);
+  NSString *gstrace = [bin stringByAppendingPathComponent: @"gstrace-bin"];
+  NSString *app = [appDir stringByAppendingPathComponent: @"PerformanceDashboard"];
+  NSString *tool = [bin stringByAppendingPathComponent: @"llvm-addr2line"];
+  NSString *other = [root stringByAppendingPathComponent: @"other-addr2line"];
+  NSData *script = [@"#!/bin/sh\nexit 0\n" dataUsingEncoding: NSUTF8StringEncoding];
+  for (NSString *path in @[gstrace, app, tool, other])
+    XCTAssertTrue([fm createFileAtPath: path contents: script
+                            attributes: @{ NSFilePosixPermissions: @0755 }]);
+
+  NSString *host = [GSPSymbolicator addr2linePathForExecutable: nil environment: @{}];
+  XCTAssertFalse([host hasPrefix: root]);
+  XCTAssertEqualObjects([GSPSymbolicator addr2linePathForExecutable: gstrace environment: @{}], tool);
+  XCTAssertEqualObjects([GSPSymbolicator addr2linePathForExecutable: app environment: @{}], tool);
+  XCTAssertEqualObjects([GSPSymbolicator addr2linePathForExecutable: app
+                                                        environment: @{ @"GSP_ADDR2LINE": other }], other);
+  /* A packaged file that is not executable, or none at all: the host's. */
+  XCTAssertTrue([fm setAttributes: @{ NSFilePosixPermissions: @0644 } ofItemAtPath: tool error: NULL]);
+  XCTAssertEqualObjects([GSPSymbolicator addr2linePathForExecutable: gstrace environment: @{}], host);
+  XCTAssertTrue([fm removeItemAtPath: tool error: NULL]);
+  XCTAssertEqualObjects([GSPSymbolicator addr2linePathForExecutable: gstrace environment: @{}], host);
+  XCTAssertEqualObjects([GSPSymbolicator addr2linePathForExecutable: app environment: @{}], host);
+  [fm removeItemAtPath: root error: NULL];
+}
+#endif
+
 - (void) testSourceMappingsPreserveDrivesAndDirectoryBoundaries
 {
   XCTAssertEqualObjects([GSPSymbolicator executableSearchPathInEnvironment: @{ @"PATH": @"/tools" }], @"/tools");
