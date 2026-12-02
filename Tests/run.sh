@@ -346,8 +346,10 @@ check "report --thread selects a renamed thread by its new name" \
   "'$GSTRACE' report '$OUT/httpish.gstrace' top --thread http-worker-1 --limit 1 2>/dev/null | grep -q 'of CPU time'"
 check "trace records the target architecture" \
   "'$GSTRACE' info '$OUT/httpish.gstrace' 2>/dev/null | grep -q -E '^Architecture: (x86_64|aarch64)\$'"
+# Any named syscall: the waits differ by architecture (aarch64 has no poll
+# or nanosleep syscall; glibc uses ppoll and clock_nanosleep there).
 check "partial blocked leaves name their syscall" \
-  "'$GSTRACE' report '$OUT/httpish.gstrace' calltree --kind wall-blocked --thread all 2>/dev/null | grep -E -q '\\((recvfrom|futex|clock_nanosleep|accept4?), syscall [0-9]+\\)'"
+  "'$GSTRACE' report '$OUT/httpish.gstrace' calltree --kind wall-blocked --thread all 2>/dev/null | grep -E -q '\\([a-z][a-z0-9_]*, syscall [0-9]+\\)'"
 
 # A preload of the user's own goes after the agent, not instead of it.
 rm -f "$OUT/preload.mark"
