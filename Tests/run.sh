@@ -430,6 +430,26 @@ check "--within Request --message /json excludes the /db path" \
   >"$OUT/httpish-within-json-cpu.txt" 2>/dev/null
 check "CPU calltree --within /json requests shows render_json, not read_file" \
   "grep -q render_json '$OUT/httpish-within-json-cpu.txt' && ! grep -q read_file '$OUT/httpish-within-json-cpu.txt'"
+# Blocked-walk budget: new walks per pass follow the previous pass's demand
+# (base 4, max 64), so a server with many short waits keeps its stacks.
+check "adaptive blocked budget: under 25% of a server's blocked time lacks a caller stack" "'$GSTRACE' export '$OUT/httpish-within.gstrace' --format csv --table samples 2>/dev/null | python3 -c '
+import csv, sys
+full = part = 0
+for r in csv.DictReader(sys.stdin):
+    if r[\"kind\"] == \"wall-blocked-full\": full += int(r[\"duration_ns\"])
+    elif r[\"kind\"] == \"wall-blocked-partial\": part += int(r[\"duration_ns\"])
+print(\"blocked %.2f s, no stack %.2f s\" % ((full + part) / 1e9, part / 1e9))
+sys.exit(0 if full + part > 0 and part < 0.25 * (full + part) else 1)
+'"
+check "the budget diagnostic records the adaptive limits" \
+  "'$GSTRACE' info '$OUT/httpish-within.gstrace' 2>/dev/null | grep -q -E 'Adaptive: max=64 peak=[0-9]+ walk_us_cap=1000 '"
+check "threads report gives each thread its blocked time, with and without a stack" \
+  "'$GSTRACE' report '$OUT/httpish-within.gstrace' threads 2>/dev/null | grep -E -q '^http-worker-0 .* blocked .*\\(with stack .*, no stack .*\\)'"
+check "partial blocked time is listed by thread in the blocked call tree" \
+  "'$GSTRACE' report '$OUT/httpish-within.gstrace' calltree --kind wall-blocked --thread all 2>/dev/null | grep -q 'Partial blocked time by thread' || ! '$GSTRACE' report '$OUT/httpish-within.gstrace' calltree --kind wall-blocked --thread all 2>/dev/null | grep -q 'partial leaf'"
+record httpish-walkcap --wall-threads blocked --env GSP_BLOCKED_WALK_US=10 --launch "$OUT/httpish" 1 4 6
+check "GSP_BLOCKED_WALK_US caps walking per pass" \
+  "'$GSTRACE' info '$OUT/httpish-walkcap.gstrace' 2>/dev/null | grep -q -E 'walk_us_cap=10 .*time_capped_passes=[1-9]'"
 "$GSTRACE" report "$OUT/httpish-within.gstrace" top --within Request --message /nope >"$OUT/httpish-within-none.txt" 2>&1
 check "--within with no matching interval says so and exits 0" \
   "[ $? = 0 ] && grep -q 'No matching intervals' '$OUT/httpish-within-none.txt'"

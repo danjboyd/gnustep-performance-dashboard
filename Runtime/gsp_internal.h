@@ -50,7 +50,9 @@ typedef struct gsp_config
   char output[1024];          /* trace bundle directory */
   bool cpu_sampling;
   bool wall_threads_blocked;   /* opt-in cooperative blocked stacks */
-  unsigned blocked_unwind_budget; /* new walks per writer pass; cached stacks are free */
+  unsigned blocked_unwind_budget; /* base new walks per writer pass; cached stacks are free */
+  unsigned blocked_unwind_max;    /* adaptive ceiling on new walks per pass */
+  uint64_t blocked_walk_ns;       /* stop starting walks after this much walking per pass */
   bool thread_states;          /* opt-in Linux proc-state track */
   bool wall_sampling_main;    /* main-thread wall clock samples (Hangs) */
   bool allocations;

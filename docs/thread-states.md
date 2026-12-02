@@ -82,19 +82,37 @@ not authorize publication or supply ARM artifacts.
 
 ## Writer budget
 
-The nominal observation interval remains 10 ms. New remote walks are capped
-at four per writer pass by default; `GSP_BLOCKED_UNWIND_BUDGET=0..64` changes
-that cap (zero requests partial-only observations). Cached contexts do not
-consume the new-walk budget. The starting thread rotates each pass. A changed
-wait over budget becomes PARTIAL using the current syscall leaf, never a FULL
-stack from an earlier generation. Diagnostic 5 records the configured limit,
-walks attempted and observations skipped; `info` displays that evidence.
-Heavy churn can therefore reduce FULL coverage while retaining observations.
+The nominal observation interval remains 10 ms. Cached contexts do not
+consume the new-walk budget. The number of new remote walks per writer pass
+adapts to demand: a pass may start as many walks as the previous pass needed
+(blocked threads without a cached stack), at least the base
+`GSP_BLOCKED_UNWIND_BUDGET` (default 4, `0..64`) and at most
+`GSP_BLOCKED_UNWIND_MAX` (default 64, up to 1024). A pass also stops starting
+walks once it has spent `GSP_BLOCKED_WALK_US` walking (default 1000 µs of the
+10 ms pass). A base of zero still requests partial-only observations. The
+starting thread rotates each pass by that pass's budget. A changed wait over
+budget becomes PARTIAL using the current syscall leaf, never a FULL stack from
+an earlier generation. Diagnostic 5 records the base limit, walks attempted,
+observations skipped and, after "Adaptive:", the maximum, the peak per-pass
+budget, the time cap, total walking time, passes and time-capped passes; `info`
+displays that evidence. The header still records the base budget.
+
+PARTIAL time stays with its thread: `report threads` shows each thread's
+blocked time with and without a stack, and the blocked call tree lists
+partial time by thread as well as by leaf.
+
+Measured on the Arlen-shaped `httpish 3 6 8` fixture (6 workers and 8 clients
+with 2 ms lock-held queries, 3 runs each): with a fixed four-walk budget
+62.3% of 43.0 s blocked time had no caller stack; with the adaptive budget,
+5.8% of 42.8 s (peak budget 15 walks per pass, 24 ms walking in 3 s). Request
+throughput and the cburn recorded/external CPU gate (0.985 vs 0.986) did not
+change.
 
 When threads wake and block again faster than the writer can walk them, most
 blocked observations can be leaf-only (PARTIAL). The local 64-thread, 20 ms
-churn measurement produced 9.2% FULL and 90.8% PARTIAL with the four-walk
-budget; steady waits were 100% FULL after warmup. Reports and exports count
+churn measurement produced 9.2% FULL and 90.8% PARTIAL with the fixed
+four-walk budget of v0.1.11 and earlier; steady waits were 100% FULL after
+warmup. Reports and exports count
 FULL and PARTIAL separately. These are measured fixture results, not a
 coverage guarantee for other workloads. The header records the per-pass walk
 budget; a separate presence flag distinguishes a recorded zero from older

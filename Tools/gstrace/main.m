@@ -1063,6 +1063,7 @@ report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
   BOOL blocked = [o->sampleKind isEqual: @"wall-blocked"];
   BOOL running = [o->sampleKind isEqual: @"wall-running"];
   NSMutableDictionary *partial = [NSMutableDictionary dictionary];
+  NSMutableDictionary *partialByThread = [NSMutableDictionary dictionary];
   double interval = wall ? (p.wallIntervalMicroseconds ?: 10000)
                          : (p.sampleIntervalMicroseconds ?: 1000);
   BOOL allocations = o->weight != nil, byCount = [o->weight isEqual: @"count"];
@@ -1125,6 +1126,8 @@ report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
           NSArray *previous = [partial objectForKey: key];
           [partial setObject: @[@(sm->stack), @(metadata.syscallNumber),
             @([[previous lastObject] unsignedLongLongValue] + metadata.durationNS)] forKey: key];
+          NSNumber *tid = @(sm->tid);
+          partialByThread[tid] = @([partialByThread[tid] unsignedLongLongValue] + metadata.durationNS);
           continue;
         }
       GSPWeightedStack w = { sm->stack, sm->tid, blocked ? metadata.durationNS : sm->weight };
@@ -1148,6 +1151,19 @@ report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
             GSPFormatDuration([[row lastObject] unsignedLongLongValue] / 1e9), name,
             syscallName ? [NSString stringWithFormat: @"%@, syscall %@", syscallName, number]
                         : [NSString stringWithFormat: @"syscall %@", number]]);
+        }
+      out(@"Partial blocked time by thread (no caller stack, still that thread's):\n");
+      NSArray *threads = [[partialByThread allKeys] sortedArrayUsingComparator: ^NSComparisonResult(NSNumber *a, NSNumber *b) {
+        return [partialByThread[b] compare: partialByThread[a]];
+      }];
+      shown = 0;
+      for (NSNumber *tid in threads)
+        {
+          if (shown++ >= (o->limit ?: 10)) { out(@"  ...\n"); break; }
+          GSPThreadInfo *info = p.threads[tid];
+          out([NSString stringWithFormat: @"  %@  %@\n",
+            GSPFormatDuration([partialByThread[tid] unsignedLongLongValue] / 1e9),
+            info.displayName ?: [NSString stringWithFormat: @"thread %@", tid]]);
         }
       out(@"Call-tree filters below apply to full stacks.\n\n");
     }
@@ -1566,19 +1582,35 @@ static int
 report_threads(GSPTrace *t, GSPProcess *p)
 {
   NSMutableDictionary *cpu = [NSMutableDictionary dictionary];
+  NSMutableDictionary *full = [NSMutableDictionary dictionary], *partial = [NSMutableDictionary dictionary];
+  BOOL blocked = p.blockedWallSamplesEnabled;
   for (NSUInteger i = 0; i < p.sampleCount; i++)
-    if (gsp_sample_is_cpu(p.samples[i].kind))
-      {
-        NSNumber *k = [NSNumber numberWithUnsignedInt: p.samples[i].tid];
+    {
+      const GSPSample *sm = &p.samples[i];
+      NSNumber *k = [NSNumber numberWithUnsignedInt: sm->tid];
+      if (gsp_sample_is_cpu(sm->kind))
         [cpu setObject: [NSNumber numberWithUnsignedLongLong:
-          [[cpu objectForKey: k] unsignedLongLongValue] + p.samples[i].weight] forKey: k];
-      }
+          [[cpu objectForKey: k] unsignedLongLongValue] + sm->weight] forKey: k];
+      else if (sm->kind == GSP_SAMPLE_BLOCKED)
+        {
+          /* Blocked time always belongs to its thread, with or without a stack. */
+          GSPSampleMetadata metadata = [p metadataForSample: sm];
+          NSMutableDictionary *into = (metadata.flags & GSP_BLOCKED_PARTIAL) ? partial : full;
+          into[k] = @([into[k] unsignedLongLongValue] + metadata.durationNS);
+        }
+    }
   for (GSPThreadInfo *th in [p sortedThreads])
-    out([NSString stringWithFormat: @"%-28@ CPU %10@  started %.3fs%@\n", th.displayName,
-         ms_formatter(p)([[cpu objectForKey: [NSNumber numberWithUnsignedInt: th.tid]]
-                          unsignedLongLongValue]),
-         [t relativeTime: th.startTime],
-         th.endTime ? [NSString stringWithFormat: @"  ended %.3fs", [t relativeTime: th.endTime]] : @""]);
+    {
+      NSNumber *k = [NSNumber numberWithUnsignedInt: th.tid];
+      out([NSString stringWithFormat: @"%-28@ CPU %10@%@  started %.3fs%@\n", th.displayName,
+           ms_formatter(p)([[cpu objectForKey: k] unsignedLongLongValue]),
+           blocked ? [NSString stringWithFormat: @"  blocked %10@ (with stack %10@, no stack %10@)",
+             GSPFormatDuration(([full[k] unsignedLongLongValue] + [partial[k] unsignedLongLongValue]) / 1e9),
+             GSPFormatDuration([full[k] unsignedLongLongValue] / 1e9),
+             GSPFormatDuration([partial[k] unsignedLongLongValue] / 1e9)] : @"",
+           [t relativeTime: th.startTime],
+           th.endTime ? [NSString stringWithFormat: @"  ended %.3fs", [t relativeTime: th.endTime]] : @""]);
+    }
   return 0;
 }
 

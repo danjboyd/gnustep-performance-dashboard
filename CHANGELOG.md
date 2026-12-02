@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Blocked stacks (`--wall-threads blocked`): the per-pass budget of new
+  stack walks now follows demand (`GSP_BLOCKED_UNWIND_BUDGET` is the base,
+  `GSP_BLOCKED_UNWIND_MAX` the ceiling, default 64), and each pass stops
+  starting walks after `GSP_BLOCKED_WALK_US` (default 1000 µs). On a server
+  fixture, blocked time with no caller stack fell from 62% to 6% with no
+  throughput change. `report threads` gives each thread's blocked time with
+  and without a stack, and the blocked call tree lists stackless time by
+  thread.
 - `report calltree` and `report top` take `--within <interval name>
   [--message <m>]`, keeping only samples (or, with `--weight`, allocations)
   taken inside those intervals on the interval's own thread. For example,

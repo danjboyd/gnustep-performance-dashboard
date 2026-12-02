@@ -237,6 +237,11 @@ read_config(void)
     && strcmp(gsp_getenv("GSP_WALL_THREADS"), "blocked") == 0;
   gsp_cfg.blocked_unwind_budget = env_uint("GSP_BLOCKED_UNWIND_BUDGET", 4);
   if (gsp_cfg.blocked_unwind_budget > 64) gsp_cfg.blocked_unwind_budget = 64;
+  gsp_cfg.blocked_unwind_max = env_uint("GSP_BLOCKED_UNWIND_MAX", 64);
+  if (gsp_cfg.blocked_unwind_max > 1024) gsp_cfg.blocked_unwind_max = 1024;
+  if (gsp_cfg.blocked_unwind_max < gsp_cfg.blocked_unwind_budget)
+    gsp_cfg.blocked_unwind_max = gsp_cfg.blocked_unwind_budget;
+  gsp_cfg.blocked_walk_ns = (uint64_t)env_uint("GSP_BLOCKED_WALK_US", 1000) * 1000;
   gsp_cfg.thread_states = env_flag("GSP_THREAD_STATES", false) || gsp_cfg.wall_threads_blocked;
   gsp_cfg.cpu_sampling = env_flag("GSP_CPU_SAMPLING", true);
   gsp_cfg.wall_sampling_main = env_flag("GSP_WALL_SAMPLING", true);
@@ -622,7 +627,7 @@ poll_thread_states(uint64_t now)
   int n = atomic_load(&gsp_thread_count);
   static unsigned next_start;
   unsigned start = gsp_cfg.wall_threads_blocked && n ? next_start % n : 0;
-  if (n) next_start = (start + (gsp_cfg.blocked_unwind_budget ?: 1)) % n;
+  if (n) next_start = (start + (gsp_blocked_pass_budget() ?: 1)) % n;
   for (int i = 0; i < n; i++)
     {
       /* Rotate the first candidate so changing early slots cannot starve

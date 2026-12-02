@@ -177,12 +177,28 @@ static uint64_t pass_epoch, budget_attempted, budget_skipped, generation_downgra
 #ifdef GSP_REMOTE_TEST
 GSP_EXPORT _Atomic(void (*)(uint32_t)) gsp_blocked_validate_hook;
 #endif
-static unsigned pass_walks;
+/* The new-walk budget adapts to demand: each pass may walk as many threads
+   as needed a walk in the previous pass, at least the configured base
+   (GSP_BLOCKED_UNWIND_BUDGET) and at most GSP_BLOCKED_UNWIND_MAX, and stops
+   starting walks once this pass has spent GSP_BLOCKED_WALK_US walking.  A
+   base of zero keeps the partial-only mode. */
+static unsigned pass_walks, pass_budget, pass_demand, last_demand, peak_budget;
+static uint64_t pass_walk_ns, walk_ns_total, time_capped_passes, passes;
+
+unsigned
+gsp_blocked_pass_budget(void)
+{
+  return pass_budget;
+}
 
 void
 gsp_blocked_begin_pass(void)
 {
-  pending_count = 0; pass_walks = 0;
+  pending_count = 0; pass_walks = 0; pass_walk_ns = 0; pass_demand = 0;
+  unsigned base = gsp_cfg.blocked_unwind_budget, max = gsp_cfg.blocked_unwind_max;
+  pass_budget = base == 0 ? 0 : last_demand > base ? (last_demand < max ? last_demand : max) : base;
+  if (pass_budget > peak_budget) peak_budget = pass_budget;
+  passes++;
   pass_epoch = gsp_loader_busy() ? 0 : gsp_remote_images();
 }
 
@@ -226,6 +242,8 @@ gsp_blocked_end_pass(void)
                       &sample->payload, sizeof(sample->payload), NULL, 0);
     }
   pending_count = 0;
+  last_demand = pass_demand;
+  if (pass_walk_ns >= gsp_cfg.blocked_walk_ns && pass_demand > pass_walks) time_capped_passes++;
 }
 
 static bool
@@ -260,11 +278,13 @@ gsp_blocked_poll(gsp_thread *t, unsigned state, uint64_t now)
   bool full = false;
   if (plausible && (gen & 1) && pass_epoch)
     {
-      if (!t->blocked_stack && pass_walks == gsp_cfg.blocked_unwind_budget)
+      if (!t->blocked_stack) pass_demand++;
+      if (!t->blocked_stack && (pass_walks >= pass_budget || pass_walk_ns >= gsp_cfg.blocked_walk_ns))
         budget_skipped++;
       else if (!t->blocked_stack)
         {
           pass_walks++; budget_attempted++;
+          uint64_t walk_start = gsp_now();
           uint64_t regs[17], frames[GSP_MAX_FRAMES];
           for (unsigned i = 0; i < 17; i++)
             regs[i] = atomic_load_explicit(&t->wait_regs[i], memory_order_relaxed);
@@ -284,6 +304,8 @@ gsp_blocked_poll(gsp_thread *t, unsigned state, uint64_t now)
                   t->blocked_cache_flags = truncated ? GSP_FRAMES_TRUNCATED : 0;
                 }
             }
+          uint64_t spent = gsp_now() - walk_start;
+          pass_walk_ns += spent; walk_ns_total += spent;
         }
       atomic_thread_fence(memory_order_acquire);
       full = t->blocked_stack && gen == atomic_load_explicit(&t->wait_generation, memory_order_acquire)
@@ -303,11 +325,15 @@ gsp_blocked_poll(gsp_thread *t, unsigned state, uint64_t now)
 void
 gsp_blocked_emit_stats(void)
 {
-  char message[256];
+  char message[384];
   snprintf(message, sizeof(message),
-           "Blocked unwind budget: limit=%u attempted=%llu skipped=%llu; generation_downgraded=%llu; skipped observations are PARTIAL.",
+           "Blocked unwind budget: limit=%u attempted=%llu skipped=%llu; generation_downgraded=%llu; skipped observations are PARTIAL. "
+           "Adaptive: max=%u peak=%u walk_us_cap=%llu walk_us_total=%llu passes=%llu time_capped_passes=%llu.",
            gsp_cfg.blocked_unwind_budget, (unsigned long long)budget_attempted,
-           (unsigned long long)budget_skipped, (unsigned long long)generation_downgraded);
+           (unsigned long long)budget_skipped, (unsigned long long)generation_downgraded,
+           gsp_cfg.blocked_unwind_max, peak_budget, (unsigned long long)(gsp_cfg.blocked_walk_ns / 1000),
+           (unsigned long long)(walk_ns_total / 1000), (unsigned long long)passes,
+           (unsigned long long)time_capped_passes);
   gsp_writer_emit(GSP_REC_DIAGNOSTIC, GSP_DIAGNOSTIC_BLOCKED_BUDGET,
                   gsp_now(), 0, message, strlen(message) + 1, NULL, 0);
 }

@@ -9,6 +9,7 @@ GSP_HIDDEN void gsp_blocked_init(void);
 GSP_HIDDEN gsp_thread *gsp_wait_enter(const ucontext_t *, unsigned kind);
 GSP_HIDDEN void gsp_wait_leave(void *);
 GSP_HIDDEN void gsp_blocked_begin_pass(void);
+GSP_HIDDEN unsigned gsp_blocked_pass_budget(void);  /* new walks allowed this pass */
 GSP_HIDDEN void gsp_blocked_end_pass(void);
 GSP_HIDDEN void gsp_blocked_emit_stats(void);
 GSP_HIDDEN void gsp_blocked_poll(gsp_thread *, unsigned state, uint64_t now);
