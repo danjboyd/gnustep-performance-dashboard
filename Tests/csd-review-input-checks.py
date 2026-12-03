@@ -110,6 +110,45 @@ class ReviewChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
             check.check_review_inputs(self.manifest)
 
+    def symbolizer_record(self):
+        """A review record for the llvm-symbolizer, derived from the recipe."""
+        recipe = json.loads((self.inputs / "llvm-symbolizer.json").read_text())
+        digest = lambda name: hashlib.sha256((self.inputs / name).read_bytes()).hexdigest()
+        return {"recipe": {"path": "llvm-symbolizer.json", "sha256": digest("llvm-symbolizer.json")},
+                "signerKey": {"path": recipe["signer"]["keyFile"], "sha256": digest(recipe["signer"]["keyFile"])},
+                "notices": [{"path": n["path"], "sha256": n["sha256"]} for n in recipe["notices"]],
+                "buildReceipt": {"archiveSHA256": recipe["archiveSHA256"], "outputSHA256": "e" * 64,
+                                 "outputSize": 6856240},
+                "referenceLicenseAllowlist": sorted(check.REFERENCE_ONLY_LICENSES),
+                "stagedFiles": check.symbolizer_staged_files(recipe)}
+
+    def test_symbolizer_record_binds_recipe_key_notices_receipt_and_layout(self):
+        record = self.symbolizer_record()
+        self.update_manifest(lambda value: value.update(symbolizer=record))
+        result = check.check_review_inputs(self.manifest)["symbolizer"]
+        self.assertEqual((result["outputSHA256"], result["noticeCount"]), ("e" * 64, 6))
+        self.assertEqual(record["stagedFiles"][:2], ["runtime/bin/llvm-symbolizer", "runtime/bin/llvm-addr2line"])
+        mutations = [
+            ("archive differs", lambda r: r["buildReceipt"].update(archiveSHA256="0" * 64)),
+            ("output identity missing", lambda r: r["buildReceipt"].update(outputSHA256="not-a-digest")),
+            ("recipe SHA-256 mismatch", lambda r: r["recipe"].update(sha256="0" * 64)),
+            ("signer key differs", lambda r: r["signerKey"].update(sha256="0" * 64)),
+            ("notices differ", lambda r: r["notices"].pop()),
+            ("licence allowlist", lambda r: r["referenceLicenseAllowlist"].append("GPL-3.0-or-later")),
+            ("staged files differ", lambda r: r["stagedFiles"].remove("runtime/bin/llvm-addr2line")),
+        ]
+        for message, mutate in mutations:
+            changed = json.loads(json.dumps(record))
+            mutate(changed)
+            self.update_manifest(lambda value: value.update(symbolizer=changed))
+            with self.assertRaisesRegex(ValueError, message):
+                check.check_review_inputs(self.manifest)
+        # A notice whose bytes changed under an unchanged record.
+        self.update_manifest(lambda value: value.update(symbolizer=record))
+        (self.inputs / record["notices"][0]["path"]).write_text("changed")
+        with self.assertRaisesRegex(ValueError, "notice"):
+            check.check_review_inputs(self.manifest)
+
     def test_application_patch_cannot_be_asserted_against_other_source(self):
         self.update_manifest(lambda value: value["applicationPatches"][0]["appliedSource"].update(sha256="0" * 64))
         with self.assertRaisesRegex(ValueError, "applied application source SHA-256 mismatch"):

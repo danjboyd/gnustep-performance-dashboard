@@ -279,6 +279,48 @@ def check_inputs(args):
             "scope": "input identity checks only; rebuild origin requires reviewed build receipt/logs"}
 
 
+def symbolizer_staged_files(recipe):
+    """Every path package-stage.sh stages for the llvm-symbolizer, in order."""
+    return ([STAGED_SYMBOLIZER, STAGED_ADDR2LINE, STAGED_SYMBOLIZER_RECIPE, STAGED_SYMBOLIZER_RECEIPT]
+            + [STAGED_SYMBOLIZER_NOTICES + "/" + Path(notice["path"]).name for notice in recipe["notices"]])
+
+
+def check_symbolizer_record(manifest_path, record):
+    """The review record's llvm-symbolizer inputs: the recipe, its signer key
+    and notices (each by SHA-256), the upstream archive and the reproducible
+    output the receipt must report, the reference-only licence allowlist and
+    the staged file list.  Static: nothing is built or run."""
+    base = manifest_path.parent
+    recipe_path = inside(base, base / record["recipe"]["path"])
+    verified_digest(recipe_path, record["recipe"]["sha256"], "review symbolizer recipe")
+    require(record["recipe"]["path"] == Path(SYMBOLIZER_RECIPE).name,
+            "review symbolizer recipe is not the application's")
+    recipe = json.loads(recipe_path.read_text())
+    require(recipe.get("schemaVersion") == 1 and recipe.get("kind") == "pd-llvm-symbolizer-recipe",
+            "review symbolizer recipe format mismatch")
+    key = record["signerKey"]
+    require(key["path"] == recipe["signer"]["keyFile"] and key["sha256"] == recipe["signer"]["keyFileSHA256"],
+            "review symbolizer signer key differs from the recipe's")
+    verified_digest(inside(base, base / key["path"]), key["sha256"], "review symbolizer signer key")
+    notices = [dict(path=notice["path"], sha256=notice["sha256"]) for notice in recipe["notices"]]
+    require(record["notices"] == notices, "review symbolizer notices differ from the recipe's")
+    for notice in notices:
+        verified_digest(inside(base, base / notice["path"]), notice["sha256"], "review symbolizer notice")
+    receipt = record["buildReceipt"]
+    require(receipt["archiveSHA256"] == recipe["archiveSHA256"],
+            "review symbolizer archive differs from the recipe's")
+    require(re.fullmatch("[0-9a-f]{64}", receipt["outputSHA256"]) is not None
+            and isinstance(receipt["outputSize"], int) and receipt["outputSize"] > 0,
+            "review symbolizer output identity missing")
+    require(record["referenceLicenseAllowlist"] == sorted(REFERENCE_ONLY_LICENSES)
+            and recipe["license"] in REFERENCE_ONLY_LICENSES,
+            "review symbolizer licence allowlist differs from the gate's")
+    require(record["stagedFiles"] == symbolizer_staged_files(recipe),
+            "review symbolizer staged files differ from package-stage.sh's layout")
+    return {"recipeSHA256": record["recipe"]["sha256"], "outputSHA256": receipt["outputSHA256"],
+            "noticeCount": len(notices)}
+
+
 def check_review_inputs(manifest_path):
     manifest_path = Path(manifest_path).resolve(strict=True)
     root = Path(__file__).resolve().parents[1]
@@ -326,8 +368,10 @@ def check_review_inputs(manifest_path):
             and len(policy["expectedNeeded"]) == len(set(policy["expectedNeeded"]))
             and "libXft.so.2" not in policy["expectedNeeded"]
             and "libXt.so.6" not in policy["expectedNeeded"], "backend dependency baseline is not exact retained plus XFixes")
+    symbolizer = check_symbolizer_record(manifest_path, manifest["symbolizer"]) if "symbolizer" in manifest else None
     return {"lockSHA256": lock_sha, "reviewInputsSHA256": digest(manifest_path),
             "sdkPatchCount": len(order), "applicationPatchCount": len(application),
+            "symbolizer": symbolizer,
             "scope": "combined source input identities only; no build/runtime qualification"}
 
 
