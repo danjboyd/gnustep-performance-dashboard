@@ -20,17 +20,21 @@ recording prerequisites, including host libunwind and binutils.
 
 ## Local gates and packaging
 
-The v0.1.11 integration derives its product identity from the package manifest
-and selects `packaging/linux/v0111-review-inputs.json` in both release selection
-and `csd-ci-inputs.json`. v0.1.11 changes no packaging input: the record keeps
-v0.1.10's SDK lock, ordered patches, dependency policy and bound
-`package-stage.sh` source, and differs only in its note and application-review
-text. Historical v0.1.7 through v0.1.10 manifests remain byte-identical. The
-preload agent still depends only on libc; the optional Display Cycle companion
-uses the platform unwind runtime for exception cleanup. The release inventory
-remains the seven-file Linux x86_64 set. Linux aarch64 is CLI/agent-only and
-does not imply an aarch64 AppImage. See the
-[v0.1.11 release notes](releases/v0.1.11.md) for feature scope and limitations.
+The v0.1.12 integration derives its product identity from the package manifest
+and selects `packaging/linux/v0112-review-inputs.json` in both release selection
+and `csd-ci-inputs.json`. v0.1.12 adds one packaging input, the static
+`llvm-symbolizer` staged as `runtime/bin/llvm-symbolizer` with an
+`llvm-addr2line` link. The record's `symbolizer` entry binds its recipe
+(`packaging/linux/llvm-symbolizer.json`), signer key, notices, the build
+receipt's archive and output digests, the reference-only licence allowlist and
+the staged file list. The record keeps v0.1.11's SDK lock, ordered patches and
+dependency policy; the bound `package-stage.sh` digest changes because that
+script now stages the symbolizer. Historical v0.1.7 through v0.1.11 manifests
+remain byte-identical. The preload agent still depends only on libc; the
+optional Display Cycle companion uses the platform unwind runtime for exception
+cleanup. The release inventory remains the seven-file Linux x86_64 set. Linux
+aarch64 is CLI/agent-only and does not imply an aarch64 AppImage. See the
+[v0.1.12 release notes](releases/v0.1.12.md) for feature scope and limitations.
 
 The v0.1.8 welcome-window work adds the pinned `gnustep-trellis` checkout from
 `packaging/release-inputs.json`. `package-build.sh` builds it separately with

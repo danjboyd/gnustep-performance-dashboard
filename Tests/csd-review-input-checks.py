@@ -32,6 +32,8 @@ class ReviewChecks(unittest.TestCase):
                          '8fb4e12fb81e4c4fa5689fcd4f1c916224a7b9b1819d87c60e6733841b8051d5')
         self.assertEqual(hashlib.sha256((ROOT / 'packaging/linux/v0110-review-inputs.json').read_bytes()).hexdigest(),
                          '868e3cc0df5e2a7ef8c27d4df120b5c099e9d022e9326f483ce5d9b983e2f554')
+        self.assertEqual(hashlib.sha256((ROOT / 'packaging/linux/v0111-review-inputs.json').read_bytes()).hexdigest(),
+                         'ef61f2fac8fac00e0485976ad5389724bb9e6f96b98b1b3b521106d2b6d34d5b')
 
     def test_v018_record_is_unchanged_and_v019_retains_its_inputs(self):
         previous = ROOT / 'packaging/linux/v018-review-inputs.json'
@@ -49,6 +51,21 @@ class ReviewChecks(unittest.TestCase):
         for record in (old, current):
             record.pop('note')
             record.pop('applicationReview')
+        self.assertEqual(current, old)
+
+    def test_v0112_retains_the_v0111_inputs_apart_from_the_symbolizer(self):
+        old = json.loads((ROOT / 'packaging/linux/v0111-review-inputs.json').read_text())
+        current = json.loads((ROOT / 'packaging/linux/v0112-review-inputs.json').read_text())
+        # package-stage.sh changes only to stage the symbolizer, so its bound
+        # digest is the one that may differ, and must be the current file's.
+        self.assertEqual(current['applicationPatches'][0]['appliedSource']['sha256'],
+                         hashlib.sha256((ROOT / 'scripts/package-stage.sh').read_bytes()).hexdigest())
+        self.assertIn('symbolizer', current)
+        for record in (old, current):
+            record.pop('note')
+            record.pop('applicationReview')
+            record['applicationPatches'][0]['appliedSource'].pop('sha256')
+        current.pop('symbolizer')
         self.assertEqual(current, old)
 
     def setUp(self):
