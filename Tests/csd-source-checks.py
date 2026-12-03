@@ -176,10 +176,8 @@ class CSDSourceChecks(unittest.TestCase):
             target.add(self.tree, arcname='sources')
         self.assertTrue(source.verify_bundle(archive, COMMIT, self.lock_sha)['ok'])
 
-    def test_shared_collector_handoff_preserves_strong_fifteen_source_receipt(self):
-        spec = importlib.util.spec_from_file_location('shared_core', ROOT / 'scripts/collect-release-sources.py')
-        core = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(core)
+    def shared_handoff(self, symbolizer=True):
+        """The collector's work tree and dist/stage as the custom CSD path leaves them."""
         work = self.root / 'shared-work'
         work.mkdir()
         for entry in self.manifest['gitSources']:
@@ -187,13 +185,36 @@ class CSDSourceChecks(unittest.TestCase):
         shutil.copy2(self.tree / 'PerformanceDashboard.tar', work / 'PerformanceDashboard.tar')
         shutil.copytree(self.tree / 'debian', work / 'debian')
         shutil.copytree(self.tree / 'custom-toolchain-lock', work / 'custom-sdk')
-        licenses = self.project / 'dist/stage/metadata/licenses'
+        stage = self.project / 'dist/stage'
+        licenses = stage / 'metadata/licenses'
         licenses.mkdir(parents=True)
         shutil.copy2(self.tree / 'metadata/host-libraries.txt', licenses / 'host-libraries.txt')
+        recipe = stage / source.package_check.STAGED_SYMBOLIZER_RECIPE
+        if symbolizer:
+            shutil.copy2(self.project / source.package_check.SYMBOLIZER_RECIPE, recipe)
+            (stage / source.package_check.STAGED_SYMBOLIZER_RECEIPT).write_text(json.dumps(symbolizer_receipt(recipe)))
+            for package, version in sorted(json.loads(recipe.read_text())['staticLibraryPackagesMinimum'].items()):
+                debian_source(work / 'debian', STATIC_SOURCES[package], version)
+        return work, recipe
+
+    def test_custom_sources_refuse_a_stage_without_the_symbolizer(self):
+        work, _ = self.shared_handoff(symbolizer=False)
+        custom = {'provenance_path': self.tree / 'metadata/gnustep-toolchain-provenance.json'}
+        with patch.object(collector, 'root', self.project), patch.object(collector, 'git', return_value=COMMIT), \
+             patch.object(collector, 'evidence_module', return_value=source), \
+             patch.object(collector.subprocess, 'check_output', side_effect=static_dpkg):
+            with self.assertRaisesRegex(ValueError, 'staged llvm-symbolizer and its build receipt'):
+                collector.finish_evidence(custom, work, self.tree / 'metadata')
+
+    def test_shared_collector_handoff_preserves_strong_fifteen_source_receipt(self):
+        spec = importlib.util.spec_from_file_location('shared_core', ROOT / 'scripts/collect-release-sources.py')
+        core = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(core)
+        work, _ = self.shared_handoff()
         custom = {'provenance_path': self.tree / 'metadata/gnustep-toolchain-provenance.json'}
         with patch.object(core, 'root', self.project), patch.object(core, 'git', return_value=COMMIT), \
              patch.object(core, 'evidence_module', return_value=source), \
-             patch.object(core.subprocess, 'check_output', return_value='fixture\t1.0'):
+             patch.object(core.subprocess, 'check_output', side_effect=static_dpkg):
             verifier, commit = core.finish_evidence(custom, work, self.tree / 'metadata')
         verifier.write_checksums(work)
         result = verifier.verify_tree(work, commit, self.lock_sha)
@@ -320,22 +341,7 @@ class CSDSourceChecks(unittest.TestCase):
                 collector.symbolizer_reference(stage)
 
     def test_shared_collector_handoff_carries_the_symbolizer_reference(self):
-        work = self.root / 'shared-work'
-        work.mkdir()
-        for entry in self.manifest['gitSources']:
-            shutil.copy2(self.tree / entry['archiveFile'], work / (entry['name'] + '-' + entry['revision'] + '.tar.gz'))
-        shutil.copy2(self.tree / 'PerformanceDashboard.tar', work / 'PerformanceDashboard.tar')
-        shutil.copytree(self.tree / 'debian', work / 'debian')
-        shutil.copytree(self.tree / 'custom-toolchain-lock', work / 'custom-sdk')
-        stage = self.project / 'dist/stage'
-        licenses = stage / 'metadata/licenses'
-        licenses.mkdir(parents=True)
-        shutil.copy2(self.tree / 'metadata/host-libraries.txt', licenses / 'host-libraries.txt')
-        recipe = stage / source.package_check.STAGED_SYMBOLIZER_RECIPE
-        shutil.copy2(self.project / source.package_check.SYMBOLIZER_RECIPE, recipe)
-        (stage / source.package_check.STAGED_SYMBOLIZER_RECEIPT).write_text(json.dumps(symbolizer_receipt(recipe)))
-        for package, version in sorted(json.loads(recipe.read_text())['staticLibraryPackagesMinimum'].items()):
-            debian_source(work / 'debian', STATIC_SOURCES[package], version)
+        work, recipe = self.shared_handoff()
         custom = {'provenance_path': self.tree / 'metadata/gnustep-toolchain-provenance.json'}
         with patch.object(collector, 'root', self.project), patch.object(collector, 'git', return_value=COMMIT), \
              patch.object(collector, 'evidence_module', return_value=source), \

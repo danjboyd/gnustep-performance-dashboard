@@ -41,7 +41,10 @@ class PostPrepareChecks(unittest.TestCase):
         sdk.mkdir(parents=True); (work / 'logs').mkdir()
         for relative in ('scripts/verify-csd-sources.py', 'scripts/check-csd-package.py', '.github/scripts/csd-review-state.py',
                          'packaging/linux/v017-backend-needed.json', 'packaging/linux/release-production.json',
-                         'packaging/package.manifest.json'):
+                         'packaging/package.manifest.json', 'packaging/linux/llvm-symbolizer.json',
+                         'packaging/linux/llvm-release-signer.asc',
+                         *(f'packaging/linux/{notice["path"]}' for notice in
+                           json.loads((ROOT / 'packaging/linux/llvm-symbolizer.json').read_text())['notices'])):
             target = repo / relative; target.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(ROOT / relative, target)
         # The synthetic producer remains a fixed 0.1.7 scenario.
         manifest = repo / 'packaging/package.manifest.json'
@@ -64,6 +67,13 @@ class PostPrepareChecks(unittest.TestCase):
         shutil.copy2(src.tree / 'metadata/host-libraries.txt', licenses / 'host-libraries.txt')
         shutil.copy2(repo / src.config['lock'], licenses.parent / 'custom-toolchain-lock.json')
         shutil.copy2(sdk / 'gnustep-toolchain-provenance.json', licenses.parent / 'custom-toolchain-provenance.json')
+        # The packaged llvm-symbolizer, as package-stage.sh leaves its recipe and build receipt.
+        stage = repo / 'dist/stage'; check = sources.source.package_check
+        recipe = stage / check.STAGED_SYMBOLIZER_RECIPE
+        shutil.copy2(repo / check.SYMBOLIZER_RECIPE, recipe)
+        self.write(stage / check.STAGED_SYMBOLIZER_RECEIPT, sources.symbolizer_receipt(recipe))
+        static = {sources.STATIC_SOURCES[package]: version for package, version in
+                  json.loads(recipe.read_text())['staticLibraryPackagesMinimum'].items()}
         packages = repo / 'dist/packages'; packages.mkdir()
         for name in final.names('0.1.7'): shutil.copy2(pkg.directory / name, packages / name)
         base = 'PerformanceDashboard-0.1.7-x86_64'
@@ -93,14 +103,21 @@ class PostPrepareChecks(unittest.TestCase):
             entry = next(r for r in src.manifest['gitSources'] if r['name'] == 'gnustep-cli-new')
             shutil.copy2(src.tree / entry['archiveFile'], Path(args[args.index('-o')+1])); return ''
         def check_output(command, **kwargs):
-            if command[0] == 'dpkg-query': return 'fixture\t1.0'
+            if command[0] == 'dpkg-query': return sources.static_dpkg(command)
             if command[0] == 'git': return sources.COMMIT if 'rev-parse' in command else ''
             self.fail('unexpected external command: ' + str(command))
-        def run(command, cwd, **kwargs):
+        real_run = subprocess.run
+        def run(command, cwd=None, **kwargs):
+            if command[:2] == ['dpkg', '--compare-versions']: return real_run(command, **kwargs)
             self.assertTrue(Path(cwd).is_absolute())
             if command[0] == 'apt-get':
-                self.assertEqual(command, ['apt-get', 'source', '--download-only', 'fixture=1.0'])
-                for file in (src.tree / 'debian').iterdir(): shutil.copy2(file, Path(cwd) / file.name)
+                name, version = command[-1].split('=', 1)
+                self.assertEqual(command[:3], ['apt-get', 'source', '--download-only'])
+                if name in static:
+                    self.assertEqual(version, static[name]); sources.debian_source(Path(cwd), name, version)
+                else:
+                    self.assertEqual(command[-1], 'fixture=1.0')
+                    for file in (src.tree / 'debian').iterdir(): shutil.copy2(file, Path(cwd) / file.name)
             else:
                 self.assertEqual(command[:2], ['git', 'archive'])
                 shutil.copy2(src.tree / 'PerformanceDashboard.tar', command[command.index('-o')+1])

@@ -169,9 +169,11 @@ def finish_evidence(custom, work, evidence):
         shutil.copy2(source, metadata / source.name)
     stage = root / "dist/stage"
     reference = symbolizer_reference(stage)
-    if reference:
-        for name in (check.STAGED_SYMBOLIZER_RECIPE, check.STAGED_SYMBOLIZER_RECEIPT):
-            shutil.copy2(stage / name, metadata / Path(name).name)
+    # The custom CSD package always ships the llvm-symbolizer (package-stage.sh
+    # requires it there), so its sources must always reference it.
+    check.require(reference is not None, "custom CSD sources need the staged llvm-symbolizer and its build receipt")
+    for name in (check.STAGED_SYMBOLIZER_RECIPE, check.STAGED_SYMBOLIZER_RECEIPT):
+        shutil.copy2(stage / name, metadata / Path(name).name)
     licenses = root / "dist/stage/metadata/licenses/host-libraries.txt"
     shutil.copytree(licenses.parent, work / "licenses")
     shutil.copy2(licenses, metadata / "host-libraries.txt")
