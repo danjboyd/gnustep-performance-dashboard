@@ -12,7 +12,9 @@
 #   runtime/System/Library        GNUstep resources, the back bundle, and the
 #                                 Adwaita theme (Themes/Adwaita.theme)
 #   runtime/bin                   GNUstep tools (defaults, gpbs, gdnc,
-#                                 make_services) and gstrace
+#                                 make_services), gstrace and, when given,
+#                                 the static llvm-symbolizer with its
+#                                 llvm-addr2line symlink
 #   runtime/etc/GNUstep           a relocatable GNUstep.conf
 #   metadata/                     icon and license notices
 #
@@ -24,6 +26,10 @@
 #   LIBS_BACK_BUNDLE   a built libgnustep-back-032.bundle (default: built by
 #                      scripts/build-libs-back.sh from the pinned revision
 #                      and patches in packaging/linux/libs-back)
+#   PD_LLVM_SYMBOLIZER_DIR
+#                      output of scripts/build-llvm-symbolizer.py: the static
+#                      llvm-symbolizer and its build-receipt.json (required
+#                      in the custom CSD path, optional otherwise)
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then
@@ -273,6 +279,27 @@ python3 "$repo_root/scripts/trellis-package.py" verify "$stage_root"
 # A relocatable CLI entry point also scrubs the packaged runtime from targets.
 mv "$stage_root/runtime/bin/gstrace" "$stage_root/runtime/bin/gstrace-bin"
 install -m 0755 "$repo_root/packaging/linux/gstrace" "$stage_root/runtime/bin/gstrace"
+
+# The static llvm-symbolizer, staged after stage-linux-runtime.py so nothing
+# strips or rewrites it: its bytes must stay those of its build receipt.
+# gstrace finds runtime/bin/llvm-addr2line beside its own executable, so no
+# environment variable is exported for it.
+if [[ -z "${PD_LLVM_SYMBOLIZER_DIR:-}" && -n "${PD_CSD_TOOLCHAIN_LOCK:-}" ]]; then
+  printf 'package-stage: the custom CSD path requires PD_LLVM_SYMBOLIZER_DIR\n' >&2
+  exit 1
+fi
+if [[ -n "${PD_LLVM_SYMBOLIZER_DIR:-}" ]]; then
+  symbolizer_recipe="$repo_root/packaging/linux/llvm-symbolizer.json"
+  install -m 0755 "$PD_LLVM_SYMBOLIZER_DIR/llvm-symbolizer" "$runtime/bin/llvm-symbolizer"
+  ln -s llvm-symbolizer "$runtime/bin/llvm-addr2line"
+  cp "$symbolizer_recipe" "$stage_root/metadata/llvm-symbolizer-recipe.json"
+  cp "$PD_LLVM_SYMBOLIZER_DIR/build-receipt.json" "$stage_root/metadata/llvm-symbolizer-build-receipt.json"
+  mkdir -p "$licenses/llvm-symbolizer"
+  while IFS= read -r symbolizer_notice; do
+    cp "$repo_root/packaging/linux/$symbolizer_notice" "$licenses/llvm-symbolizer/"
+  done < <(python3 -c 'import json,sys; [print(n["path"]) for n in json.load(open(sys.argv[1]))["notices"]]' "$symbolizer_recipe")
+  python3 "$repo_root/scripts/check-csd-package.py" symbolizer "$stage_root"
+fi
 
 # Static capability gate after the final library copies/stripping. Presence is
 # necessary, never a substitute for compositor and actual runtime tests.
