@@ -99,7 +99,12 @@ JIT CFI and `.debug_frame` do not authorize a full-stack claim.
 Raw syscalls, static libc, libc-internal futex waits such as stdio or malloc
 locks, and io_uring cannot publish cooperative contexts. Their fallback is
 `/proc/self/task/TID/syscall`: the syscall number and at most one PC, explicitly
-marked PARTIAL. If proc state itself is unavailable, its existing diagnostic
+marked PARTIAL. When that file gives no syscall number, reports say why
+instead of "syscall -1": with a PC, the kernel listed the thread as blocked
+outside any syscall (`no syscall: in-kernel wait, e.g. a page fault`);
+without one, the thread had woken between the state poll and this read, when
+the kernel reports it `running` (`no syscall: thread had woken when read`).
+If proc state itself is unavailable, its existing diagnostic
 disables the observation track. Fortified poll/ppoll entry points,
 `epoll_pwait2` and `pthread_cond_clockwait` are not wrapped and remain partial-only.
 The nonlocal-exit fixtures cover uncached and cached `siglongjmp` followed by

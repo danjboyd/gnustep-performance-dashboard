@@ -737,3 +737,14 @@ GSPSyscallName(NSInteger number, NSString *machine)
     return nil;
   return [NSString stringWithUTF8String: names[number]];
 }
+
+NSString *
+GSPPartialLeafSyscallLabel(NSInteger number, BOOL hasPC, NSString *machine)
+{
+  if (number < 0)
+    return hasPC ? @"no syscall: in-kernel wait, e.g. a page fault"
+                 : @"no syscall: thread had woken when read";
+  NSString *name = GSPSyscallName(number, machine);
+  return name ? [NSString stringWithFormat: @"%@, syscall %ld", name, (long)number]
+              : [NSString stringWithFormat: @"syscall %ld", (long)number];
+}

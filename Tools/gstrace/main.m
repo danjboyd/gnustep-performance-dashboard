@@ -1211,12 +1211,10 @@ report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
           if (shown++ >= (o->limit ?: 10)) break;
           NSArray *symbols = [p.symbolicator symbolsForStack: [[row objectAtIndex: 0] unsignedIntValue]];
           NSString *name = [symbols count] ? [(GSPSymbol *)[symbols objectAtIndex: 0] name] : @"[PC unavailable]";
-          NSNumber *number = [row objectAtIndex: 1];
-          NSString *syscallName = GSPSyscallName([number integerValue], t.machine);
+          NSString *call = GSPPartialLeafSyscallLabel([[row objectAtIndex: 1] integerValue],
+                                                      [[row objectAtIndex: 0] unsignedIntValue] != 0, t.machine);
           out([NSString stringWithFormat: @"  %@  [partial leaf] %@ (%@)\n",
-            GSPFormatDuration([[row lastObject] unsignedLongLongValue] / 1e9), name,
-            syscallName ? [NSString stringWithFormat: @"%@, syscall %@", syscallName, number]
-                        : [NSString stringWithFormat: @"syscall %@", number]]);
+            GSPFormatDuration([[row lastObject] unsignedLongLongValue] / 1e9), name, call]);
         }
       out(@"Partial blocked time by thread (no caller stack, still that thread's):\n");
       NSArray *threads = [[partialByThread allKeys] sortedArrayUsingComparator: ^NSComparisonResult(NSNumber *a, NSNumber *b) {

@@ -115,6 +115,7 @@ categories:
 
 - **lock**: futex, mutexes, conditions, semaphores;
 - **socket/poll**: recv, accept, connect, poll, select, epoll;
+  an idle server thread waiting in `accept` counts here, not as a kind of its own;
 - **sleep**: nanosleep, clock_nanosleep;
 - **other**: everything else, including read and write on any file
   descriptor and any unknown syscall. Nothing is guessed.
