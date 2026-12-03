@@ -98,12 +98,6 @@
   interval message, such as a server's route, or per message prefix
   (`/db/users/3` with `/` is `/db`). In the diff, `--fail-above` gates each
   route separately and the error names the routes that failed.
-- Embedded symbol snapshots preserve unnamed frame labels, so moving a trace
-  between hosts does not change its call-tree labels by consulting different
-  local libraries. Existing readers can open the same sidecar format.
-- Release preparation adds signed Windows toolchain pins, source inventory
-  checks, and combined artifact validation. Windows binary release acceptance
-  remains in progress; see [the v0.1.1 plan](docs/v0.1.1-plan.md).
 
 ## 0.1.11
 
