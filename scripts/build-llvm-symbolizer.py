@@ -7,8 +7,8 @@
         [--tarball <file> --signature <file>] [--jobs n] [--launcher <ccache>]
 
 Fails closed, before compiling anything, when the tarball's size or SHA-256,
-its signature (gpgv, against the pinned signer key), the signer key file or
-the static zlib/zstd package versions differ from the recipe.  Builds only
+its signature (gpgv, against the pinned signer key) or the signer key file
+differ from the recipe, or a static zlib/zstd package is below its minimum.  Builds only
 the recipe's target with its exact CMake arguments, strips it into
 <output>/llvm-symbolizer with an llvm-addr2line symlink, then checks the
 result: DT_NEEDED only glibc's own libraries (the recipe's allowlist), no RPATH, no glibc symbol version
@@ -84,11 +84,20 @@ def verify_signature(recipe, recipe_dir, tarball, signature, work):
             "signerFingerprint": primary, "signingKey": signing_key}
 
 
-def package_versions(names):
+def static_packages(minimum):
+    """The installed versions of the static library packages, each at least the recipe's floor.
+
+    The floor lets Debian security updates through; the receipt records the
+    exact versions linked, and corresponding source follows the receipt."""
     versions = {}
-    for name in names:
+    for name, floor in sorted(minimum.items()):
         result = subprocess.run(["dpkg-query", "-W", "-f=${Version}", name], text=True, capture_output=True)
-        versions[name] = result.stdout.strip() if result.returncode == 0 else None
+        installed = result.stdout.strip() if result.returncode == 0 else ""
+        if not installed:
+            fail("static library package %s is not installed (the recipe needs at least %s)" % (name, floor))
+        if subprocess.run(["dpkg", "--compare-versions", installed, "ge", floor]).returncode != 0:
+            fail("static library package %s %s is below the recipe's minimum %s" % (name, installed, floor))
+        versions[name] = installed
     return versions
 
 
@@ -154,9 +163,7 @@ def main():
     if tarball.stat().st_size != recipe["archiveSize"] or sha256(tarball) != recipe["archiveSHA256"]:
         fail("source tarball size or SHA-256 differs from the recipe")
     signature_record = verify_signature(recipe, recipe_path.parent, tarball, signature, work)
-    packages = package_versions(recipe["staticLibraryPackages"])
-    if packages != recipe["staticLibraryPackages"]:
-        fail("static library packages %s differ from the recipe %s" % (packages, recipe["staticLibraryPackages"]))
+    packages = static_packages(recipe["staticLibraryPackagesMinimum"])
     zlib = next((line for line in run(["dpkg", "-L", "zlib1g-dev"]).splitlines()
                  if line.endswith("/" + recipe["staticZlib"])), None)
     if not zlib:

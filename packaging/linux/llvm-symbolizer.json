@@ -50,7 +50,7 @@
     "-DCMAKE_SKIP_RPATH=ON"
   ],
   "staticZlib": "libz.a",
-  "staticLibraryPackages": {
+  "staticLibraryPackagesMinimum": {
     "zlib1g-dev": "1:1.3.dfsg+really1.3.1-1+deb13u1",
     "libzstd-dev": "1.5.7+dfsg-1+deb13u1"
   },

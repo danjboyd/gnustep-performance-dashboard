@@ -184,7 +184,8 @@ The bundled `llvm-symbolizer` is a static build of LLVM's release tarball:
 `scripts/build-llvm-symbolizer.py` follows `packaging/linux/llvm-symbolizer.json`.
 It checks the tarball's size, SHA-256 and signature (`gpgv`, against the pinned
 `packaging/linux/llvm-release-signer.asc`) and the static zlib/zstd package
-versions before it compiles anything. It then refuses a result with an RPATH,
+minimum versions before it compiles anything (a newer Debian security update
+is accepted; the receipt records the exact versions linked). It then refuses a result with an RPATH,
 a DT_NEEDED outside glibc's own libraries, a glibc symbol version above the
 recipe's ceiling, or the wrong `--version`. Its build receipt records every
 input and the output's SHA-256. Staged, it is `runtime/bin/llvm-symbolizer` with

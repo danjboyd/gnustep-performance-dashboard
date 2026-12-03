@@ -33,7 +33,7 @@ def symbolizer_receipt(recipe_path):
                 archive=dict(url=recipe['archiveURL'], sha256=recipe['archiveSHA256'], size=recipe['archiveSize']),
                 signature=dict(url=recipe['signatureURL'], verified=True, signerFingerprint=recipe['signer']['fingerprint']),
                 output=dict(sha256='5' * 64, size=1, versionLine=recipe['expect']['versionLine']),
-                staticLibraryPackages=recipe['staticLibraryPackages'])
+                staticLibraryPackages=recipe['staticLibraryPackagesMinimum'])
 
 
 STATIC_SOURCES = {'zlib1g-dev': 'zlib', 'libzstd-dev': 'libzstd'}
@@ -43,7 +43,7 @@ def static_dpkg(command, **kwargs):
     """dpkg-query stand-in: host libraries are 'fixture', static packages the recipe's versions."""
     package = command[-1]
     if package in STATIC_SOURCES:
-        version = json.loads((ROOT / 'packaging/linux/llvm-symbolizer.json').read_text())['staticLibraryPackages'][package]
+        version = json.loads((ROOT / 'packaging/linux/llvm-symbolizer.json').read_text())['staticLibraryPackagesMinimum'][package]
         return version + '\t' + STATIC_SOURCES[package] + '\t' + version
     return 'fixture\t1.0'
 
@@ -215,7 +215,7 @@ class CSDSourceChecks(unittest.TestCase):
         record = source.package_check.symbolizer_reference_source(recipe, metadata / 'llvm-symbolizer-build-receipt.json')
         self.manifest['referenceSources'] = [record]
         static = [item for item in self.manifest['distributionBinaries'] if 'staticIn' not in item]
-        for package, version in sorted(json.loads(recipe.read_text())['staticLibraryPackages'].items()):
+        for package, version in sorted(json.loads(recipe.read_text())['staticLibraryPackagesMinimum'].items()):
             static.append(dict(package=package, version=version, source=STATIC_SOURCES[package], revision=version,
                                staticIn=source.package_check.STAGED_SYMBOLIZER))
             debian_source(self.tree / 'debian', STATIC_SOURCES[package], version)
@@ -246,6 +246,18 @@ class CSDSourceChecks(unittest.TestCase):
         (stage / source.package_check.STAGED_SYMBOLIZER_RECEIPT).write_text(json.dumps(symbolizer_receipt(recipe)))
         with patch.object(collector.subprocess, 'check_output', side_effect=static_dpkg):
             self.assertEqual({item['source'] for item in collector.symbolizer_static_packages(stage)}, {'zlib', 'libzstd'})
+        newer = symbolizer_receipt(recipe)
+        newer['staticLibraryPackages'] = {name: version + '+deb13u9' for name, version in newer['staticLibraryPackages'].items()}
+        (stage / source.package_check.STAGED_SYMBOLIZER_RECEIPT).write_text(json.dumps(newer))
+        def newer_dpkg(command, **kwargs):
+            version = newer['staticLibraryPackages'][command[-1]]
+            return version + '\t' + STATIC_SOURCES[command[-1]] + '\t' + version
+        with patch.object(collector.subprocess, 'check_output', side_effect=newer_dpkg):
+            self.assertEqual({item['package']: item['version'] for item in collector.symbolizer_static_packages(stage)},
+                             newer['staticLibraryPackages'])
+        with patch.object(collector.subprocess, 'check_output', side_effect=static_dpkg), \
+             self.assertRaisesRegex(ValueError, 'llvm-symbolizer was built with'):
+            collector.symbolizer_static_packages(stage)
         with patch.object(collector.subprocess, 'check_output', return_value='1:1.2.0-1\tzlib\t1:1.2.0-1'), \
              self.assertRaisesRegex(ValueError, 'llvm-symbolizer was built with'):
             collector.symbolizer_static_packages(stage)
@@ -322,7 +334,7 @@ class CSDSourceChecks(unittest.TestCase):
         recipe = stage / source.package_check.STAGED_SYMBOLIZER_RECIPE
         shutil.copy2(self.project / source.package_check.SYMBOLIZER_RECIPE, recipe)
         (stage / source.package_check.STAGED_SYMBOLIZER_RECEIPT).write_text(json.dumps(symbolizer_receipt(recipe)))
-        for package, version in sorted(json.loads(recipe.read_text())['staticLibraryPackages'].items()):
+        for package, version in sorted(json.loads(recipe.read_text())['staticLibraryPackagesMinimum'].items()):
             debian_source(work / 'debian', STATIC_SOURCES[package], version)
         custom = {'provenance_path': self.tree / 'metadata/gnustep-toolchain-provenance.json'}
         with patch.object(collector, 'root', self.project), patch.object(collector, 'git', return_value=COMMIT), \

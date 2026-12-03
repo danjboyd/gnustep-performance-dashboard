@@ -85,6 +85,10 @@ def require_reference_only_license(license, name):
             % (name, license, sorted(REFERENCE_ONLY_LICENSES)))
 
 
+def debian_version_at_least(version, minimum):
+    return subprocess.run(["dpkg", "--compare-versions", version, "ge", minimum], timeout=10).returncode == 0
+
+
 def glibc_key(version):
     return [int(part) for part in version.split(".")]
 
@@ -111,6 +115,11 @@ def symbolizer_reference_source(recipe_path, receipt_path):
     require(archive.get("url") == recipe["archiveURL"] and archive.get("sha256") == recipe["archiveSHA256"]
             and archive.get("size") == recipe["archiveSize"],
             "llvm-symbolizer build receipt's verified tarball differs from the recipe")
+    linked, minimum = receipt.get("staticLibraryPackages", {}), recipe["staticLibraryPackagesMinimum"]
+    require(set(linked) == set(minimum) and all(debian_version_at_least(linked[name], floor)
+                                                for name, floor in minimum.items()),
+            "llvm-symbolizer build receipt's static packages %s are not those of the recipe at or above %s"
+            % (linked, minimum))
     signature = receipt.get("signature", {})
     require(signature.get("verified") is True and signature.get("url") == recipe["signatureURL"]
             and signature.get("signerFingerprint") == recipe["signer"]["fingerprint"],

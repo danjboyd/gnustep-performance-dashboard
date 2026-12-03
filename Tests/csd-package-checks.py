@@ -159,6 +159,9 @@ class CSDChecks(unittest.TestCase):
                 self.assertNotIn("pinned-checkout", result.stderr)
 
 
+REAL_RUN = subprocess.run
+
+
 class SymbolizerChecks(unittest.TestCase):
     """The bundled llvm-symbolizer: recipe, referenceOnly guards, staged gate (synthetic, never executed)."""
 
@@ -188,7 +191,8 @@ class SymbolizerChecks(unittest.TestCase):
             "signature": {"url": self.recipe["signatureURL"], "verified": True,
                           "signerFingerprint": self.recipe["signer"]["fingerprint"]},
             "output": {"sha256": check.digest(self.binary), "size": self.binary.stat().st_size,
-                       "versionLine": self.recipe["expect"]["versionLine"]}}
+                       "versionLine": self.recipe["expect"]["versionLine"]},
+            "staticLibraryPackages": dict(self.recipe["staticLibraryPackagesMinimum"])}
         self.write_receipt()
         self.readelf = (" 0x1 (NEEDED) Shared library: [libm.so.6]\n 0x1 (NEEDED) Shared library: [libc.so.6]\n"
                         " 0x1 (NEEDED) Shared library: [ld-linux-x86-64.so.2]\n")
@@ -206,6 +210,8 @@ class SymbolizerChecks(unittest.TestCase):
         (self.stage / check.STAGED_SYMBOLIZER_RECEIPT).write_text(json.dumps(self.receipt))
 
     def tools(self, command, **kwargs):
+        if command[0] == "dpkg":
+            return REAL_RUN(command, **kwargs)
         return subprocess.CompletedProcess(command, 0, self.readelf if command[0] == "readelf" else self.objdump, "")
 
     def gate(self):
@@ -282,6 +288,19 @@ class SymbolizerChecks(unittest.TestCase):
             check.check_reference_sources(lgpl, self.stage / check.STAGED_SYMBOLIZER_RECIPE,
                                           self.stage / check.STAGED_SYMBOLIZER_RECEIPT)
 
+    def test_receipt_static_packages_are_at_or_above_the_recipe_floor(self):
+        floor = self.recipe["staticLibraryPackagesMinimum"]["libzstd-dev"]
+        self.receipt["staticLibraryPackages"]["libzstd-dev"] = floor + "+deb13u2"
+        self.write_receipt()
+        self.assertEqual(self.gate()["referenceSource"]["sha256"], self.recipe["archiveSHA256"])
+        for linked, message in ((dict(self.receipt["staticLibraryPackages"], **{"libzstd-dev": "1.5.6+dfsg-1"}), "at or above"),
+                                ({"zlib1g-dev": self.receipt["staticLibraryPackages"]["zlib1g-dev"]}, "at or above")):
+            with self.subTest(linked=linked):
+                self.receipt["staticLibraryPackages"] = linked
+                self.write_receipt()
+                with self.assertRaisesRegex(ValueError, message):
+                    self.reference()
+
     def test_receipt_must_bind_recipe_tarball_and_signature(self):
         damages = {
             "made from another recipe": lambda r: r.update(recipeSHA256="0" * 64),
@@ -336,6 +355,30 @@ class SymbolizerBuildScriptChecks(unittest.TestCase):
         recipe["signer"]["keyFileSHA256"] = "0" * 64
         with self.assertRaisesRegex(SystemExit, "signer key file SHA-256"):
             self.build.verify_signature(recipe, ROOT / "packaging/linux", tarball, signature, self.work)
+
+    def test_static_package_floor_records_newer_and_refuses_older(self):
+        minimum = self.recipe["staticLibraryPackagesMinimum"]
+        def installed(versions):
+            def run(command, **kwargs):
+                if command[0] == "dpkg-query":
+                    version = versions.get(command[-1])
+                    return subprocess.CompletedProcess(command, 0 if version else 1, version or "", "")
+                self.assertEqual(command[:2], ["dpkg", "--compare-versions"])
+                return REAL_RUN(command, **kwargs)
+            return run
+        newer = {name: version + "+deb13u9" for name, version in minimum.items()}
+        for versions in (dict(minimum), newer):
+            with self.subTest(versions=versions), \
+                 patch.object(self.build.subprocess, "run", side_effect=installed(versions)):
+                self.assertEqual(self.build.static_packages(minimum), versions)
+        older = dict(minimum, **{"libzstd-dev": "1.5.6+dfsg-1"})
+        with patch.object(self.build.subprocess, "run", side_effect=installed(older)), \
+             self.assertRaisesRegex(SystemExit, "libzstd-dev 1.5.6\\+dfsg-1 is below the recipe's minimum"):
+            self.build.static_packages(minimum)
+        missing = {"zlib1g-dev": minimum["zlib1g-dev"]}
+        with patch.object(self.build.subprocess, "run", side_effect=installed(missing)), \
+             self.assertRaisesRegex(SystemExit, "libzstd-dev is not installed"):
+            self.build.static_packages(minimum)
 
     def test_wrong_tarball_fails_before_any_compiler(self):
         tarball, signature = self.work / "llvm.tar.xz", self.work / "llvm.sig"
