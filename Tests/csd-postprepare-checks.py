@@ -39,7 +39,7 @@ class PostPrepareChecks(unittest.TestCase):
         self.addCleanup(pkg.doCleanups)
         repo = src.project.resolve(); work = repo / 'out/csd-ci'; sdk = work / 'sdk'
         sdk.mkdir(parents=True); (work / 'logs').mkdir()
-        for relative in ('scripts/verify-csd-sources.py', '.github/scripts/csd-review-state.py',
+        for relative in ('scripts/verify-csd-sources.py', 'scripts/check-csd-package.py', '.github/scripts/csd-review-state.py',
                          'packaging/linux/v017-backend-needed.json', 'packaging/linux/release-production.json',
                          'packaging/package.manifest.json'):
             target = repo / relative; target.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(ROOT / relative, target)

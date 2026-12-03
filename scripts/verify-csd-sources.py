@@ -23,6 +23,26 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('csd_ci_state', ROOT / '.github/scripts/csd-review-state.py')
 policy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(policy)
+spec = importlib.util.spec_from_file_location('csd_package_check', ROOT / 'scripts/check-csd-package.py')
+package_check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(package_check)
+
+
+def verify_references(directory, manifest, application):
+    """referenceOnly sources: allowlisted licence, recipe from the application, SHA from the build receipt."""
+    references = manifest.get('referenceSources', [])
+    for entry in manifest['gitSources'] + references:
+        if entry.get('referenceOnly'):
+            package_check.require_reference_only_license(entry.get('license'), entry.get('name'))
+    policy.require(not any(entry.get('referenceOnly') for entry in manifest['gitSources']), 'Git source marked referenceOnly')
+    receipt = directory / 'metadata' / PurePosixPath(package_check.STAGED_SYMBOLIZER_RECEIPT).name
+    if not references and not receipt.exists():
+        return 0
+    recipe = member_path(directory, 'metadata/' + PurePosixPath(package_check.STAGED_SYMBOLIZER_RECIPE).name)
+    reviewed = application.extractfile('PerformanceDashboard/' + package_check.SYMBOLIZER_RECIPE).read()
+    policy.require(policy.sha(recipe) == hashlib.sha256(reviewed).hexdigest(), 'llvm-symbolizer recipe differs from the application')
+    package_check.check_reference_sources(references, recipe, member_path(directory, 'metadata/' + receipt.name))
+    return len(references)
 
 
 def codeload(source):
@@ -66,7 +86,14 @@ def verify_distribution(directory, manifest):
     binaries = manifest['distributionBinaries']
     listed_packages = {line.split('\t')[1].strip() for line in
                        (directory / 'metadata/host-libraries.txt').read_text().splitlines() if '\t' in line}
-    policy.require(listed_packages and {item['package'] for item in binaries} == listed_packages, 'distribution binary source inventory differs')
+    shared = [item for item in binaries if 'staticIn' not in item]
+    policy.require(listed_packages and {item['package'] for item in shared} == listed_packages, 'distribution binary source inventory differs')
+    receipt = directory / 'metadata' / PurePosixPath(package_check.STAGED_SYMBOLIZER_RECEIPT).name
+    linked = json.loads(receipt.read_text())['staticLibraryPackages'] if receipt.exists() else {}
+    static = {item['package']: item for item in binaries if 'staticIn' in item}
+    policy.require(set(static) == set(linked) and all(item['version'] == linked[name]
+                   and item['staticIn'] == package_check.STAGED_SYMBOLIZER for name, item in static.items()),
+                   'statically linked Debian package inventory differs from the llvm-symbolizer build receipt')
     expected = {(item['name'], item['revision']) for item in manifest['distributionSources']}
     policy.require({(item['source'], item['revision']) for item in binaries} == expected, 'distribution source mapping differs')
     found = set()
@@ -183,6 +210,7 @@ def verify_tree(directory, commit, expected_lock_sha):
         for patch in manifest['patches']:
             raw = app.extractfile('PerformanceDashboard/' + patch['applicationPath']).read()
             policy.require(hashlib.sha256(raw).hexdigest() == patch['sha256'], 'application archive omits/differs patch')
+        reference_count = verify_references(directory, manifest, app)
     verify_distribution(directory, manifest)
     sums = {}
     for line in (directory / 'SHA256SUMS').read_text().splitlines():
@@ -194,7 +222,7 @@ def verify_tree(directory, commit, expected_lock_sha):
     for name, path in files.items():
         policy.require(policy.sha(path) == sums[name], 'source checksum mismatch: ' + name)
     return dict(ok=True, applicationCommit=commit, customToolchainLockSHA256=expected_lock_sha,
-                gitSourceCount=len(listed), patchCount=len(manifest['patches']))
+                gitSourceCount=len(listed), patchCount=len(manifest['patches']), referenceSourceCount=reference_count)
 
 
 def verify_bundle(archive_path, commit, expected_lock_sha):

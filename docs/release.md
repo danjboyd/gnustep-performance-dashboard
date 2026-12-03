@@ -177,7 +177,24 @@ The injected library is `libgsperf-agent.so` (not the signpost API
 copied to a stable per-user path before injection. The target's environment
 is scrubbed of packaged GNUstep/library overrides so it uses its own runtime.
 Host libunwind is dynamically loaded for optimized stacks; missing support
-is a recording warning. Source-line lookup currently uses host addr2line.
+is a recording warning. Source-line lookup prefers a bundled
+`runtime/bin/llvm-addr2line` (see below), then the host's tools.
+
+The bundled `llvm-symbolizer` is a static build of LLVM's release tarball:
+`scripts/build-llvm-symbolizer.py` follows `packaging/linux/llvm-symbolizer.json`.
+It checks the tarball's size, SHA-256 and signature (`gpgv`, against the pinned
+`packaging/linux/llvm-release-signer.asc`) and the static zlib/zstd package
+versions before it compiles anything. It then refuses a result with an RPATH,
+a DT_NEEDED outside glibc's own libraries, a glibc symbol version above the
+recipe's ceiling, or the wrong `--version`. Its build receipt records every
+input and the output's SHA-256. Staged, it is `runtime/bin/llvm-symbolizer` with
+the symlink `runtime/bin/llvm-addr2line -> llvm-symbolizer`; the recipe and
+receipt are `metadata/llvm-symbolizer-recipe.json` and
+`metadata/llvm-symbolizer-build-receipt.json`; the recipe's notices are copied
+verbatim to `metadata/licenses/llvm-symbolizer/`.
+`python3 scripts/check-csd-package.py symbolizer STAGE` is the static gate (it
+never runs the tool). `PD_PACKAGED_ADDR2LINE=STAGE/runtime/bin/llvm-addr2line
+python3 Tests/source-line-checks.py` runs the header-inline lookup against it.
 
 The privileged helper cannot live only inside an ephemeral AppImage mount.
 Install Profiling Helper installs the root-owned helper and polkit policy
@@ -191,6 +208,16 @@ helper policy to make an acceptance test pass.
 components, theme, packaging tools, AppImage runtime and the exact source
 versions of staged Debian libraries. The archive includes a source inventory,
 checksums and build instructions. Publish it alongside every binary release.
+
+The bundled llvm-symbolizer's source is the one exception to copying: its
+`sources.json` record is `referenceOnly`, naming the upstream release tarball
+by URL, SHA-256 and signer. Its notices, recipe and build receipt are in the
+archive. The collector and verifier accept `referenceOnly` only for a licence on
+the allowlist in `scripts/check-csd-package.py` (`Apache-2.0 WITH LLVM-exception`).
+Never add a copyleft licence there: GPL or LGPL source must be in the archive.
+They also require the record's SHA-256 to be the one the build receipt
+verified. zlib and zstd, linked statically into it, get Debian sources like the
+bundled shared libraries, at the versions its receipt records.
 
 Custom-SDK candidates must use the reviewed lock and the actual SDK provenance;
 the generic collector refuses staged custom metadata or `PD_CSD_TOOLCHAIN_LOCK`.

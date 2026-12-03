@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Packaging: `scripts/build-llvm-symbolizer.py` builds a static
+  `llvm-symbolizer` (LLVM 19.1.7, libc/libm/ld.so only, GLIBC_2.38 at most)
+  from the signed release tarball, to its recipe
+  `packaging/linux/llvm-symbolizer.json`, and writes a build receipt.
+  `check-csd-package.py symbolizer` gates the staged tool, its symlink and
+  notices against the recipe and receipt. The corresponding-source collector
+  and verifier reference its tarball instead of copying it: only for an
+  allowlisted licence, and only at the SHA-256 the receipt verified. They add
+  Debian zlib and zstd sources for its static libraries. The AppImage does not
+  ship it yet; the release pipeline wiring comes with the v0.1.12 inputs.
+
 - Source lines on Linux prefer an `llvm-addr2line` that ships with the
   program, found from the program's own path. It sits beside `gstrace` or
   in the `runtime/bin` of the package around the app. Next come the host's

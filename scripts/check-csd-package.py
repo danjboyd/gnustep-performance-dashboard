@@ -61,6 +61,134 @@ def check_staged(stage):
             "scope": "required strings/export present; visual/runtime correctness unqualified"}
 
 
+# The bundled llvm-symbolizer (packaging/linux/llvm-symbolizer.json).  Its
+# staged layout: runtime/bin/llvm-symbolizer, runtime/bin/llvm-addr2line ->
+# llvm-symbolizer, metadata/llvm-symbolizer-recipe.json (the recipe, verbatim),
+# metadata/llvm-symbolizer-build-receipt.json (the CSD builder's build receipt) and
+# each recipe notice verbatim under metadata/licenses/llvm-symbolizer/.
+SYMBOLIZER_RECIPE = "packaging/linux/llvm-symbolizer.json"
+STAGED_SYMBOLIZER = "runtime/bin/llvm-symbolizer"
+STAGED_ADDR2LINE = "runtime/bin/llvm-addr2line"
+STAGED_SYMBOLIZER_RECIPE = "metadata/llvm-symbolizer-recipe.json"
+STAGED_SYMBOLIZER_RECEIPT = "metadata/llvm-symbolizer-build-receipt.json"
+STAGED_SYMBOLIZER_NOTICES = "metadata/licenses/llvm-symbolizer"
+# Licences whose binaries may ship with a reference to their upstream source
+# instead of a copy in the corresponding-source archive.  Copyleft licences
+# (GPL, LGPL, MPL, ...) must never be added here.
+REFERENCE_ONLY_LICENSES = frozenset({"Apache-2.0 WITH LLVM-exception"})
+
+
+def require_reference_only_license(license, name):
+    require(license in REFERENCE_ONLY_LICENSES,
+            "referenceOnly is not allowed for %s: its licence %r is not on the reference-only allowlist %s; "
+            "include its corresponding source in the archive instead"
+            % (name, license, sorted(REFERENCE_ONLY_LICENSES)))
+
+
+def glibc_key(version):
+    return [int(part) for part in version.split(".")]
+
+
+def symbolizer_reference_source(recipe_path, receipt_path):
+    """The sources.json record of the llvm-symbolizer's referenced upstream tarball.
+
+    Binds the record to the build receipt: the tarball the CSD builder verified
+    (size, SHA-256 and signature) must be the recipe's, built from this exact recipe."""
+    recipe = json.loads(Path(recipe_path).read_text())
+    receipt = json.loads(Path(receipt_path).read_text())
+    require(recipe.get("schemaVersion") == 1 and recipe.get("kind") == "pd-llvm-symbolizer-recipe",
+            "llvm-symbolizer recipe format mismatch")
+    require(receipt.get("schemaVersion") == 1 and receipt.get("kind") == "pd-llvm-symbolizer-build-receipt",
+            "llvm-symbolizer build receipt format mismatch")
+    require(recipe.get("referenceOnly") is True,
+            "llvm-symbolizer recipe does not declare referenceOnly; its source must be included")
+    require_reference_only_license(recipe.get("license"), recipe.get("name"))
+    require(receipt.get("recipeSHA256") == digest(recipe_path),
+            "llvm-symbolizer build receipt was made from another recipe")
+    require(receipt.get("license") == recipe["license"] and receipt.get("version") == recipe["version"]
+            and receipt.get("tag") == recipe["tag"], "llvm-symbolizer build receipt identity differs from the recipe")
+    archive = receipt.get("archive", {})
+    require(archive.get("url") == recipe["archiveURL"] and archive.get("sha256") == recipe["archiveSHA256"]
+            and archive.get("size") == recipe["archiveSize"],
+            "llvm-symbolizer build receipt's verified tarball differs from the recipe")
+    signature = receipt.get("signature", {})
+    require(signature.get("verified") is True and signature.get("url") == recipe["signatureURL"]
+            and signature.get("signerFingerprint") == recipe["signer"]["fingerprint"],
+            "llvm-symbolizer build receipt lacks the recipe signer's verified signature")
+    return dict(name=recipe["name"], version=recipe["version"], tag=recipe["tag"], license=recipe["license"],
+                referenceOnly=True, url=archive["url"], sha256=archive["sha256"], size=archive["size"],
+                signatureURL=signature["url"], signerFingerprint=signature["signerFingerprint"],
+                recipeSHA256=receipt["recipeSHA256"], builtFor=STAGED_SYMBOLIZER)
+
+
+def check_reference_sources(records, recipe_path, receipt_path):
+    """sources.json's referenceOnly records against the allowlist and the build receipt."""
+    references = [record for record in records if record.get("referenceOnly")]
+    for record in references:
+        require_reference_only_license(record.get("license"), record.get("name"))
+    expected = symbolizer_reference_source(recipe_path, receipt_path)
+    require(len(references) == 1,
+            "exactly one referenceOnly source (llvm-symbolizer) expected, found %d" % len(references))
+    record = references[0]
+    require(record.get("sha256") == expected["sha256"],
+            "referenced llvm-project tarball SHA-256 %s differs from the one the build receipt verified (%s)"
+            % (record.get("sha256"), expected["sha256"]))
+    require(record == expected, "referenced llvm-symbolizer source record differs from its recipe/receipt")
+    return expected
+
+
+def needed_problem(needed, expect):
+    if not set(expect["requiredNeeded"]) <= set(needed) or not set(needed) <= set(expect["allowedNeeded"]):
+        return "DT_NEEDED %s, want %s and nothing outside %s" % (needed, expect["requiredNeeded"], expect["allowedNeeded"])
+    return None
+
+
+def check_symbolizer(stage):
+    """Static gate for the staged llvm-symbolizer; never executes it."""
+    stage = Path(stage).resolve(strict=True)
+    recipe_path = inside(stage, stage / STAGED_SYMBOLIZER_RECIPE)
+    receipt_path = inside(stage, stage / STAGED_SYMBOLIZER_RECEIPT)
+    recipe = json.loads(recipe_path.read_text())
+    receipt = json.loads(receipt_path.read_text())
+    reference = symbolizer_reference_source(recipe_path, receipt_path)
+    binary = stage / STAGED_SYMBOLIZER
+    require(binary.is_file() and not binary.is_symlink(), "staged llvm-symbolizer missing or not a regular file")
+    inside(stage, binary)
+    require(os.access(binary, os.X_OK), "staged llvm-symbolizer is not executable")
+    with binary.open("rb") as source:
+        require(source.read(4) == b"\x7fELF", "staged llvm-symbolizer is not ELF")
+    link = stage / STAGED_ADDR2LINE
+    require(link.is_symlink() and os.readlink(link) == "llvm-symbolizer",
+            "runtime/bin/llvm-addr2line must be a relative symlink to llvm-symbolizer")
+    output = receipt.get("output", {})
+    sha = digest(binary)
+    require(output.get("sha256") == sha and output.get("size") == binary.stat().st_size,
+            "staged llvm-symbolizer differs from the build receipt's output")
+    expect = recipe["expect"]
+    require(output.get("versionLine") == expect["versionLine"],
+            "build receipt's --version line differs from the recipe")
+    dynamic = subprocess.run(["readelf", "-d", "-W", str(binary)], check=True, text=True,
+                             capture_output=True, timeout=20).stdout
+    needed = sorted(re.findall(r"\(NEEDED\).*?\[([^]]+)\]", dynamic))
+    problem = needed_problem(needed, expect)
+    require(problem is None, "staged llvm-symbolizer " + str(problem))
+    require(not re.search(r"\((?:RPATH|RUNPATH)\)", dynamic), "staged llvm-symbolizer has an RPATH/RUNPATH")
+    symbols = subprocess.run(["objdump", "-T", str(binary)], check=True, text=True,
+                             capture_output=True, timeout=20).stdout
+    versions = set(re.findall(r"GLIBC_([0-9]+(?:\.[0-9]+)*)", symbols))
+    require(versions, "staged llvm-symbolizer has no glibc symbol versions")
+    highest = max(versions, key=glibc_key)
+    require(glibc_key(highest) <= glibc_key(expect["maxGlibc"]),
+            "staged llvm-symbolizer needs GLIBC_%s, above the recipe ceiling %s" % (highest, expect["maxGlibc"]))
+    notices = stage / STAGED_SYMBOLIZER_NOTICES
+    for notice in recipe["notices"]:
+        path = inside(stage, notices / Path(notice["path"]).name)
+        verified_digest(path, notice["sha256"], "llvm-symbolizer notice " + notice["path"])
+    return {"symbolizerSHA256": sha, "needed": needed, "maxGlibc": highest,
+            "noticeCount": len(recipe["notices"]), "referenceSource": reference,
+            "scope": "static identity/linkage/notice gate; runtime source-line lookup is checked separately"}
+
+
 def review_inputs_for_lock(lock_path, application_root=None):
     lock_path = Path(lock_path).resolve(strict=True)
     lock = json.loads(lock_path.read_text())
@@ -213,6 +341,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     stage = commands.add_parser("staged")
     stage.add_argument("stage")
+    symbolizer = commands.add_parser("symbolizer")
+    symbolizer.add_argument("stage")
     inputs = commands.add_parser("inputs")
     for name in ("lock", "sdk", "backend", "backend-sha256", "theme", "theme-sha256", "theme-receipt"):
         inputs.add_argument("--" + name, required=True)
@@ -226,6 +356,8 @@ def main():
     try:
         if args.command == "staged":
             result = check_staged(args.stage)
+        elif args.command == "symbolizer":
+            result = check_symbolizer(args.stage)
         elif args.command == "inputs":
             result = check_inputs(args)
         elif args.command == "review-inputs":

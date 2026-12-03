@@ -106,6 +106,45 @@ def copy_custom(custom, work):
         "reviewed lock's builder_inspection_revision, not a new SDK provenance claim.\n")
 
 
+def refuse_reference_only(component):
+    """Downloaded components are always included; only the recipe may reference."""
+    if component.get("referenceOnly"):
+        check.require_reference_only_license(component.get("license"), component["name"])
+        raise ValueError("referenceOnly is only supported for the llvm-symbolizer recipe, not " + component["name"])
+
+
+def symbolizer_reference(stage):
+    """The staged llvm-symbolizer's upstream tarball, referenced rather than copied.
+
+    The record's SHA-256 is the one the CSD builder verified (its build receipt),
+    and the staged recipe must be the application's reviewed one."""
+    receipt = stage / check.STAGED_SYMBOLIZER_RECEIPT
+    binary = stage / check.STAGED_SYMBOLIZER
+    if not receipt.exists():
+        check.require(not binary.exists(), "staged llvm-symbolizer has no build receipt")
+        return None
+    recipe = stage / check.STAGED_SYMBOLIZER_RECIPE
+    check.require(check.digest(recipe) == check.digest(root / check.SYMBOLIZER_RECIPE),
+                  "staged llvm-symbolizer recipe differs from the application's")
+    return check.symbolizer_reference_source(recipe, receipt)
+
+
+def symbolizer_static_packages(stage):
+    """Debian packages linked statically into the staged llvm-symbolizer, at its receipt's versions."""
+    receipt = stage / check.STAGED_SYMBOLIZER_RECEIPT
+    if not receipt.exists():
+        return []
+    packages = []
+    for package, version in sorted(json.loads(receipt.read_text())["staticLibraryPackages"].items()):
+        installed, name, revision = subprocess.check_output(["dpkg-query", "-W",
+            "-f=${Version}\t${source:Package}\t${source:Version}", package], text=True).split("\t")
+        check.require(installed == version, "%s %s is installed here, but llvm-symbolizer was built with %s"
+                      % (package, installed, version))
+        packages.append(dict(package=package, version=version, source=name, revision=revision,
+                             staticIn=check.STAGED_SYMBOLIZER))
+    return packages
+
+
 def evidence_module():
     spec = importlib.util.spec_from_file_location("csd_source_verifier", root / "scripts/verify-csd-sources.py")
     module = importlib.util.module_from_spec(spec)
@@ -128,6 +167,11 @@ def finish_evidence(custom, work, evidence):
     for source in (sdk / "gnustep-toolchain-provenance.json", sdk / "pd-csd-build-sources.json",
                    sdk / "pd-csd-cache-receipt.json", evidence / "theme-receipt.json", evidence / "container-inputs.json"):
         shutil.copy2(source, metadata / source.name)
+    stage = root / "dist/stage"
+    reference = symbolizer_reference(stage)
+    if reference:
+        for name in (check.STAGED_SYMBOLIZER_RECIPE, check.STAGED_SYMBOLIZER_RECEIPT):
+            shutil.copy2(stage / name, metadata / Path(name).name)
     licenses = root / "dist/stage/metadata/licenses/host-libraries.txt"
     shutil.copytree(licenses.parent, work / "licenses")
     shutil.copy2(licenses, metadata / "host-libraries.txt")
@@ -135,6 +179,7 @@ def finish_evidence(custom, work, evidence):
     for package in sorted({line.split("\t")[1].strip() for line in licenses.read_text().splitlines() if "\t" in line}):
         name, revision = subprocess.check_output(["dpkg-query", "-W", "-f=${source:Package}\t${source:Version}", package], text=True).split("\t")
         binaries.append(dict(package=package, source=name, revision=revision))
+    binaries += symbolizer_static_packages(root / "dist/stage")
     index = root / "packaging/linux/csd-v7/backports.json"
     index_file = "custom-sdk/csd-v7/backports.json"
     shutil.copy2(index, work / index_file)
@@ -150,7 +195,8 @@ def finish_evidence(custom, work, evidence):
         packagerSource=dict(inputs["gnustep-packager"], name="gnustep-packager"), fallbackSource=config["fallbackSource"],
         publicBackportIndex=dict(file=index_file, sha256=check.digest(index)), distributionBinaries=binaries,
         distributionSources=[dict(name=name, revision=revision) for name, revision in
-                             sorted({(item["source"], item["revision"]) for item in binaries})])
+                             sorted({(item["source"], item["revision"]) for item in binaries})],
+        referenceSources=[reference] if reference else [])
     (work / "sources.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return verifier, commit
 
@@ -201,6 +247,7 @@ def collect(args):
             dict(name="gnustep-cli-new", url="https://github.com/danjboyd/gnustep-cli-new.git",
                  revision=BUILDER if custom else "e7915a3984f851a4137591899b047f40ee1f7713"),
             fallback] + auxiliary:
+        refuse_reference_only(component)
         repository = component["url"].removesuffix(".git").removeprefix("https://github.com/")
         revision = component["revision"]
         url = component.get("archiveURL") or f"https://codeload.github.com/{repository}/tar.gz/{revision}"
@@ -218,6 +265,10 @@ def collect(args):
             record.update(tag=component["tag"], sha256=expected)
         records.append(record)
         print("Collected", path.name, flush=True)
+    reference = symbolizer_reference(root / "dist/stage")
+    if reference:
+        records.append(reference)
+        print("Referenced", reference["url"], flush=True)
 
     debian = work / "debian"
     debian.mkdir(exist_ok=True)
@@ -229,6 +280,7 @@ def collect(args):
         name, revision = subprocess.check_output(["dpkg-query", "-W",
             "-f=${source:Package}\t${source:Version}", package], text=True).split("\t")
         sources.add((name, revision))
+    sources |= {(item["source"], item["revision"]) for item in symbolizer_static_packages(root / "dist/stage")}
     for name, revision in sorted(sources):
         subprocess.run(["apt-get", "source", "--download-only", f"{name}={revision}"], cwd=debian, check=True)
         records.append(dict(name=name, revision=revision, distribution="Debian"))
@@ -245,8 +297,13 @@ def collect(args):
     see docs/release.md and packaging/linux/libs-back for the build instructions.
     GNUstep sources match the included lock (custom-sdk/*lock*.json in custom mode,
     source-lock.json otherwise); gnustep-cli-new contains the toolchain build recipes.
+    referenceOnly entries in sources.json (the bundled llvm-symbolizer) are
+    permissively licensed upstream release tarballs, named by URL and SHA-256
+    (the digest the builder verified) instead of copied; their licence notices
+    are in licenses/ and packaging/linux/llvm-symbolizer.json is the build recipe.
     Debian .dsc/orig/debian archives are the sources for
-    the distribution libraries copied into the AppImage (dpkg-source -x FILE.dsc).
+    the distribution libraries copied into the AppImage, and for zlib and zstd,
+    linked statically into llvm-symbolizer (dpkg-source -x FILE.dsc).
     See the adjacent binary provenance for compiler and installed package versions.
     Dependency licenses and copyright notices are preserved in their archives.
     """)

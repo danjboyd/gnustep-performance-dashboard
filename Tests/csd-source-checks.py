@@ -20,6 +20,39 @@ spec = importlib.util.spec_from_file_location('csd_sources', ROOT / 'scripts/ver
 source = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(source)
 COMMIT = 'c' * 40
+spec = importlib.util.spec_from_file_location('csd_collector', ROOT / 'scripts/collect-release-sources.py')
+collector = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(collector)
+
+
+def symbolizer_receipt(recipe_path):
+    """A synthetic build receipt for the recipe: the builder verified its tarball and signature."""
+    recipe = json.loads(Path(recipe_path).read_text())
+    return dict(schemaVersion=1, kind='pd-llvm-symbolizer-build-receipt', recipeSHA256=source.policy.sha(recipe_path),
+                name=recipe['name'], version=recipe['version'], tag=recipe['tag'], license=recipe['license'],
+                archive=dict(url=recipe['archiveURL'], sha256=recipe['archiveSHA256'], size=recipe['archiveSize']),
+                signature=dict(url=recipe['signatureURL'], verified=True, signerFingerprint=recipe['signer']['fingerprint']),
+                output=dict(sha256='5' * 64, size=1, versionLine=recipe['expect']['versionLine']),
+                staticLibraryPackages=recipe['staticLibraryPackages'])
+
+
+STATIC_SOURCES = {'zlib1g-dev': 'zlib', 'libzstd-dev': 'libzstd'}
+
+
+def static_dpkg(command, **kwargs):
+    """dpkg-query stand-in: host libraries are 'fixture', static packages the recipe's versions."""
+    package = command[-1]
+    if package in STATIC_SOURCES:
+        version = json.loads((ROOT / 'packaging/linux/llvm-symbolizer.json').read_text())['staticLibraryPackages'][package]
+        return version + '\t' + STATIC_SOURCES[package] + '\t' + version
+    return 'fixture\t1.0'
+
+
+def debian_source(debian, name, version):
+    archive = debian / (name + '_' + version.split(':')[-1] + '.orig.tar.gz')
+    tiny_archive(archive)
+    (debian / (name + '_' + version.split(':')[-1] + '.dsc')).write_text('Source: ' + name + '\nVersion: ' + version
+        + '\nChecksums-Sha256:\n ' + source.policy.sha(archive) + ' ' + str(archive.stat().st_size) + ' ' + archive.name + '\n')
 
 
 def tiny_archive(path, cmake=None):
@@ -47,7 +80,8 @@ class CSDSourceChecks(unittest.TestCase):
         self.lock = source.policy.load(lock_path)
         self.lock_sha = source.policy.sha(lock_path)
         paths = [self.config['lock'], 'packaging/release-inputs.json', 'packaging/linux/csd-ci-inputs.json',
-                 'packaging/linux/csd-v7/backports.json', self.config['reviewInputs'], 'packaging/linux/robin-map-source.json']
+                 'packaging/linux/csd-v7/backports.json', self.config['reviewInputs'], 'packaging/linux/robin-map-source.json',
+                 source.package_check.SYMBOLIZER_RECIPE]
         paths.append('packaging/linux/' + self.lock['pd_review']['review_inputs'])
         review = source.policy.load(ROOT / self.config['reviewInputs'])
         for patch in review['applicationPatches']:
@@ -172,6 +206,134 @@ class CSDSourceChecks(unittest.TestCase):
         self.assertNotIn('urlopen', wrapper)
         self.assertNotIn('apt-get', wrapper)
         self.assertIn('custom-sdk/', (work / 'sources.json').read_text())
+
+    def add_symbolizer_reference(self):
+        metadata = self.tree / 'metadata'
+        recipe = metadata / 'llvm-symbolizer-recipe.json'
+        shutil.copy2(self.project / source.package_check.SYMBOLIZER_RECIPE, recipe)
+        (metadata / 'llvm-symbolizer-build-receipt.json').write_text(json.dumps(symbolizer_receipt(recipe)))
+        record = source.package_check.symbolizer_reference_source(recipe, metadata / 'llvm-symbolizer-build-receipt.json')
+        self.manifest['referenceSources'] = [record]
+        static = [item for item in self.manifest['distributionBinaries'] if 'staticIn' not in item]
+        for package, version in sorted(json.loads(recipe.read_text())['staticLibraryPackages'].items()):
+            static.append(dict(package=package, version=version, source=STATIC_SOURCES[package], revision=version,
+                               staticIn=source.package_check.STAGED_SYMBOLIZER))
+            debian_source(self.tree / 'debian', STATIC_SOURCES[package], version)
+        self.manifest['distributionBinaries'] = static
+        self.manifest['distributionSources'] = [dict(name=n, revision=r) for n, r in
+                                                sorted({(item['source'], item['revision']) for item in static})]
+        self.save()
+        return record
+
+    def test_static_zlib_zstd_sources_follow_the_symbolizer_receipt(self):
+        self.add_symbolizer_reference()
+        self.verify()
+        names = {item['source'] for item in self.manifest['distributionBinaries'] if 'staticIn' in item}
+        self.assertEqual(names, {'zlib', 'libzstd'})
+        binaries = self.manifest['distributionBinaries']
+        zlib = next(item for item in binaries if item['package'] == 'zlib1g-dev')
+        zlib['version'] = '1:1.2.0-1'
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'differs from the llvm-symbolizer build receipt'):
+            self.verify()
+        self.manifest['distributionBinaries'] = [item for item in binaries if item is not zlib]
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'differs from the llvm-symbolizer build receipt'):
+            self.verify()
+        stage = self.project / 'dist/stage'
+        (stage / 'metadata').mkdir(parents=True)
+        recipe = self.project / source.package_check.SYMBOLIZER_RECIPE
+        (stage / source.package_check.STAGED_SYMBOLIZER_RECEIPT).write_text(json.dumps(symbolizer_receipt(recipe)))
+        with patch.object(collector.subprocess, 'check_output', side_effect=static_dpkg):
+            self.assertEqual({item['source'] for item in collector.symbolizer_static_packages(stage)}, {'zlib', 'libzstd'})
+        with patch.object(collector.subprocess, 'check_output', return_value='1:1.2.0-1\tzlib\t1:1.2.0-1'), \
+             self.assertRaisesRegex(ValueError, 'llvm-symbolizer was built with'):
+            collector.symbolizer_static_packages(stage)
+
+    def test_reference_only_symbolizer_source_verifies_against_its_receipt(self):
+        record = self.add_symbolizer_reference()
+        self.assertEqual(self.verify()['referenceSourceCount'], 1)
+        self.assertEqual(record['sha256'], json.loads((ROOT / source.package_check.SYMBOLIZER_RECIPE).read_text())['archiveSHA256'])
+        self.assertFalse(any(path.suffix == '.xz' for path in self.tree.rglob('*')))
+
+    def test_reference_sha_must_equal_the_receipts_verified_tarball(self):
+        record = self.add_symbolizer_reference()
+        self.manifest['referenceSources'] = [dict(record, sha256='0' * 64)]
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'differs from the one the build receipt verified'):
+            self.verify()
+
+    def test_reference_only_lgpl_component_refused(self):
+        self.add_symbolizer_reference()
+        gui = next(item for item in self.manifest['gitSources'] if item['name'] == 'libs-gui')
+        gui.update(license='LGPL-2.1-or-later', referenceOnly=True)
+        self.save()
+        with self.assertRaisesRegex(ValueError, "referenceOnly is not allowed for libs-gui: its licence 'LGPL-2.1-or-later'"):
+            self.verify()
+        with self.assertRaisesRegex(ValueError, "referenceOnly is not allowed for libs-gui"):
+            collector.refuse_reference_only(dict(name='libs-gui', license='LGPL-2.1-or-later', referenceOnly=True))
+        with self.assertRaisesRegex(ValueError, 'only supported for the llvm-symbolizer recipe'):
+            collector.refuse_reference_only(dict(name='other', license='Apache-2.0 WITH LLVM-exception', referenceOnly=True))
+        self.assertIsNone(collector.refuse_reference_only(dict(name='libs-gui')))
+
+    def test_reference_receipt_without_record_or_changed_recipe_refused(self):
+        self.add_symbolizer_reference()
+        self.manifest['referenceSources'] = []
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'exactly one referenceOnly source'):
+            self.verify()
+        self.add_symbolizer_reference()
+        recipe = self.tree / 'metadata/llvm-symbolizer-recipe.json'
+        recipe.write_text(recipe.read_text().replace('"host"', '"host" ', 1) + ' ')
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'recipe differs from the application'):
+            self.verify()
+
+    def test_collector_references_the_staged_symbolizer_by_its_receipt(self):
+        stage = self.project / 'dist/stage'
+        with patch.object(collector, 'root', self.project):
+            self.assertIsNone(collector.symbolizer_reference(stage))
+            (stage / 'runtime/bin').mkdir(parents=True)
+            (stage / source.package_check.STAGED_SYMBOLIZER).write_bytes(b'synthetic')
+            with self.assertRaisesRegex(ValueError, 'has no build receipt'):
+                collector.symbolizer_reference(stage)
+            (stage / 'metadata').mkdir()
+            recipe = stage / source.package_check.STAGED_SYMBOLIZER_RECIPE
+            shutil.copy2(self.project / source.package_check.SYMBOLIZER_RECIPE, recipe)
+            (stage / source.package_check.STAGED_SYMBOLIZER_RECEIPT).write_text(json.dumps(symbolizer_receipt(recipe)))
+            record = collector.symbolizer_reference(stage)
+            self.assertEqual((record['referenceOnly'], record['license']), (True, 'Apache-2.0 WITH LLVM-exception'))
+            recipe.write_text(recipe.read_text() + ' ')
+            with self.assertRaisesRegex(ValueError, "staged llvm-symbolizer recipe differs"):
+                collector.symbolizer_reference(stage)
+
+    def test_shared_collector_handoff_carries_the_symbolizer_reference(self):
+        work = self.root / 'shared-work'
+        work.mkdir()
+        for entry in self.manifest['gitSources']:
+            shutil.copy2(self.tree / entry['archiveFile'], work / (entry['name'] + '-' + entry['revision'] + '.tar.gz'))
+        shutil.copy2(self.tree / 'PerformanceDashboard.tar', work / 'PerformanceDashboard.tar')
+        shutil.copytree(self.tree / 'debian', work / 'debian')
+        shutil.copytree(self.tree / 'custom-toolchain-lock', work / 'custom-sdk')
+        stage = self.project / 'dist/stage'
+        licenses = stage / 'metadata/licenses'
+        licenses.mkdir(parents=True)
+        shutil.copy2(self.tree / 'metadata/host-libraries.txt', licenses / 'host-libraries.txt')
+        recipe = stage / source.package_check.STAGED_SYMBOLIZER_RECIPE
+        shutil.copy2(self.project / source.package_check.SYMBOLIZER_RECIPE, recipe)
+        (stage / source.package_check.STAGED_SYMBOLIZER_RECEIPT).write_text(json.dumps(symbolizer_receipt(recipe)))
+        for package, version in sorted(json.loads(recipe.read_text())['staticLibraryPackages'].items()):
+            debian_source(work / 'debian', STATIC_SOURCES[package], version)
+        custom = {'provenance_path': self.tree / 'metadata/gnustep-toolchain-provenance.json'}
+        with patch.object(collector, 'root', self.project), patch.object(collector, 'git', return_value=COMMIT), \
+             patch.object(collector, 'evidence_module', return_value=source), \
+             patch.object(collector.subprocess, 'check_output', side_effect=static_dpkg):
+            verifier, commit = collector.finish_evidence(custom, work, self.tree / 'metadata')
+        verifier.write_checksums(work)
+        result = verifier.verify_tree(work, commit, self.lock_sha)
+        self.assertEqual((result['gitSourceCount'], result['referenceSourceCount']), (15, 1))
+        manifest = json.loads((work / 'sources.json').read_text())
+        self.assertEqual(manifest['referenceSources'][0]['sha256'], symbolizer_receipt(recipe)['archive']['sha256'])
 
     def test_runtime_auxiliary_declaration_and_archive_are_required(self):
         entries = self.manifest['gitSources']
