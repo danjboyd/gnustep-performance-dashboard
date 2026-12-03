@@ -87,8 +87,21 @@ jobs:
         with:
           path: out/csd-ci/sdk
           key: ${{ steps.container.outputs.cache_key }}
+      # The static llvm-symbolizer, keyed by its recipe alone: a recipe change
+      # rebuilds it, nothing else does.  The review step re-binds a restored
+      # copy to the recipe and its receipt before staging it.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: symbolizer-cache
+        with:
+          path: out/csd-ci/symbolizer
+          key: pd-llvm-symbolizer-v1-linux-amd64-${{ hashFiles('packaging/linux/llvm-symbolizer.json') }}
       - name: Same-SDK theme receipt and unsigned AppImage; hard CSD and dependency gates
         run: bash .github/scripts/csd-review-host.sh review
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: steps.symbolizer-cache.outputs.cache-hit != 'true' && github.repository == 'danjboyd/gnustep-performance-dashboard' && (github.event_name == 'workflow_dispatch')
+        with:
+          path: out/csd-ci/symbolizer
+          key: pd-llvm-symbolizer-v1-linux-amd64-${{ hashFiles('packaging/linux/llvm-symbolizer.json') }}
       - name: Keep unsigned review only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

@@ -193,6 +193,25 @@ class CSDCIChecks(unittest.TestCase):
         save_step = next(i for i, step in enumerate(steps) if 'actions/cache/save@' in step.get('uses', ''))
         self.assertLess(sdk_step, save_step)
 
+    def test_symbolizer_is_cached_by_its_recipe_alone_and_rebound_before_staging(self):
+        workflow = yaml.load((ROOT / '.github/workflows/csd-review.yml').read_text(), Loader=yaml.BaseLoader)
+        steps = workflow['jobs']['linux-csd-review']['steps']
+        key = "pd-llvm-symbolizer-v1-linux-amd64-${{ hashFiles('packaging/linux/llvm-symbolizer.json') }}"
+        restore = next(i for i, step in enumerate(steps) if step.get('id') == 'symbolizer-cache')
+        review = next(i for i, step in enumerate(steps) if step.get('run', '').endswith('csd-review-host.sh review'))
+        saves = [i for i, step in enumerate(steps) if 'actions/cache/save@' in step.get('uses', '')
+                 and step['with']['path'] == 'out/csd-ci/symbolizer']
+        self.assertEqual(steps[restore]['with'], {'path': 'out/csd-ci/symbolizer', 'key': key})
+        self.assertEqual(len(saves), 1)
+        self.assertEqual(steps[saves[0]]['with']['key'], key)
+        self.assertLess(restore, review)
+        self.assertLess(review, saves[0])
+        consume = (ROOT / '.github/scripts/csd-review-container.sh').read_text().split('  review)')[1]
+        # Built with the image's own compiler, before the SDK environment.
+        self.assertLess(consume.index('build-llvm-symbolizer.py'), consume.index('GNUstep.sh'))
+        self.assertIn("cached build is for another recipe", consume)
+        self.assertLess(consume.index('export PD_LLVM_SYMBOLIZER_DIR'), consume.index('package-linux.sh --version'))
+
     def test_review_pins_uninstalled_xctest_paths_for_direct_and_nested_make(self):
         consume = (ROOT / '.github/scripts/csd-review-container.sh').read_text().split('  review)')[1]
         self.assertIn('export XCTEST_INCLUDE_DIR="$pd_tests" XCTEST_LIBRARY_DIR="$pd_tests/XCTest/obj"', consume)

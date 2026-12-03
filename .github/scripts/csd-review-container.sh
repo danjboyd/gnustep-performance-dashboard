@@ -49,6 +49,32 @@ case "${1:-}" in
     ;;
   review)
     python3 "$pd_policy" sdk-verify --root "$pd_repo" --prefix "$pd_sdk" --state "$pd_state"
+    # The static llvm-symbolizer for runtime/bin, built with the image's own
+    # clang before any SDK environment is set.  The workflow caches
+    # out/csd-ci/symbolizer by the recipe's digest alone; a restored copy is
+    # re-bound to this recipe and its receipt here, and the staged copy is
+    # gated again in package-stage.sh and in the final AppImage below.
+    pd_symbolizer="$pd_work/symbolizer"
+    pd_symbolizer_recipe="$pd_repo/packaging/linux/llvm-symbolizer.json"
+    if [[ ! -f "$pd_symbolizer/build-receipt.json" ]]; then
+      rm -rf "$pd_symbolizer"
+      pd_run_logged "$pd_work/logs/llvm-symbolizer-build.log" python3 "$pd_repo/scripts/build-llvm-symbolizer.py" \
+        --recipe "$pd_symbolizer_recipe" --work "$pd_work/symbolizer-build" --output "$pd_symbolizer" \
+        --receipt "$pd_symbolizer/build-receipt.json" --jobs 2
+      rm -rf "$pd_work/symbolizer-build"
+    fi
+    python3 - "$pd_symbolizer_recipe" "$pd_symbolizer" <<'PDEOF'
+import hashlib, json, sys
+from pathlib import Path
+recipe, out = Path(sys.argv[1]), Path(sys.argv[2])
+receipt = json.loads((out / 'build-receipt.json').read_text())
+digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+if receipt.get('recipeSHA256') != digest(recipe):
+    sys.exit('llvm-symbolizer: cached build is for another recipe')
+if receipt['output']['sha256'] != digest(out / 'llvm-symbolizer'):
+    sys.exit('llvm-symbolizer: cached binary differs from its build receipt')
+PDEOF
+    export PD_LLVM_SYMBOLIZER_DIR="$pd_symbolizer"
     pd_theme="$pd_work/theme"
     bash "$pd_repo/scripts/pinned-checkout.sh" adwaita "$pd_theme" >"$pd_work/logs/theme-checkout.log" 2>&1
     # A new phase shell; builder strips host compile/search overrides too.
