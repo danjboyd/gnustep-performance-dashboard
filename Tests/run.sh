@@ -435,16 +435,22 @@ bench_drift() {   # bench_drift <name> <bench options...> -- <before> --vs <afte
     >"$OUT/bench-$bench_name.txt" 2>"$OUT/bench-$bench_name.err"
 }
 work_pct() { grep 'drift / PointsOfInterest / Work' "$1" | grep -o -E -- '-?[0-9.]+%' | tail -1 | tr -d '%'; }
-bench_drift abba --order abba -- "$OUT/drift" --vs "$OUT/drift"
+# The three drift checks use 9 Work intervals per run, not the default 3:
+# the run's statistic is the mean of its intervals, and a fixture that is
+# descheduled once spins up to ~3 ms past one deadline.  Over 3 intervals
+# that moved one run by ~1 ms, flipping an abba pair's -0.4 ms difference
+# to +0.6 ms (seen once: +1.0%, outside the 0.4% bound); over 9 it moves the
+# mean by ~0.3 ms, so the pair keeps its sign.  --pairs stays 5.
+bench_drift abba --order abba --env DRIFT_INTERVALS=9 -- "$OUT/drift" --vs "$OUT/drift"
 check "bench --order abba: a steady 1%/run drift cancels (paired change within 0.4%)" \
   "grep -q '^Paired comparison' '$OUT/bench-abba.txt' && awk -v p=\$(work_pct '$OUT/bench-abba.txt') 'BEGIN { exit !(p > -0.4 && p < 0.4) }'"
-bench_drift alternate --order alternate -- "$OUT/drift" --vs "$OUT/drift"
+bench_drift alternate --order alternate --env DRIFT_INTERVALS=9 -- "$OUT/drift" --vs "$OUT/drift"
 check "bench --order alternate: the same drift leaves about +1%" \
   "awk -v p=\$(work_pct '$OUT/bench-alternate.txt') 'BEGIN { exit !(p > 0.6 && p < 1.4) }'"
 rm -f "$OUT/drift-seq.count"
 for side in before after; do
   record drift-seq-$side --repeat 5 --warmup 0 --instrument points-of-interest \
-    --env DRIFT_FILE="$OUT/drift-seq.count" --launch "$OUT/drift"
+    --env DRIFT_FILE="$OUT/drift-seq.count" --env DRIFT_INTERVALS=9 --launch "$OUT/drift"
 done
 "$GSTRACE" diff "$OUT/drift-seq-before.gstrace" "$OUT/drift-seq-after.gstrace" --kind signposts \
   >"$OUT/drift-seq.txt" 2>/dev/null
