@@ -4,6 +4,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -211,6 +212,32 @@ class CSDCIChecks(unittest.TestCase):
         self.assertLess(consume.index('build-llvm-symbolizer.py'), consume.index('GNUstep.sh'))
         self.assertIn("cached build is for another recipe", consume)
         self.assertLess(consume.index('export PD_LLVM_SYMBOLIZER_DIR'), consume.index('package-linux.sh --version'))
+
+    def test_built_symbolizer_must_be_the_reviewed_one(self):
+        consume = (ROOT / '.github/scripts/csd-review-container.sh').read_text().split('  review)')[1]
+        script = consume.split("<<'PDEOF'\n", 1)[1].split('PDEOF\n', 1)[0]
+        with tempfile.TemporaryDirectory(prefix='pd-symbolizer-bind-') as temporary:
+            repo, out = Path(temporary) / 'repo', Path(temporary) / 'out'
+            (repo / 'packaging/linux').mkdir(parents=True); out.mkdir()
+            recipe = repo / 'packaging/linux/llvm-symbolizer.json'
+            shutil.copy2(ROOT / 'packaging/linux/llvm-symbolizer.json', recipe)
+            shutil.copy2(ROOT / 'packaging/linux/csd-ci-inputs.json', repo / 'packaging/linux/csd-ci-inputs.json')
+            reviewed = json.loads((ROOT / 'packaging/linux/v0112-review-inputs.json').read_text())
+            def build(content):
+                (out / 'llvm-symbolizer').write_bytes(content)
+                (out / 'build-receipt.json').write_text(json.dumps(dict(
+                    recipeSHA256=hashlib.sha256(recipe.read_bytes()).hexdigest(),
+                    output=dict(sha256=hashlib.sha256(content).hexdigest()))))
+                return subprocess.run([sys.executable, '-', recipe, out, repo], input=script, text=True,
+                                      capture_output=True)
+            content = b'reviewed symbolizer'
+            reviewed['symbolizer']['buildReceipt'].update(outputSHA256=hashlib.sha256(content).hexdigest(),
+                                                          outputSize=len(content))
+            (repo / 'packaging/linux/v0112-review-inputs.json').write_text(json.dumps(reviewed))
+            self.assertEqual(build(content).returncode, 0)
+            result = build(b'another build')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('reviewed ' + hashlib.sha256(content).hexdigest(), result.stderr)
 
     def test_review_pins_uninstalled_xctest_paths_for_direct_and_nested_make(self):
         consume = (ROOT / '.github/scripts/csd-review-container.sh').read_text().split('  review)')[1]

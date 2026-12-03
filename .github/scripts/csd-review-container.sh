@@ -63,16 +63,25 @@ case "${1:-}" in
         --receipt "$pd_symbolizer/build-receipt.json" --jobs 2
       rm -rf "$pd_work/symbolizer-build"
     fi
-    python3 - "$pd_symbolizer_recipe" "$pd_symbolizer" <<'PDEOF'
+    python3 - "$pd_symbolizer_recipe" "$pd_symbolizer" "$pd_repo" <<'PDEOF'
 import hashlib, json, sys
 from pathlib import Path
-recipe, out = Path(sys.argv[1]), Path(sys.argv[2])
+recipe, out, repo = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
 receipt = json.loads((out / 'build-receipt.json').read_text())
 digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
 if receipt.get('recipeSHA256') != digest(recipe):
     sys.exit('llvm-symbolizer: cached build is for another recipe')
 if receipt['output']['sha256'] != digest(out / 'llvm-symbolizer'):
     sys.exit('llvm-symbolizer: cached binary differs from its build receipt')
+# The reviewed build: the binary must be the one the review record names.
+inputs = json.loads((repo / 'packaging/linux/csd-ci-inputs.json').read_text())
+reviewed = json.loads((repo / inputs['reviewInputs']).read_text()).get('symbolizer')
+if reviewed is not None:
+    expected = reviewed['buildReceipt']
+    built = (receipt['output']['sha256'], (out / 'llvm-symbolizer').stat().st_size)
+    if built != (expected['outputSHA256'], expected['outputSize']):
+        sys.exit('llvm-symbolizer: built %s (%d bytes), reviewed %s (%d bytes)'
+                 % (*built, expected['outputSHA256'], expected['outputSize']))
 PDEOF
     export PD_LLVM_SYMBOLIZER_DIR="$pd_symbolizer"
     pd_theme="$pd_work/theme"
