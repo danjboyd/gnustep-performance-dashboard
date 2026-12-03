@@ -78,6 +78,11 @@
   throughput change. `report threads` gives each thread's blocked time with
   and without a stack, and the blocked call tree lists stackless time by
   thread.
+- Partial blocked leaves without a syscall number say why instead of
+  `syscall -1`: `no syscall: in-kernel wait, e.g. a page fault` when the
+  kernel had the thread blocked outside any syscall, and `no syscall: thread
+  had woken when read` when it had woken before its syscall was read (so no
+  PC either). The trace format is unchanged.
 - `report calltree` and `report top` take `--within <interval name>
   [--message <m>]`, keeping only samples (or, with `--weight`, allocations)
   taken inside those intervals on the interval's own thread. For example,
