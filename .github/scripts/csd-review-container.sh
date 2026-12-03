@@ -162,5 +162,14 @@ PDEOF
     python3 "$pd_final" verify --root "$pd_repo" --version "$CSD_VERSION" --directory dist/ci/csd-review \
       >"$pd_work/logs/review-receipt.sha256"
     ;;
-  *) echo 'usage: csd-review-container.sh sdk|review' >&2; exit 2 ;;
+  packaged-inline)
+    # Run by csd-review-host.sh in a second container of the same image,
+    # after review, with every host addr2line candidate masked by a
+    # non-executable file.  The packaged gstrace's own lookup can then answer
+    # only with the packaged llvm-addr2line, and the check asserts that.
+    pd_run_logged "$pd_work/logs/packaged-inline.log" env -u GSP_ADDR2LINE \
+      python3 Tests/packaged-inline-checks.py --require-host-hidden "$pd_work/final-appimage/squashfs-root/usr"
+    cat "$pd_work/logs/packaged-inline.log"
+    ;;
+  *) echo 'usage: csd-review-container.sh sdk|review|packaged-inline' >&2; exit 2 ;;
 esac

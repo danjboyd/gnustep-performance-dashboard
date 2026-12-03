@@ -239,6 +239,37 @@ class CSDCIChecks(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('reviewed ' + hashlib.sha256(content).hexdigest(), result.stderr)
 
+    def test_packaged_inline_check_runs_with_every_host_addr2line_masked(self):
+        sys.path.insert(0, str(ROOT / 'Tests'))
+        try:
+            import header_inline_fixture as fixture
+        finally:
+            sys.path.pop(0)
+        host = (ROOT / '.github/scripts/csd-review-host.sh').read_text()
+        review = host.split('  sdk|review)')[1]
+        # A second container of the same image, after review, with masks.
+        first = review.index('csd-review-container.sh" "$1"')
+        second = review.index('csd-review-container.sh" packaged-inline')
+        self.assertLess(first, second)
+        self.assertIn('if [[ "$1" == review ]]', review[first:second])
+        self.assertIn('"${pd_masks[@]}"', review[second - 400:second])
+        self.assertIn('-v "$pd_no_tool:$pd_tool:ro"', review)
+        self.assertIn('readlink -f', review)
+        self.assertIn('chmod 0644 "$pd_no_tool"', review)
+        # It masks exactly the candidates gstrace's lookup tries.
+        listed = review.split('for t in ', 1)[1].split('; do', 1)[0].split()
+        self.assertEqual(tuple(listed), fixture.HOST_ADDR2LINE_PATTERNS)
+        lookup = (ROOT / 'GSPerformance/GSPSymbolicator.m').read_text()
+        lookup = lookup.split('addr2linePathForExecutable', 1)[1].split('#endif', 1)[0]
+        for literal in ('@"/usr/bin/llvm-addr2line"', '@"llvm-addr2line-"', '@"/usr/bin"',
+                        '@"llvm-"', '@"/usr/lib/%@/bin/llvm-addr2line"', '@"/usr/bin/addr2line"'):
+            self.assertIn(literal, lookup)
+        container = (ROOT / '.github/scripts/csd-review-container.sh').read_text()
+        phase = container.split('  packaged-inline)', 1)[1].split(';;', 1)[0]
+        self.assertIn('env -u GSP_ADDR2LINE', phase)
+        self.assertIn('Tests/packaged-inline-checks.py --require-host-hidden', phase)
+        self.assertIn('final-appimage/squashfs-root/usr', phase)
+
     def test_review_pins_uninstalled_xctest_paths_for_direct_and_nested_make(self):
         consume = (ROOT / '.github/scripts/csd-review-container.sh').read_text().split('  review)')[1]
         self.assertIn('export XCTEST_INCLUDE_DIR="$pd_tests" XCTEST_LIBRARY_DIR="$pd_tests/XCTest/obj"', consume)

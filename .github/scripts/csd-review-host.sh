@@ -38,6 +38,29 @@ case "${1:-}" in
     docker run --rm -v "$pd_repo:$pd_repo" -w "$pd_repo" \
       -e GITHUB_ACTIONS=true -e CSD_VERSION -e CSD_MODE -e SDK_CACHE_HIT \
       "$pd_image" bash "$pd_repo/.github/scripts/csd-review-container.sh" "$1"
+    if [[ "$1" == review ]]; then
+      # Prove the final AppImage's own lookup uses the packaged llvm-addr2line:
+      # mask each host candidate gstrace would try (by its real path, so
+      # symlinked names are covered) with an empty non-executable file.
+      # Docker's default seccomp refuses user namespaces, so bwrap inside the
+      # container is not relied on; emptying PATH would hide nothing, because
+      # the host lookup uses absolute paths.
+      pd_no_tool="$pd_work/no-host-addr2line"
+      : >"$pd_no_tool"
+      chmod 0644 "$pd_no_tool"
+      pd_hidden="$(docker run --rm "$pd_image" bash -c 'shopt -s nullglob
+        for t in /usr/bin/llvm-addr2line /usr/bin/llvm-addr2line-* /usr/lib/llvm-*/bin/llvm-addr2line /usr/bin/addr2line; do
+          [[ -e $t ]] && readlink -f "$t"
+        done | sort -u')"
+      pd_masks=()
+      while IFS= read -r pd_tool; do
+        [[ -n "$pd_tool" ]] && pd_masks+=(-v "$pd_no_tool:$pd_tool:ro")
+      done <<<"$pd_hidden"
+      printf 'packaged-inline: masked host tools: %s\n' "${pd_hidden//$'\n'/ }"
+      docker run --rm -v "$pd_repo:$pd_repo" -w "$pd_repo" "${pd_masks[@]}" \
+        -e GITHUB_ACTIONS=true -e CSD_VERSION -e CSD_MODE \
+        "$pd_image" bash "$pd_repo/.github/scripts/csd-review-container.sh" packaged-inline
+    fi
     ;;
   *) echo 'usage: csd-review-host.sh prepare|sdk|review' >&2; exit 2 ;;
 esac
