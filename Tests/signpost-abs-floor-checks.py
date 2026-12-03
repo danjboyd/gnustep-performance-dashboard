@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""diff --fail-above-abs on per-route signposts, with fixed interval durations.
+
+Two synthetic traces of "Request" intervals whose messages are routes.  Every
+route doubles (+100%), so --fail-above 5 alone fails them all; the absolute
+floor must excuse exactly the routes whose change is under it:
+  /db    2.00 ms -> 4.00 ms   +2.00 ms   fails
+  /mid   1.00 ms -> 1.40 ms   +0.40 ms   under 0.5 ms: passes
+  /json  0.10 ms -> 0.20 ms   +0.10 ms   passes
+  /file  0.05 ms -> 0.08 ms   +0.03 ms   passes
+"""
+import os
+from pathlib import Path
+import plistlib
+import struct
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+CLI = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'Tools/gstrace/obj/gstrace'
+OUT = ROOT / 'Tests/out/signpost-abs-floor'
+OUT.mkdir(parents=True, exist_ok=True)
+out = Path(tempfile.mkdtemp(prefix='run-', dir=OUT))
+START = 1000000000
+ROUTES = {'/db': (2.00, 4.00), '/mid': (1.00, 1.40), '/json': (0.10, 0.20), '/file': (0.05, 0.08)}
+REQUESTS = 20  # per route
+
+
+def record(kind, ms, payload=b'', aux=0, tid=4242):
+    size = (24 + len(payload) + 7) & ~7
+    return struct.pack('<HHIQII', kind, 0, size, START + round(ms * 1000000), tid, aux) + payload + bytes(size - 24 - len(payload))
+
+
+def fixture(path, side):
+    path.mkdir()
+    data = struct.pack('<8sIIIIQQIIII256s', b'GSPTRACE', 1, 312, 4242, 0, START, 0, 8, 1, 1000, 10000, b'/synthetic/routes')
+    data += record(2, 0, b'main\0', aux=1)
+    for key, text in {1: 'Request', 2: 'server', 3: 'requests'}.items():
+        data += record(1, 0, text.encode() + b'\0', aux=key)
+    t, spid = 1.0, 0
+    for n in range(REQUESTS):
+        for route, durations in ROUTES.items():
+            spid += 1
+            message = route.encode()
+            payload = struct.pack('<QIIII', spid, 2, 3, 1, len(message)) + message + b'\0'
+            data += record(11, t, payload, aux=1) + record(11, t + durations[side], payload, aux=2)
+            t += 5.0
+    data += record(18, t + 1)
+    (path / 'events-4242.bin').write_bytes(data)
+    (path / 'Info.plist').write_bytes(plistlib.dumps({'TargetPID': 4242, 'Instruments': ['points-of-interest']}))
+
+
+def diff(*options):
+    p = subprocess.run([str(CLI), 'diff', before, after, '--kind', 'signposts', '--group-by', 'message', *options],
+                       capture_output=True, text=True, timeout=30)
+    return p.returncode, p.stdout, p.stderr
+
+
+def failed(stderr):
+    return {route for route in ROUTES if 'Request / %s (' % route in stderr}
+
+
+before, after = out / 'before.gstrace', out / 'after.gstrace'
+fixture(before, 0)
+fixture(after, 1)
+
+# Control: the relative gate alone fails every route.
+code, text, err = diff('--fail-above', '5')
+assert code == 1 and failed(err) == set(ROUTES), (code, text, err)
+# With the floor, only the route whose change exceeds 0.5 ms fails.
+code, text, err = diff('--fail-above', '5', '--fail-above-abs', '0.5ms')
+assert code == 1 and failed(err) == {'/db'}, (code, text, err)
+assert 'exceeds 5.0% and 500.00 µs' in err, err
+# A floor above every change passes; one below every change fails them all.
+code, text, err = diff('--fail-above', '5', '--fail-above-abs', '3ms')
+assert code == 0 and not failed(err), (code, text, err)
+code, text, err = diff('--fail-above', '5', '--fail-above-abs', '0.01ms')
+assert code == 1 and failed(err) == set(ROUTES), (code, text, err)
+print('PASS --fail-above-abs on per-route signposts: /db fails at 0.5 ms; /mid, /json and /file do not; '
+      'relative-only and floor-bounds controls. Artifacts:', out)

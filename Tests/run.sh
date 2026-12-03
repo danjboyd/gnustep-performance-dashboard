@@ -396,10 +396,10 @@ for route, v in by.items():
   --group-by message --fail-above 50 >"$OUT/httpish-route-diff.txt" 2>"$OUT/httpish-route-diff.err"
 check "diff --kind signposts --group-by message gates per route: /db fails, /json does not" \
   "[ $? = 1 ] && grep -q 'Request / /db (+' '$OUT/httpish-route-diff.err' && ! grep -q 'Request / /json (' '$OUT/httpish-route-diff.err'"
-"$GSTRACE" diff "$OUT/httpish-before.gstrace" "$OUT/httpish-after.gstrace" --kind signposts \
-  --group-by message --fail-above 5 --fail-above-abs 0.5ms >/dev/null 2>"$OUT/httpish-route-abs.err"
+# Fixed interval durations, not the live server: on a busy runner the
+# sub-millisecond routes of two recordings can differ by more than the floor.
 check "--fail-above-abs 0.5ms: /db still fails, sub-millisecond routes do not" \
-  "[ $? = 1 ] && grep -q 'Request / /db (+' '$OUT/httpish-route-abs.err' && ! grep -q -E 'Request / /(file|json) \\(' '$OUT/httpish-route-abs.err'"
+  "python3 '$ROOT/Tests/signpost-abs-floor-checks.py' '$GSTRACE' >'$OUT/signpost-abs-floor.log' 2>&1"
 "$GSTRACE" diff "$OUT/httpish-before.gstrace" "$OUT/httpish-after.gstrace" --kind signposts \
   --group-by message --fail-above 5 --fail-above-abs 1KiB >/dev/null 2>&1
 check "--fail-above-abs with a size on a time kind is a usage error" "[ $? = 2 ]"
