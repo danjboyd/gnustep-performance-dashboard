@@ -1,6 +1,6 @@
 # Running the agent's checks under ASan/UBSan
 
-Last updated: 2026-12-02
+Last updated: 2026-12-03
 
 The v0.1.9 release gate ran the agent's native checks with GCC 14
 `-fsanitize=address,undefined -fno-sanitize-recover=undefined`. This records
@@ -71,3 +71,19 @@ slowdown set and `--keep-going` over a failing run), run-set `diff` (gated,
 self, too few runs, `--run`, set against a plain bundle), `info`,
 `report --run`, `export` and the `--attach` refusal reported nothing, and
 all 100 unit tests passed with no ASan or UBSan report.
+
+2026-12-03, at dac2fb7 (v0.1.12): 22 commands reported nothing:
+- `report signposts --rollup --group-by message` and `message-prefix:/`;
+- the signpost `diff --group-by message` gate with `--fail-above-abs`;
+- `--within Request --message /db` in `calltree` (wall-blocked) and `top`;
+- `report threads`, `info` and the blocked call tree;
+- `--weight count --persistent`, `--weight bytes`, and the weighted
+  collapsed export;
+- `top --lines` on an `-O2` trace, and `~export` labels on a stripped
+  library;
+- `bench --order abba` (3 pairs), and `diff --paired` and `--unpaired` on its
+  sets;
+- the usage errors for a bad `--group-by`, a bad `--fail-above-abs`,
+  `--message` without `--within`, and `bench` without an after command.
+
+All 108 unit tests passed with no ASan or UBSan report.

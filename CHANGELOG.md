@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-- Packaging: `scripts/build-llvm-symbolizer.py` builds a static
+## 0.1.12
+
+- Packaging: the AppImage ships a static `llvm-symbolizer` in `runtime/bin`,
+  with an `llvm-addr2line` link, so inline names from clang's DWARF 5 are
+  correct without installing LLVM. `scripts/build-llvm-symbolizer.py` builds a static
   `llvm-symbolizer` (LLVM 19.1.7, libc/libm/ld.so only, GLIBC_2.38 at most)
   from the signed release tarball, to its recipe
   `packaging/linux/llvm-symbolizer.json`, and writes a build receipt.
@@ -10,8 +14,12 @@
   notices against the recipe and receipt. The corresponding-source collector
   and verifier reference its tarball instead of copying it: only for an
   allowlisted licence, and only at the SHA-256 the receipt verified. They add
-  Debian zlib and zstd sources for its static libraries. The AppImage does not
-  ship it yet; the release pipeline wiring comes with the v0.1.12 inputs.
+  Debian zlib and zstd sources for its static libraries. The CSD review job
+  builds it (cached by the recipe's digest), requires it to be the build the
+  review manifest records, and stages it through `package-stage.sh`. The job
+  then gates it again in the extracted final AppImage and checks header
+  inline names through it. The v0.1.12 review manifest binds its recipe,
+  signer key, notices, receipt digests, licence allowlist and staged files.
 
 - Source lines on Linux prefer an `llvm-addr2line` that ships with the
   program, found from the program's own path. It sits beside `gstrace` or
@@ -23,7 +31,11 @@
 - Tests: the repeat-noise check now gates on `gstrace bench` (abba,
   paired) instead of sequential run sets. Its sequential-set diff is still
   logged, but drift between sets does not fail it. On a laptop, two sets
-  of one workload drifted 19.4% and hid a 25% slowdown.
+  of one workload drifted 19.4% and hid a 25% slowdown. The bench drift
+  checks take 9 intervals per run, so one descheduled interval no longer
+  moves a run's mean by a percent.
+- Tests: the Trellis acceptance pre-check's `--caller` and `--callee` name
+  functions, so `X` also matches an inlined `X [inline]` frame.
 
 - `report display`: each pass counts the invalidations on its thread since
   the previous pass ended, which it redraws; before, it counted only those
