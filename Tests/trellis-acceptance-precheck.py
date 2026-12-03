@@ -3,8 +3,9 @@
 
   1. inline   an inlined function appears as "<fn> [inline]" in
               `report calltree --lines` under the given chain of callers
-              (innermost first; an inlined caller is "<name> [inline]"),
-              optionally with a given frame directly below it;
+              (innermost first), optionally with a given frame directly
+              below it.  --caller and --callee name functions: "X" matches
+              the frame "X" and the inlined frame "X [inline]";
   2. alloc    `report allocations --by-line` attributes allocated bytes to an
               exact source file:line (the malloc/alloc call's own line);
   3. storm    `report display` shows a redraw storm: at least P passes
@@ -87,8 +88,22 @@ def tree_rows(text):
     return rows
 
 
+INLINE = " [inline]"
+
+
+def frame_name(symbol):
+    """A frame's function name: "X [inline]" and "X" are the same function."""
+    return symbol[:-len(INLINE)] if symbol.endswith(INLINE) else symbol
+
+
 def check_inline(gstrace, trace, function, callers, callee=None):
-    rows = tree_rows(report(gstrace, trace, "calltree", "--lines"))
+    return check_inline_text(report(gstrace, trace, "calltree", "--lines"), function, callers, callee)
+
+
+def check_inline_text(text, function, callers, callee=None):
+    """--caller and --callee match a frame by function name, so "X" also
+    matches "X [inline]": a static caller is often itself inlined."""
+    rows = tree_rows(text)
     want = " > ".join(callers)
     stack, wrong = [], []
     for i, (depth, symbol, location, _) in enumerate(rows):
@@ -97,7 +112,7 @@ def check_inline(gstrace, trace, function, callers, callee=None):
         if symbol != f"{function} [inline]":
             continue
         ancestors = stack[-2::-1][:len(callers)]
-        if ancestors != list(callers):
+        if [frame_name(a) for a in ancestors] != [frame_name(c) for c in callers]:
             wrong.append(f"under {' > '.join(ancestors) or 'the root'}")
             continue
         detail = f"{function} [inline] under {want} ({location})"
@@ -108,7 +123,7 @@ def check_inline(gstrace, trace, function, callers, callee=None):
                     break
                 if d == depth + 1:
                     children.append(s)
-            if callee not in children:
+            if frame_name(callee) not in [frame_name(c) for c in children]:
                 wrong.append(f"under {want} but with {', '.join(children) or 'nothing'} below it, "
                              f"not {callee}")
                 continue
@@ -233,6 +248,32 @@ def self_test(args):
         results += run_checks(ns, label="[pinned Trellis] ")
         results += run_checks(argparse.Namespace(**{**vars(ns), "storm_class": "PDNoSuchView"}), expect=False,
                               label="[control] ")
+    # --caller/--callee match by function name, with or without " [inline]"
+    # (cssbox's v0.1.11 recheck: TRLayoutFlex is static and inlined, so the
+    # real parent is "TRLayoutFlex [inline]").
+    def tree(*frames):
+        return "".join(f"  10.00 ms  100.0%   1.00 ms  {'  ' * d}{name}  (Trellis)  TRLayout.m:{800 + d}\n"
+                       for d, name in frames)
+    nested = tree((0, "TRLayoutNode"), (1, "TRLayoutFlex [inline]"), (2, "TRChildStyle [inline]"),
+                  (3, "TRStyleStorageForDirection"))
+    callee_inlined = tree((0, "TRLayoutNode"), (1, "TRLayoutFlex"), (2, "TRChildStyle [inline]"),
+                          (3, "TRStyleStorageForDirection [inline]"))
+    both = tree((0, "TRLayoutNode"), (1, "TRLayoutFlex [inline]"), (2, "TRChildStyle [inline]"),
+                (3, "TRStyleStorageForDirection [inline]"))
+    cases = (
+        ("inline chain: caller inlined, plain --caller", nested, ["TRLayoutFlex"], "TRStyleStorageForDirection", True),
+        ("inline chain: caller inlined, two callers", nested, ["TRLayoutFlex", "TRLayoutNode"], None, True),
+        ("inline chain: caller given as [inline]", nested, ["TRLayoutFlex [inline]"], None, True),
+        ("inline chain: callee inlined", callee_inlined, ["TRLayoutFlex"], "TRStyleStorageForDirection", True),
+        ("inline chain: both inlined", both, ["TRLayoutFlex", "TRLayoutNode"], "TRStyleStorageForDirection", True),
+        ("[control] inline chain: other caller", nested, ["TRLayoutGrid"], None, False),
+        ("[control] inline chain: caller name is only a prefix", nested, ["TRLayout"], None, False),
+        ("[control] inline chain: other callee", both, ["TRLayoutFlex"], "TRStyleStorage", False),
+    )
+    for label, text, callers, callee, expect in cases:
+        ok, detail = check_inline_text(text, "TRChildStyle", callers, callee)
+        results.append({"check": label, "passed": ok == expect, "detail": detail})
+        print(f"{'PASS' if ok == expect else 'FAIL'} {label}: {detail}", flush=True)
     # The checker itself, on the report shapes from the v0.1.10 retest: the
     # storming build passes; the healthy one, whose class total alone
     # (201 display calls, 266 invalidations) clears 67, must fail.
@@ -256,7 +297,7 @@ def main():
     parser.add_argument("--inline")
     parser.add_argument("--caller", action="append",
                         help="a caller of the inline frame; repeat for the chain, innermost first")
-    parser.add_argument("--callee", help="a frame that must sit directly below the inline frame")
+    parser.add_argument("--callee", help="a function that must sit directly below the inline frame (\"X\" also matches \"X [inline]\")")
     parser.add_argument("--alloc-trace", type=Path)
     parser.add_argument("--alloc-site", help="FILE:LINE of the allocating call")
     parser.add_argument("--display-trace", type=Path)
