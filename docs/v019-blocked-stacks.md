@@ -104,6 +104,8 @@ instead of "syscall -1": with a PC, the kernel listed the thread as blocked
 outside any syscall (`no syscall: in-kernel wait, e.g. a page fault`);
 without one, the thread had woken between the state poll and this read, when
 the kernel reports it `running` (`no syscall: thread had woken when read`).
+A `/proc/self/task/TID/syscall` that cannot be opened or read also gives no
+syscall and no PC, so it shows the same label; the label covers both cases.
 If proc state itself is unavailable, its existing diagnostic
 disables the observation track. Fortified poll/ppoll entry points,
 `epoll_pwait2` and `pthread_cond_clockwait` are not wrapped and remain partial-only.
