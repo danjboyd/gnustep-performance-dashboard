@@ -212,6 +212,27 @@ else:
     assert any(n=='layout_flex [inline]' and 'layout.c:6' in r for n,r in named),text
     assert any(n=='child_style [inline]' and 'style.h:12' in r for n,r in named),text
     assert not any(n=='layout_node' and ('layout.c:6' in r or 'style.h' in r) for n,r in named),text
+    # PD_PACKAGED_GSTRACE names the packaged gstrace wrapper (the extracted
+    # AppImage's usr/runtime/bin/gstrace): run it with no GSP_ADDR2LINE, so it
+    # must find the packaged tool by its own path.  The tool must sit where
+    # that search looks first, beside gstrace-bin.  Where the host has no
+    # llvm-addr2line (the CSD review image), the correct chain also proves
+    # the packaged tool was the one used; binutils misnames it.
+    packaged_gstrace=os.environ.get('PD_PACKAGED_GSTRACE')
+    if packaged_gstrace:
+        bin_dir=Path(packaged_gstrace).resolve().parent
+        assert (bin_dir/'gstrace-bin').is_file() and os.access(bin_dir/'llvm-addr2line',os.X_OK), \
+            'packaged llvm-addr2line is not beside gstrace-bin in '+str(bin_dir)
+        env={k:v for k,v in os.environ.items() if k!='GSP_ADDR2LINE'}
+        text=run([packaged_gstrace,'report',header_trace,'calltree','--lines'],env=env)
+        rows=[row for row in text.splitlines() if '[inline]' in row]
+        assert len(rows)==2 and 'layout_flex [inline]' in rows[0] and 'layout.c:6' in rows[0],text
+        assert 'child_style [inline]' in rows[1] and 'style.h:12' in rows[1],text
+        host_llvm=[t for t in ['/usr/bin/llvm-addr2line',*Path('/usr/bin').glob('llvm-addr2line-*'),
+                               *Path('/usr/lib').glob('llvm-*/bin/llvm-addr2line')] if os.access(t,os.X_OK)]
+        print('header inline naming: packaged gstrace, own lookup,',
+              'host has llvm-addr2line too (lookup order covered by the stand-in check)' if host_llvm
+              else 'no host llvm-addr2line (the packaged tool named it)', flush=True)
     # Control: binutils on the same trace, which shows the reported failure
     # while that bug lasts (printed, not asserted, so a fixed binutils passes).
     if os.access('/usr/bin/addr2line',os.X_OK):

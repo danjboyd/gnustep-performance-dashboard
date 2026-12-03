@@ -135,6 +135,13 @@ PDEOF
     pd_run_logged "$pd_work/logs/headless.log" env SKIP_GUI=1 bash Tests/run.sh
     python3 "$pd_final" extract --root "$pd_repo" --version "$CSD_VERSION" --packages dist/packages \
       --extracted "$pd_work/final-appimage" --output "$pd_work/logs/payload-closure.json"
+    # What ships: the symbolizer's static gate, then source lines through the
+    # packaged tool, by GSP_ADDR2LINE and by the packaged gstrace's own lookup.
+    pd_final_usr="$pd_work/final-appimage/squashfs-root/usr"
+    python3 scripts/check-csd-package.py symbolizer "$pd_final_usr" >"$pd_work/logs/symbolizer-gate.json"
+    pd_run_logged "$pd_work/logs/packaged-source-lines.log" \
+      env PD_PACKAGED_ADDR2LINE="$pd_final_usr/runtime/bin/llvm-addr2line" \
+      PD_PACKAGED_GSTRACE="$pd_final_usr/runtime/bin/gstrace" python3 Tests/source-line-checks.py
     python3 "$pd_final" prepare --root "$pd_repo" --version "$CSD_VERSION" \
       --packages dist/packages --directory dist/ci/csd-review
     python3 scripts/collect-csd-sources.py --version "$CSD_VERSION" --output dist/ci/csd-review \
