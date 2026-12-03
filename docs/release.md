@@ -170,6 +170,11 @@ failed-download acceptance; the v0.1.5 ledger records the exact hosted
 AppImage's old-client update/relaunch and recovery checks. Keep the legacy,
 zsync and metadata/rollback limits distinct from payload authentication.
 
+The [v0.1.11 release ledger](v0.1.11-validation.md#published-v0111-2026-12-03)
+records the most recent publication: source and tag, hosted CI, Release,
+signing and Pages runs, the seven asset identities and the live stable-feed
+check.
+
 ## Packaging boundaries
 
 The injected library is `libgsperf-agent.so` (not the signpost API
