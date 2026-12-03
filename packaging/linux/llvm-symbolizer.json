@@ -47,7 +47,8 @@
     "-DLLVM_STATIC_LINK_CXX_STDLIB=ON",
     "-DLLVM_ENABLE_PIC=OFF",
     "-DCMAKE_EXE_LINKER_FLAGS=-static-libgcc",
-    "-DCMAKE_SKIP_RPATH=ON"
+    "-DCMAKE_SKIP_RPATH=ON",
+    "-DLLVM_APPEND_VC_REV=OFF"
   ],
   "staticZlib": "libz.a",
   "staticLibraryPackagesMinimum": {

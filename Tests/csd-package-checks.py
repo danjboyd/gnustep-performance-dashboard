@@ -235,6 +235,10 @@ class SymbolizerChecks(unittest.TestCase):
                           (self.recipe_source.parent / "licenses/README.md").read_text())
         self.assertIn("-DLLVM_TARGETS_TO_BUILD=host", recipe["cmakeArgs"])
         self.assertIn("-DCMAKE_SKIP_RPATH=ON", recipe["cmakeArgs"])
+        # Built inside a git checkout (CI), LLVM would embed that checkout's
+        # revision and remote in its version string: 32 bytes and a new
+        # digest for every commit.
+        self.assertIn("-DLLVM_APPEND_VC_REV=OFF", recipe["cmakeArgs"])
         self.assertFalse([arg for arg in recipe["cmakeArgs"] if re.search(r"x86|aarch64|amd64|arm64", arg)])
         self.assertTrue(set(recipe["expect"]["requiredNeeded"]) <= set(recipe["expect"]["allowedNeeded"]))
 
