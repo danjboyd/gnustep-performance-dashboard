@@ -173,7 +173,15 @@ assert [(r['symbol'],r['self'],r['total']) for r in physical]==[('real_caller',1
 # ranges (Trellis's TRChildStyle). binutils addr2line 2.44 drops that frame
 # and names its header line after the caller; the symbolicator prefers
 # llvm-addr2line, which reads the range list.
-llvm_tools=[t for t in ['/usr/bin/llvm-addr2line',*sorted(Path('/usr/bin').glob('llvm-addr2line-*')),
+# PD_PACKAGED_ADDR2LINE names the staged runtime/bin/llvm-addr2line (the
+# AppImage's static llvm-symbolizer): then this check runs against that tool
+# and may not be skipped.
+packaged_tool=os.environ.get('PD_PACKAGED_ADDR2LINE')
+if packaged_tool:
+    assert os.path.isabs(packaged_tool) and os.access(packaged_tool,os.X_OK),'PD_PACKAGED_ADDR2LINE is not an executable absolute path: '+packaged_tool
+    assert os.access('/usr/bin/clang',os.X_OK),'the packaged addr2line check needs clang'
+    print('header inline naming: packaged tool',packaged_tool,flush=True)
+llvm_tools=[packaged_tool] if packaged_tool else [t for t in ['/usr/bin/llvm-addr2line',*sorted(Path('/usr/bin').glob('llvm-addr2line-*')),
                         *sorted(Path('/usr/lib').glob('llvm-*/bin/llvm-addr2line'))] if os.access(t,os.X_OK)]
 if not llvm_tools or not os.access('/usr/bin/clang',os.X_OK):
     print('SKIP header inline naming: needs clang and llvm-addr2line', flush=True)
