@@ -734,8 +734,15 @@ for v in plain stripped; do
 done
 check "with .symtab, an unexported function keeps its exact name" \
   "'$GSTRACE' report '$OUT/dynsym-plain.gstrace' top --limit 1 2>/dev/null | grep -q ' hidden_spin  (libdynsymfix.so)'"
+# The offset is hidden_spin's start past dyn_first, which depends on the
+# target's code size and alignment (0x20 on x86_64 gcc): take it from the
+# unstripped copy's .symtab, which has the same layout.
+dynsym_first=$(nm "$OUT/dynsym-plain/libdynsymfix.so" | awk '$3 == "dyn_first" {print $1}')
+dynsym_hidden=$(nm "$OUT/dynsym-plain/libdynsymfix.so" | awk '$3 == "hidden_spin" {print $1}')
+dynsym_label="~dyn_first+0x$(printf %x $((0x${dynsym_hidden:-0} - 0x${dynsym_first:-0})))"
+"$GSTRACE" report "$OUT/dynsym-stripped.gstrace" top --limit 1 >"$OUT/dynsym-stripped-top.txt" 2>/dev/null
 check ".dynsym only: an unexported function is named ~<nearest export>+0x<offset>" \
-  "'$GSTRACE' report '$OUT/dynsym-stripped.gstrace' top --limit 1 2>/dev/null | grep -q ' ~dyn_first+0x20  (libdynsymfix.so)'"
+  "[ -n '$dynsym_first' ] && [ -n '$dynsym_hidden' ] && grep -q -F ' $dynsym_label  (libdynsymfix.so)' '$OUT/dynsym-stripped-top.txt' || { echo \"expected $dynsym_label:\"; cat '$OUT/dynsym-stripped-top.txt'; false; }"
 "$GSTRACE" symbolicate "$OUT/dynsym-stripped.gstrace" --embed >/dev/null 2>&1
 check "the ~ name survives symbol embedding and still counts as unresolved" \
   "'$GSTRACE' report '$OUT/dynsym-stripped.gstrace' top --limit 1 2>/dev/null | grep -q ' ~dyn_first+0x' && '$GSTRACE' info '$OUT/dynsym-stripped.gstrace' 2>/dev/null | grep -A3 -i 'unresolved' | grep -q libdynsymfix"
