@@ -501,7 +501,12 @@ record httpish-within --wall-threads blocked --instrument time-profiler --instru
   --env HTTPISH_SIGNPOSTS=1 --launch "$OUT/httpish" 1.5 4 6
 "$GSTRACE" report "$OUT/httpish-within.gstrace" calltree --kind wall-blocked --thread all \
   --within Request --message /db --depth 30 >"$OUT/httpish-within-db.txt" 2>/dev/null
-check "calltree --kind wall-blocked --within Request --message /db: -[NSLock lock] under query_database" "python3 -c '
+# Full blocked stacks are Linux x86_64 only (aarch64 records partial leaves),
+# so the checks that need a caller of a blocked leaf are skipped elsewhere.
+full_blocked_stacks=0
+[ "$(uname -s):$(uname -m)" = Linux:x86_64 ] && full_blocked_stacks=1
+if [ $full_blocked_stacks = 1 ]; then
+  check "calltree --kind wall-blocked --within Request --message /db: -[NSLock lock] under query_database" "python3 -c '
 import re, sys
 lines = [l for l in open(sys.argv[1]) if \"  (\" in l]
 depth = lambda l: len(l[31:]) - len(l[31:].lstrip(\" \"))   # fixed 31-column weight prefix
@@ -513,6 +518,9 @@ for i, l in enumerate(lines):
             if \"-[NSLock lock]\" in m: sys.exit(0)
 sys.exit(1)
 ' '$OUT/httpish-within-db.txt'"
+else
+  echo "== calltree --within /db blocked caller check skipped (requires Linux x86_64)"
+fi
 "$GSTRACE" report "$OUT/httpish-within.gstrace" calltree --kind wall-blocked --thread all \
   --within Request --message /json --depth 30 >"$OUT/httpish-within-json.txt" 2>/dev/null
 check "--within Request --message /json excludes the /db path" \
@@ -523,7 +531,8 @@ check "CPU calltree --within /json requests shows render_json, not read_file" \
   "grep -q render_json '$OUT/httpish-within-json-cpu.txt' && ! grep -q read_file '$OUT/httpish-within-json-cpu.txt'"
 # Blocked-walk budget: new walks per pass follow the previous pass's demand
 # (base 4, max 64), so a server with many short waits keeps its stacks.
-check "adaptive blocked budget: under 25% of a server's blocked time lacks a caller stack" "'$GSTRACE' export '$OUT/httpish-within.gstrace' --format csv --table samples 2>/dev/null | python3 -c '
+if [ $full_blocked_stacks = 1 ]; then
+  check "adaptive blocked budget: under 25% of a server's blocked time lacks a caller stack" "'$GSTRACE' export '$OUT/httpish-within.gstrace' --format csv --table samples 2>/dev/null | python3 -c '
 import csv, sys
 full = part = 0
 for r in csv.DictReader(sys.stdin):
@@ -532,6 +541,9 @@ for r in csv.DictReader(sys.stdin):
 print(\"blocked %.2f s, no stack %.2f s\" % ((full + part) / 1e9, part / 1e9))
 sys.exit(0 if full + part > 0 and part < 0.25 * (full + part) else 1)
 '"
+else
+  echo "== adaptive blocked budget check skipped (requires Linux x86_64)"
+fi
 check "the budget diagnostic records the adaptive limits" \
   "'$GSTRACE' info '$OUT/httpish-within.gstrace' 2>/dev/null | grep -q -E 'Adaptive: max=64 peak=[0-9]+ walk_us_cap=1000 '"
 check "threads report gives each thread its blocked time, with and without a stack" \
@@ -550,9 +562,13 @@ sys.exit(0 if w[\"lock\"] > w[\"socket/poll\"] and c[\"socket/poll\"] > c[\"lock
 ' '$OUT/httpish-within-threads.txt'"
 check "info splits the S/D thread state by wait kind" \
   "'$GSTRACE' info '$OUT/httpish-within.gstrace' 2>/dev/null | grep -E -q '^      S/D by wait: lock [0-9.]+%, socket/poll [0-9.]+%, sleep [0-9.]+%, other [0-9.]+%'"
-record httpish-walkcap --wall-threads blocked --env GSP_BLOCKED_WALK_US=10 --launch "$OUT/httpish" 1 4 6
-check "GSP_BLOCKED_WALK_US caps walking per pass" \
-  "'$GSTRACE' info '$OUT/httpish-walkcap.gstrace' 2>/dev/null | grep -q -E 'walk_us_cap=10 .*time_capped_passes=[1-9]'"
+if [ $full_blocked_stacks = 1 ]; then
+  record httpish-walkcap --wall-threads blocked --env GSP_BLOCKED_WALK_US=10 --launch "$OUT/httpish" 1 4 6
+  check "GSP_BLOCKED_WALK_US caps walking per pass" \
+    "'$GSTRACE' info '$OUT/httpish-walkcap.gstrace' 2>/dev/null | grep -q -E 'walk_us_cap=10 .*time_capped_passes=[1-9]'"
+else
+  echo "== GSP_BLOCKED_WALK_US walk-cap check skipped (requires Linux x86_64)"
+fi
 "$GSTRACE" report "$OUT/httpish-within.gstrace" top --within Request --message /nope >"$OUT/httpish-within-none.txt" 2>&1
 check "--within with no matching interval says so and exits 0" \
   "[ $? = 0 ] && grep -q 'No matching intervals' '$OUT/httpish-within-none.txt'"
