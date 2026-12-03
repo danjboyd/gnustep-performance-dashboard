@@ -72,3 +72,33 @@ Capture complete; 15 threads, 1.97 s CPU, 4288 request signposts.
 
 Gaps 1, 3 and 4 matter most for Arlen: named pools, dynamic routes, and
 "which requests are slow and why".
+
+## Re-run on v0.1.12 (before/after per gap)
+
+Date: 2026-12-03. Recorder: gstrace at 85a5730 (feature/v0112-server), same
+fixture and command as above, `httpish 3 6 8` on x86_64 Debian 13. Capture
+complete: 15 threads, 2.09 s CPU, 4244 request signposts.
+
+| Gap | Before (2026-12-02) | After (85a5730) | Commit | Left |
+|---|---|---|---|---|
+| 1 Thread names | every thread "httpish <tid>" | `http-worker-N`, `load-client-N` in info, thread states and partial-by-thread | 794ce27 | none |
+| 2 Stackless blocked time | 26.5 s of 42.6 s (62%) partial, 2559 skipped | 2.65 s of 42.71 s (6.2%) partial, 212 skipped; each thread's partial time listed (peak budget 14/pass, 24 ms walking, 1 time-capped pass) | 51f4427 | 6.2% still has no caller (5.8% when 51f4427 was measured; same within run-to-run noise) |
+| 3 Per-route latency | one `Request` row | `signposts --rollup --group-by message`: `/db` p95 14.8 ms, `/json` 1.7 ms, `/file` 143 µs | 9a9942e | none |
+| 4 Blocked time per request | not expressible | `top --kind wall-blocked --within Request --message /db`: 14.84 s, 82% `-[NSLock lock]` under `query_database` | ddcb17d | none |
+| 5 Raw syscall numbers | "syscall 45 / 202 / 230" | "recvfrom, syscall 45", "futex, syscall 202", "clock_nanosleep, syscall 230" | 794ce27 | 102 ms of leaves read "syscall -1" (no syscall known) |
+| 6 Unnamed libc frames | `libc.so.6+0x9a700` | `~sem_trywait+0x30`: located, still unnamed | 2c6b72d | see below |
+| 7 Waits lumped together | R/S/D only | S/D split per thread: workers ~82% lock, ~18% sleep; load clients ~99% socket/poll | 118f044, cfc8aad | idle `accept` is not its own kind; it counts as socket/poll |
+
+**What gap 6 still cannot do.** The assumption above, that the dynamic symbol
+table would name most of these frames, was wrong: the hot libc frames
+are in *unexported* functions. 0x9a700 is not in `sem_trywait` (0x9a6d0,
+size 0x2c, ends 0x9a6fc). It is the next, unexported function, which tests
+the cancel bit and issues `syscall`, the shape of glibc's
+`__syscall_cancel_arch`. So one locator, `~sem_trywait+0x30`, stands for an
+8.7% CPU self entry, the top blocked leaf (recvfrom, 1.38 s) and the sleep
+leaf (clock_nanosleep). Likewise `~pthread_condattr_setpshared+0x2d0` under
+every thread is in fact `start_thread`. The `~` and docs/profiling.md say
+"located by, not is", and the syscall suffix tells the leaves apart, so
+nothing is mislabelled. Still, the frames stay unnamed, offline,
+without the distribution's debug symbols (`libc6-dbg`, which the
+symbolicator already finds via build-id) or debuginfod (off by policy).
