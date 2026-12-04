@@ -379,6 +379,18 @@ class CSDSourceChecks(unittest.TestCase):
                                           fallbackURL='https://snapshot.invalid/' + f.name) for f in (dsc, orig, delta)]
         target = self.project / source.package_check.LIBC_SYMBOLS_RECIPE
         target.write_text(json.dumps(recipe, indent=2) + '\n')
+        # The project's review record pins the recipe and its source files:
+        # pin the synthetic ones, so the record and the recipe beside it agree
+        # (check_review_inputs compares them), and carry the notice it names.
+        review_path = self.project / self.config['reviewInputs']
+        review = json.loads(review_path.read_text())
+        record = review['libcSymbols']
+        record['recipe']['sha256'] = source.policy.sha(target)
+        record['sourceFiles'] = [{key: f[key] for key in ('file', 'sha256', 'size')} for f in recipe['source']['files']]
+        review_path.write_text(json.dumps(review, indent=2) + '\n')
+        notice = review_path.parent / record['notice']['path']
+        notice.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / 'packaging/linux' / record['notice']['path'], notice)
         with tarfile.open(self.tree / 'PerformanceDashboard.tar', 'w', format=tarfile.PAX_FORMAT,
                           pax_headers={'comment': COMMIT}) as archive:
             for file in self.project.rglob('*'):

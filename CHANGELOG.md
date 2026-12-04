@@ -45,6 +45,9 @@
   the slowest one, so one descheduled interval could fail the abba check.
   The generation-race check keeps running until the race happens, or
   reports a skip.
+  The suite now also runs the static checks the CI workflows run before
+  any build (including `csd-postprepare-checks`), and that check's fixture
+  stages the libc symbol table with a review record that matches its recipe.
 - Docs: the v0.1.11 vs v0.1.12 recorder baseline on httpish (no route
   slower beyond noise) is in `docs/v0112-server-dogfood.md`.
 

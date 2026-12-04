@@ -142,6 +142,20 @@ if [ "$(uname -s)" = Linux ]; then
   else
     fail "combined CSD review identities"
   fi
+  # The static checks ci.yml and csd-review.yml run before any build, which
+  # the suite did not: csd-postprepare-checks failed in Release 47394052582
+  # (its fixture's review record no longer matched the libc-symbols recipe
+  # beside it) and nothing here ran it.
+  echo "== Static checks the CI workflows run"
+  for static in robin-source-checks csd-ci-checks custom-source-checks release-producer-checks \
+                csd-source-checks csd-final-review-checks csd-postprepare-checks custom-signing-checks; do
+    if python3 "$ROOT/Tests/$static.py" >"$OUT/$static.log" 2>&1; then
+      pass "CI static check: $static"
+    else
+      cat "$OUT/$static.log"
+      fail "CI static check: $static"
+    fi
+  done
   echo "== Packaged libc symbol table build (synthetic libc6-dbg)"
   python3 "$ROOT/Tests/libc-symbols-build-checks.py" >"$OUT/libc-symbols-build.log" 2>&1
   libcsyms=$?

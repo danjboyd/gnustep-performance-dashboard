@@ -72,6 +72,11 @@ class PostPrepareChecks(unittest.TestCase):
         recipe = stage / check.STAGED_SYMBOLIZER_RECIPE
         shutil.copy2(repo / check.SYMBOLIZER_RECIPE, recipe)
         self.write(stage / check.STAGED_SYMBOLIZER_RECEIPT, sources.symbolizer_receipt(recipe))
+        # The packaged libc symbol table, which the review record promises: its
+        # recipe (the fixture's, which the record pins) and build receipt.
+        shutil.copy2(repo / check.LIBC_SYMBOLS_RECIPE, stage / check.STAGED_LIBC_SYMBOLS_RECIPE)
+        (stage / check.STAGED_LIBC_SYMBOLS_RECEIPT).write_text('{}')
+        libc_source = src.libc_recipe['source']
         static = {sources.STATIC_SOURCES[package]: version for package, version in
                   json.loads(recipe.read_text())['staticLibraryPackagesMinimum'].items()}
         packages = repo / 'dist/packages'; packages.mkdir()
@@ -91,6 +96,7 @@ class PostPrepareChecks(unittest.TestCase):
         archives = {r['archiveURL']: src.tree / r['archiveFile'] for r in src.manifest['gitSources']}
         fetched = []
         checked_tools = []
+        apt_sources = []
         def which(command):
             self.assertFalse(fetched)
             checked_tools.append(command); return "/synthetic/bin/" + command
@@ -112,9 +118,13 @@ class PostPrepareChecks(unittest.TestCase):
             self.assertTrue(Path(cwd).is_absolute())
             if command[0] == 'apt-get':
                 name, version = command[-1].split('=', 1)
+                apt_sources.append(command[-1])
                 self.assertEqual(command[:3], ['apt-get', 'source', '--download-only'])
                 if name in static:
                     self.assertEqual(version, static[name]); sources.debian_source(Path(cwd), name, version)
+                elif name == libc_source['name']:
+                    self.assertEqual(version, libc_source['version'])
+                    for f in libc_source['files']: shutil.copy2(src.tree / 'debian' / f['file'], Path(cwd) / f['file'])
                 else:
                     self.assertEqual(command[-1], 'fixture=1.0')
                     for file in (src.tree / 'debian').iterdir(): shutil.copy2(file, Path(cwd) / file.name)
@@ -136,6 +146,9 @@ class PostPrepareChecks(unittest.TestCase):
         self.assertEqual(result['gitSourceCount'], 15); self.assertEqual(result['patchCount'], 16)
         self.assertEqual(checked_tools, ['apt-get', 'dpkg-query', 'dpkg-source'])
         self.assertEqual(len(fetched), 14)  # builder source comes from local git archive
+        # The review record promises the libc symbol table, so glibc's
+        # source is collected as the recipe pins it.
+        self.assertIn(libc_source['name'] + '=' + libc_source['version'], apt_sources)
         self.write(work / 'logs/sources-verification.json', result)
         for source in (work / 'container-inputs.json', work / 'theme-receipt.json', sdk / 'pd-csd-cache-receipt.json',
                        work / 'logs/backend-closure.json', work / 'logs/payload-closure.json', work / 'logs/sources-verification.json'):
