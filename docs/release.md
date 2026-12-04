@@ -20,9 +20,9 @@ recording prerequisites, including host libunwind and binutils.
 
 ## Local gates and packaging
 
-The v0.1.12 integration derives its product identity from the package manifest
-and selects `packaging/linux/v0112-review-inputs.json` in both release selection
-and `csd-ci-inputs.json`. v0.1.12 adds one packaging input, the static
+The v0.1.12 integration derived its product identity from the package manifest
+and selected `packaging/linux/v0112-review-inputs.json` in both release selection
+and `csd-ci-inputs.json`. v0.1.12 added one packaging input, the static
 `llvm-symbolizer` staged as `runtime/bin/llvm-symbolizer` with an
 `llvm-addr2line` link. The record's `symbolizer` entry binds its recipe
 (`packaging/linux/llvm-symbolizer.json`), signer key, notices, the build
@@ -36,11 +36,10 @@ cleanup. The release inventory remains the seven-file Linux x86_64 set. Linux
 aarch64 is CLI/agent-only and does not imply an aarch64 AppImage. See the
 [v0.1.12 release notes](releases/v0.1.12.md) for feature scope and limitations.
 
-v0.1.13 selects `packaging/linux/v0113-review-inputs.json` in `csd-ci-inputs.json`.
-Release selection derives the record from the package version, so the v0113
-record becomes the release's record only at the version bump, in the Prepare
-v0.1.13 commit. Until then, a custom review run would derive v0112's record.
-It adds one packaging input, the table of glibc's unexported functions staged
+The v0.1.13 integration derives its product identity (0.1.13) from the package
+manifest and selects `packaging/linux/v0113-review-inputs.json` in both release
+selection, which derives the record's name from the package version, and
+`csd-ci-inputs.json`. v0.1.13 adds one packaging input, the table of glibc's unexported functions staged
 as `share/gsperformance/libc-symbols/<build-id>.tsv`. The table is built by
 `packaging/linux/build-libc-symbols.py` from Debian's `libc6-dbg` for the
 builder image's libc6, as `packaging/linux/libc-symbols.json` pins it.
@@ -53,8 +52,10 @@ glibc is LGPL-2.1-or-later, so its Debian source package (`.dsc`, orig and
 debian tarballs, each pinned by SHA-256 and size) goes into the
 corresponding-source archive. It is never reference-only. The record keeps
 v0.1.12's SDK lock, patches and symbolizer. The bound `package-stage.sh`
-digest changes because that script now stages the table. The v0.1.12
-manifest stays byte-identical.
+digest changes because that script now stages the table. Historical v0.1.7
+through v0.1.12 manifests remain byte-identical; a test pins v0.1.12's by
+SHA-256. See the [v0.1.13 release notes](releases/v0.1.13.md) for feature
+scope and limitations.
 
 In CI, the CSD review phase builds the table inside the review image and
 requires it to be the record's (`libcSymbols.table`, SHA-256 and size).
