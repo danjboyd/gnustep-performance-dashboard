@@ -321,6 +321,136 @@ def check_symbolizer_record(manifest_path, record):
             "noticeCount": len(notices)}
 
 
+# The packaged table of glibc's unexported functions (packaging/linux/libc-symbols.json).
+# Its staged layout: share/gsperformance/libc-symbols/<build-id>.tsv (the only
+# file there), metadata/libc-symbols-recipe.json (the recipe, verbatim),
+# metadata/libc-symbols-build-receipt.json and the recipe's notice under
+# metadata/licenses/libc-symbols/.
+LIBC_SYMBOLS_RECIPE = "packaging/linux/libc-symbols.json"
+STAGED_LIBC_SYMBOLS_DIR = "share/gsperformance/libc-symbols"
+STAGED_LIBC_SYMBOLS_RECIPE = "metadata/libc-symbols-recipe.json"
+STAGED_LIBC_SYMBOLS_RECEIPT = "metadata/libc-symbols-build-receipt.json"
+STAGED_LIBC_SYMBOLS_NOTICES = "metadata/licenses/libc-symbols"
+
+
+def libc_symbols_staged_files(recipe):
+    """Every path package-stage.sh stages for the libc symbol table, in order."""
+    return [STAGED_LIBC_SYMBOLS_DIR + "/" + recipe["buildId"] + ".tsv", STAGED_LIBC_SYMBOLS_RECIPE,
+            STAGED_LIBC_SYMBOLS_RECEIPT, STAGED_LIBC_SYMBOLS_NOTICES + "/" + Path(recipe["notice"]["path"]).name]
+
+
+def elf_build_id(path):
+    output = subprocess.run(["readelf", "-n", str(path)], check=True, text=True, capture_output=True,
+                            timeout=20).stdout
+    match = re.search(r"Build ID: ([0-9a-f]+)", output)
+    return match[1] if match else None
+
+
+def check_libc_symbols(stage, container_inputs=None, libc=None):
+    """Static gate for the staged libc symbol table: the recipe is the
+    repository's, the table is the receipt's (by SHA-256 and size) and
+    carries the recipe's build-id and package, the notice is the recipe's,
+    and nothing else is in the table directory.  With container_inputs, the
+    builder image's libc6 version must be the recipe's; with libc, that
+    file's build-id must be the recipe's (the table names that build)."""
+    stage = Path(stage).resolve(strict=True)
+    root = Path(__file__).resolve().parents[1]
+    recipe_path = inside(stage, stage / STAGED_LIBC_SYMBOLS_RECIPE)
+    require(recipe_path.read_bytes() == (root / LIBC_SYMBOLS_RECIPE).read_bytes(),
+            "staged libc-symbols recipe differs from the repository's")
+    recipe = json.loads(recipe_path.read_text())
+    require(recipe.get("schemaVersion") == 1 and recipe.get("kind") == "pd-libc-symbols-recipe",
+            "libc-symbols recipe format mismatch")
+    build_id = recipe["buildId"]
+    require(re.fullmatch("[0-9a-f]{40}", build_id) is not None, "libc-symbols recipe build-id malformed")
+    source = recipe["source"]
+    require(source.get("referenceOnly") is False and source.get("files")
+            and all(re.fullmatch("[0-9a-f]{64}", f.get("sha256", "")) and isinstance(f.get("size"), int)
+                    for f in source["files"]),
+            "libc-symbols recipe must pin its glibc source files for the corresponding-source archive")
+    receipt = json.loads(inside(stage, stage / STAGED_LIBC_SYMBOLS_RECEIPT).read_text())
+    require(receipt.get("schemaVersion") == 1 and receipt.get("kind") == "pd-libc-symbols-build-receipt",
+            "libc-symbols build receipt format mismatch")
+    require(receipt["recipe"]["sha256"] == digest(recipe_path), "libc-symbols build receipt is for another recipe")
+    require(receipt["deb"]["sha256"] == recipe["package"]["sha256"]
+            and receipt["deb"]["size"] == recipe["package"]["size"],
+            "libc-symbols build receipt's .deb differs from the recipe's")
+    require(receipt["debugFile"]["buildId"] == build_id and receipt["libc"]["buildId"] == build_id,
+            "libc-symbols build receipt's build-ids differ from the recipe's")
+    directory = stage / STAGED_LIBC_SYMBOLS_DIR
+    entries = sorted(p.name for p in directory.iterdir()) if directory.is_dir() else []
+    require(entries == [build_id + ".tsv"],
+            "share/gsperformance/libc-symbols must hold exactly %s.tsv, found %s" % (build_id, entries))
+    table = inside(stage, directory / (build_id + ".tsv"))
+    require(table.is_file() and not table.is_symlink(), "staged libc symbol table is not a regular file")
+    require(receipt["table"]["sha256"] == digest(table) and receipt["table"]["size"] == table.stat().st_size,
+            "staged libc symbol table differs from the build receipt's")
+    header = {}
+    rows = 0
+    for line in table.read_text().splitlines():
+        if line.startswith("# "):
+            key, _, value = line[2:].partition(" ")
+            header[key] = value
+        elif line:
+            require(re.fullmatch(r"[0-9a-f]+ [0-9a-f]+ \S+", line) is not None,
+                    "libc symbol table row malformed: %r" % line[:80])
+            rows += 1
+    require(header.get("build-id") == build_id and header.get("soname") == recipe["soname"]
+            and header.get("package") == "%s %s" % (recipe["package"]["name"], recipe["package"]["version"])
+            and header.get("deb-sha256") == recipe["package"]["sha256"],
+            "libc symbol table header differs from the recipe")
+    require(rows == receipt["table"]["rows"] and rows > 0, "libc symbol table row count differs from the receipt")
+    notice = inside(stage, stage / STAGED_LIBC_SYMBOLS_NOTICES / Path(recipe["notice"]["path"]).name)
+    verified_digest(notice, recipe["notice"]["sha256"], "libc-symbols notice")
+    result = {"buildId": build_id, "tableSHA256": receipt["table"]["sha256"], "rows": rows}
+    if container_inputs is not None:
+        packages = json.loads(Path(container_inputs).read_text())["distributionPackages"]
+        versions = [line.split("\t", 1)[1] for line in packages if line.split("\t", 1)[0] == "libc6:amd64"]
+        require(versions == [recipe["libc6Version"]],
+                "builder image libc6 %s is not the recipe's %s" % (versions, recipe["libc6Version"]))
+        result["imageLibc6"] = versions[0]
+    if libc is not None:
+        found = elf_build_id(libc)
+        require(found == build_id, "%s has build-id %s, the table is for %s" % (libc, found, build_id))
+        result["imageLibcBuildId"] = found
+    return result
+
+
+def check_libc_symbols_record(manifest_path, record):
+    """The review record's libc symbol table inputs: the recipe and its notice
+    (each by SHA-256), the libc build, the libc6-dbg .deb and the glibc source
+    files the recipe pins (equal to the recipe's), the table the reviewed
+    build gave, and the staged file list.  Static: nothing is built or run."""
+    base = manifest_path.parent
+    require(record["recipe"]["path"] == Path(LIBC_SYMBOLS_RECIPE).name,
+            "review libc-symbols recipe is not the application's")
+    recipe_path = inside(base, base / record["recipe"]["path"])
+    verified_digest(recipe_path, record["recipe"]["sha256"], "review libc-symbols recipe")
+    recipe = json.loads(recipe_path.read_text())
+    require(recipe.get("schemaVersion") == 1 and recipe.get("kind") == "pd-libc-symbols-recipe",
+            "review libc-symbols recipe format mismatch")
+    require(record["notice"] == recipe["notice"], "review libc-symbols notice differs from the recipe's")
+    verified_digest(inside(base, base / record["notice"]["path"]), record["notice"]["sha256"],
+                    "review libc-symbols notice")
+    require(record["buildId"] == recipe["buildId"] and record["libc6Version"] == recipe["libc6Version"],
+            "review libc-symbols libc build differs from the recipe's")
+    package = {key: recipe["package"][key] for key in ("file", "sha256", "size")}
+    require(record["package"] == package, "review libc-symbols .deb differs from the recipe's")
+    source = recipe["source"]
+    require(source.get("referenceOnly") is False and source["license"] not in REFERENCE_ONLY_LICENSES
+            and record["sourceFiles"] == [{key: f[key] for key in ("file", "sha256", "size")} for f in source["files"]]
+            and len(record["sourceFiles"]) == 3,
+            "review libc-symbols source files differ from the recipe's, or are not included")
+    table = record["table"]
+    require(re.fullmatch("[0-9a-f]{64}", table["sha256"]) is not None
+            and all(isinstance(table[key], int) and table[key] > 0 for key in ("size", "rows")),
+            "review libc-symbols table needs its SHA-256, size and rows")
+    require(record["stagedFiles"] == libc_symbols_staged_files(recipe),
+            "review libc-symbols staged files differ from package-stage.sh's")
+    return {"recipeSHA256": record["recipe"]["sha256"], "buildId": recipe["buildId"],
+            "tableSHA256": table["sha256"], "sourceFiles": len(record["sourceFiles"])}
+
+
 def check_review_inputs(manifest_path):
     manifest_path = Path(manifest_path).resolve(strict=True)
     root = Path(__file__).resolve().parents[1]
@@ -369,9 +499,11 @@ def check_review_inputs(manifest_path):
             and "libXft.so.2" not in policy["expectedNeeded"]
             and "libXt.so.6" not in policy["expectedNeeded"], "backend dependency baseline is not exact retained plus XFixes")
     symbolizer = check_symbolizer_record(manifest_path, manifest["symbolizer"]) if "symbolizer" in manifest else None
+    libc_symbols = (check_libc_symbols_record(manifest_path, manifest["libcSymbols"])
+                    if "libcSymbols" in manifest else None)
     return {"lockSHA256": lock_sha, "reviewInputsSHA256": digest(manifest_path),
             "sdkPatchCount": len(order), "applicationPatchCount": len(application),
-            "symbolizer": symbolizer,
+            "symbolizer": symbolizer, "libcSymbols": libc_symbols,
             "scope": "combined source input identities only; no build/runtime qualification"}
 
 
@@ -396,6 +528,10 @@ def main():
     stage.add_argument("stage")
     symbolizer = commands.add_parser("symbolizer")
     symbolizer.add_argument("stage")
+    libc_symbols = commands.add_parser("libc-symbols")
+    libc_symbols.add_argument("stage")
+    libc_symbols.add_argument("--container-inputs")
+    libc_symbols.add_argument("--libc")
     inputs = commands.add_parser("inputs")
     for name in ("lock", "sdk", "backend", "backend-sha256", "theme", "theme-sha256", "theme-receipt"):
         inputs.add_argument("--" + name, required=True)
@@ -411,6 +547,8 @@ def main():
             result = check_staged(args.stage)
         elif args.command == "symbolizer":
             result = check_symbolizer(args.stage)
+        elif args.command == "libc-symbols":
+            result = check_libc_symbols(args.stage, args.container_inputs, args.libc)
         elif args.command == "inputs":
             result = check_inputs(args)
         elif args.command == "review-inputs":

@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory(prefix='pd-libc-symbols-') as temp:
                   buildId=bid, libc6Version='1.0-1',
                   package=dict(name='libfake-dbg', version='1.0-1', debianArch='amd64', file=deb.name,
                                sha256=sha(deb), size=deb.stat().st_size, fallbackURL='https://invalid/none'),
-                  source=dict(name='fake', version='1.0-1', license='LGPL-2.1-or-later', referenceOnly=True))
+                  source=dict(name='fake', version='1.0-1', license='LGPL-2.1-or-later', referenceOnly=False))
     recipe_path = temp / 'recipe.json'
     recipe_path.write_text(json.dumps(recipe))
 

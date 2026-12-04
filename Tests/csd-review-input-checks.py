@@ -34,6 +34,8 @@ class ReviewChecks(unittest.TestCase):
                          '868e3cc0df5e2a7ef8c27d4df120b5c099e9d022e9326f483ce5d9b983e2f554')
         self.assertEqual(hashlib.sha256((ROOT / 'packaging/linux/v0111-review-inputs.json').read_bytes()).hexdigest(),
                          'ef61f2fac8fac00e0485976ad5389724bb9e6f96b98b1b3b521106d2b6d34d5b')
+        self.assertEqual(hashlib.sha256((ROOT / 'packaging/linux/v0112-review-inputs.json').read_bytes()).hexdigest(),
+                         'd6b9ff9ba442a01b41412ad4863782667d51310f7955f1a16645f015426f4291')
 
     def test_v018_record_is_unchanged_and_v019_retains_its_inputs(self):
         previous = ROOT / 'packaging/linux/v018-review-inputs.json'
@@ -56,16 +58,31 @@ class ReviewChecks(unittest.TestCase):
     def test_v0112_retains_the_v0111_inputs_apart_from_the_symbolizer(self):
         old = json.loads((ROOT / 'packaging/linux/v0111-review-inputs.json').read_text())
         current = json.loads((ROOT / 'packaging/linux/v0112-review-inputs.json').read_text())
-        # package-stage.sh changes only to stage the symbolizer, so its bound
-        # digest is the one that may differ, and must be the current file's.
-        self.assertEqual(current['applicationPatches'][0]['appliedSource']['sha256'],
-                         hashlib.sha256((ROOT / 'scripts/package-stage.sh').read_bytes()).hexdigest())
+        # package-stage.sh changed only to stage the symbolizer, so its bound
+        # digest is the one that may differ.
         self.assertIn('symbolizer', current)
         for record in (old, current):
             record.pop('note')
             record.pop('applicationReview')
             record['applicationPatches'][0]['appliedSource'].pop('sha256')
         current.pop('symbolizer')
+        self.assertEqual(current, old)
+
+    def test_v0113_retains_the_v0112_inputs_apart_from_the_libc_symbols(self):
+        self.assertEqual(ACTIVE_REVIEW, 'packaging/linux/v0113-review-inputs.json')
+        old = json.loads((ROOT / 'packaging/linux/v0112-review-inputs.json').read_text())
+        current = json.loads((ROOT / ACTIVE_REVIEW).read_text())
+        # package-stage.sh changes only to stage the libc symbol table, so its
+        # bound digest is the one that may differ, and must be the current file's.
+        self.assertEqual(current['applicationPatches'][0]['appliedSource']['sha256'],
+                         hashlib.sha256((ROOT / 'scripts/package-stage.sh').read_bytes()).hexdigest())
+        self.assertEqual(current['reviewedPatchCount'], 17)
+        self.assertIn('libcSymbols', current)
+        for record in (old, current):
+            record.pop('note')
+            record.pop('applicationReview')
+            record['applicationPatches'][0]['appliedSource'].pop('sha256')
+        current.pop('libcSymbols')
         self.assertEqual(current, old)
 
     def setUp(self):
@@ -163,6 +180,45 @@ class ReviewChecks(unittest.TestCase):
         # A notice whose bytes changed under an unchanged record.
         self.update_manifest(lambda value: value.update(symbolizer=record))
         (self.inputs / record["notices"][0]["path"]).write_text("changed")
+        with self.assertRaisesRegex(ValueError, "notice"):
+            check.check_review_inputs(self.manifest)
+
+    def test_libc_symbols_record_binds_recipe_notice_packages_table_and_layout(self):
+        record = json.loads(self.manifest.read_text())["libcSymbols"]
+        result = check.check_review_inputs(self.manifest)["libcSymbols"]
+        self.assertEqual((result["tableSHA256"], result["sourceFiles"]), (record["table"]["sha256"], 3))
+        self.assertEqual(record["stagedFiles"][0], "share/gsperformance/libc-symbols/" + record["buildId"] + ".tsv")
+        mutations = [
+            ("recipe SHA-256 mismatch", lambda r: r["recipe"].update(sha256="0" * 64)),
+            ("not the application's", lambda r: r["recipe"].update(path="llvm-symbolizer.json")),
+            ("notice differs", lambda r: r["notice"].update(sha256="0" * 64)),
+            ("libc build differs", lambda r: r.update(libc6Version="2.41-12+deb13u6")),
+            (".deb differs", lambda r: r["package"].update(size=1)),
+            ("source files differ", lambda r: r["sourceFiles"].pop()),
+            ("needs its SHA-256", lambda r: r["table"].update(rows=0)),
+            ("staged files differ", lambda r: r["stagedFiles"].pop()),
+        ]
+        for message, mutate in mutations:
+            with self.subTest(message=message):
+                changed = json.loads(json.dumps(record))
+                mutate(changed)
+                self.update_manifest(lambda value: value.update(libcSymbols=changed))
+                with self.assertRaisesRegex(ValueError, message):
+                    check.check_review_inputs(self.manifest)
+        # A recipe that marks the glibc source reference-only is refused, even
+        # with the record's digest updated to match.
+        self.update_manifest(lambda value: value.update(libcSymbols=record))
+        recipe_path = self.inputs / "libc-symbols.json"
+        recipe = json.loads(recipe_path.read_text())
+        recipe["source"]["referenceOnly"] = True
+        recipe_path.write_text(json.dumps(recipe))
+        self.update_manifest(lambda value: value["libcSymbols"]["recipe"].update(sha256=check.digest(recipe_path)))
+        with self.assertRaisesRegex(ValueError, "not included"):
+            check.check_review_inputs(self.manifest)
+        # The notice's bytes changed under an unchanged record.
+        recipe_path.write_bytes((ROOT / "packaging/linux/libc-symbols.json").read_bytes())
+        self.update_manifest(lambda value: value.update(libcSymbols=record))
+        (self.inputs / record["notice"]["path"]).write_text("changed")
         with self.assertRaisesRegex(ValueError, "notice"):
             check.check_review_inputs(self.manifest)
 

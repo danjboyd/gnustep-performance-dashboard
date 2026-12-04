@@ -86,7 +86,7 @@ def verify_distribution(directory, manifest):
     binaries = manifest['distributionBinaries']
     listed_packages = {line.split('\t')[1].strip() for line in
                        (directory / 'metadata/host-libraries.txt').read_text().splitlines() if '\t' in line}
-    shared = [item for item in binaries if 'staticIn' not in item]
+    shared = [item for item in binaries if 'staticIn' not in item and 'dataIn' not in item]
     policy.require(listed_packages and {item['package'] for item in shared} == listed_packages, 'distribution binary source inventory differs')
     receipt = directory / 'metadata' / PurePosixPath(package_check.STAGED_SYMBOLIZER_RECEIPT).name
     linked = json.loads(receipt.read_text())['staticLibraryPackages'] if receipt.exists() else {}
@@ -94,6 +94,17 @@ def verify_distribution(directory, manifest):
     policy.require(set(static) == set(linked) and all(item['version'] == linked[name]
                    and item['staticIn'] == package_check.STAGED_SYMBOLIZER for name, item in static.items()),
                    'statically linked Debian package inventory differs from the llvm-symbolizer build receipt')
+    recipe_path = directory / 'metadata' / PurePosixPath(package_check.STAGED_LIBC_SYMBOLS_RECIPE).name
+    recipe = json.loads(recipe_path.read_text()) if recipe_path.exists() else None
+    data = [item for item in binaries if 'dataIn' in item]
+    policy.require(data == ([dict(package=recipe['package']['name'], version=recipe['package']['version'],
+                                  source=recipe['source']['name'], revision=recipe['source']['version'],
+                                  dataIn=package_check.libc_symbols_staged_files(recipe)[0])] if recipe else []),
+                   'libc symbol table package inventory differs from its recipe')
+    for pin in recipe['source']['files'] if recipe else []:
+        file = member_path(directory, 'debian/' + pin['file'])
+        policy.require(file.stat().st_size == pin['size'] and policy.sha(file) == pin['sha256'],
+                       'glibc source differs from the libc-symbols recipe: ' + pin['file'])
     expected = {(item['name'], item['revision']) for item in manifest['distributionSources']}
     policy.require({(item['source'], item['revision']) for item in binaries} == expected, 'distribution source mapping differs')
     found = set()
@@ -211,6 +222,11 @@ def verify_tree(directory, commit, expected_lock_sha):
             raw = app.extractfile('PerformanceDashboard/' + patch['applicationPath']).read()
             policy.require(hashlib.sha256(raw).hexdigest() == patch['sha256'], 'application archive omits/differs patch')
         reference_count = verify_references(directory, manifest, app)
+        recipe = directory / 'metadata' / PurePosixPath(package_check.STAGED_LIBC_SYMBOLS_RECIPE).name
+        if recipe.exists():
+            reviewed = app.extractfile('PerformanceDashboard/' + package_check.LIBC_SYMBOLS_RECIPE).read()
+            policy.require(policy.sha(recipe) == hashlib.sha256(reviewed).hexdigest(),
+                           'libc-symbols recipe differs from the application')
     verify_distribution(directory, manifest)
     sums = {}
     for line in (directory / 'SHA256SUMS').read_text().splitlines():

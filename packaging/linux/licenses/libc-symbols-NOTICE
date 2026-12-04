@@ -1,0 +1,18 @@
+share/gsperformance/libc-symbols/<build-id>.tsv
+
+This file lists function names, offsets and sizes taken from the symbol
+table of the GNU C Library (glibc) as built by Debian: the libc6-dbg
+package, version 2.41-12+deb13u5, for libc.so.6 with the build-id in the
+file name. It contains no glibc code. PerformanceDashboard reads it to
+name frames inside that exact libc build when no debug symbols are
+installed on the profiling host.
+
+The GNU C Library is free software, licensed under the GNU Lesser General
+Public License, version 2.1 or (at your option) any later version
+(LGPL-2.1-or-later). Its source is the Debian source package "glibc",
+version 2.41-12+deb13u5 (glibc_2.41-12+deb13u5.dsc, glibc_2.41.orig.tar.xz
+and glibc_2.41-12+deb13u5.debian.tar.xz), which is included in this
+release's corresponding-source archive. The recipe that names the exact
+binary and source packages and their SHA-256 is
+metadata/libc-symbols-recipe.json, and the build receipt is
+metadata/libc-symbols-build-receipt.json.

@@ -36,6 +36,23 @@ cleanup. The release inventory remains the seven-file Linux x86_64 set. Linux
 aarch64 is CLI/agent-only and does not imply an aarch64 AppImage. See the
 [v0.1.12 release notes](releases/v0.1.12.md) for feature scope and limitations.
 
+v0.1.13 selects `packaging/linux/v0113-review-inputs.json` in `csd-ci-inputs.json`.
+It adds one packaging input, the table of glibc's unexported functions staged
+as `share/gsperformance/libc-symbols/<build-id>.tsv`. The table is built by
+`packaging/linux/build-libc-symbols.py` from Debian's `libc6-dbg` for the
+builder image's libc6, as `packaging/linux/libc-symbols.json` pins it.
+`package-stage.sh` stages the table when `PD_LIBC_SYMBOLS_DIR` is set, and
+`check-csd-package.py libc-symbols` gates it. With `--container-inputs` and
+`--libc`, the gate also requires the image's libc6 version and libc.so.6
+build-id to be the recipe's. The record's `libcSymbols` entry binds the
+recipe, notice, `.deb`, glibc source files, table digest and staged files.
+glibc is LGPL-2.1-or-later, so its Debian source package (`.dsc`, orig and
+debian tarballs, each pinned by SHA-256 and size) goes into the
+corresponding-source archive. It is never reference-only. The record keeps
+v0.1.12's SDK lock, patches and symbolizer. The bound `package-stage.sh`
+digest changes because that script now stages the table. The v0.1.12
+manifest stays byte-identical.
+
 The v0.1.8 welcome-window work adds the pinned `gnustep-trellis` checkout from
 `packaging/release-inputs.json`. `package-build.sh` builds it separately with
 ARC and `hot_reload=no`, and writes a receipt for both shared libraries.

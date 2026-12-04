@@ -397,5 +397,97 @@ class SymbolizerBuildScriptChecks(unittest.TestCase):
         run.assert_not_called()
 
 
+class LibcSymbolsGate(unittest.TestCase):
+    """The staged libc symbol table: recipe, receipt, table, notice and the d5 image binding (synthetic)."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="pd-libc-symbols-unit-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.stage = self.root / "stage"
+        self.recipe_source = ROOT / check.LIBC_SYMBOLS_RECIPE
+        self.recipe = json.loads(self.recipe_source.read_text())
+        self.id = self.recipe["buildId"]
+        package = self.recipe["package"]
+        table, recipe, receipt, notice = (self.stage / p for p in check.libc_symbols_staged_files(self.recipe))
+        for path in (table, recipe, notice):
+            path.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_bytes(self.recipe_source.read_bytes())
+        notice.write_bytes((self.recipe_source.parent / self.recipe["notice"]["path"]).read_bytes())
+        self.table = table
+        self.receipt_path = receipt
+        self.write_table(["# build-id " + self.id, "# soname libc.so.6", "# arch x86_64",
+                          "# package %s %s" % (package["name"], package["version"]),
+                          "# deb-sha256 " + package["sha256"], "8a2c0 2a __syscall_cancel_arch",
+                          "9e9f0 2d0 start_thread"])
+        self.inputs = self.root / "container-inputs.json"
+        self.inputs.write_text(json.dumps({"distributionPackages": [
+            "libc-bin\t" + self.recipe["libc6Version"], "libc6:amd64\t" + self.recipe["libc6Version"]]}))
+
+    def write_table(self, lines, receipt=True):
+        self.table.write_text("\n".join(lines) + "\n")
+        if receipt:
+            package = self.recipe["package"]
+            self.receipt = {
+                "schemaVersion": 1, "kind": "pd-libc-symbols-build-receipt",
+                "recipe": {"path": check.LIBC_SYMBOLS_RECIPE, "sha256": check.digest(self.recipe_source)},
+                "deb": {"file": package["file"], "size": package["size"], "sha256": package["sha256"]},
+                "debugFile": {"buildId": self.id}, "libc": {"buildId": self.id},
+                "table": {"sha256": check.digest(self.table), "size": self.table.stat().st_size,
+                          "rows": sum(1 for l in lines if not l.startswith("#"))}}
+            self.write_receipt()
+
+    def write_receipt(self):
+        self.receipt_path.write_text(json.dumps(self.receipt))
+
+    def gate(self, build_id=None, **kwargs):
+        with patch.object(check, "elf_build_id", return_value=build_id or self.id):
+            return check.check_libc_symbols(self.stage, **kwargs)
+
+    def test_repository_recipe_includes_its_source(self):
+        source = self.recipe["source"]
+        self.assertIs(source["referenceOnly"], False)
+        suffixes = (".dsc", ".orig.tar.xz", ".debian.tar.xz")
+        self.assertEqual(sorted(next(x for x in suffixes if f["file"].endswith(x)) for f in source["files"]),
+                         sorted(suffixes))
+        self.assertNotIn(source["license"], check.REFERENCE_ONLY_LICENSES)
+        self.assertEqual(self.recipe["libc6Version"], self.recipe["package"]["version"])
+
+    def test_staged_gate_accepts_the_receipts_table_and_the_image(self):
+        result = self.gate(container_inputs=self.inputs, libc="/lib/libc.so.6")
+        self.assertEqual((result["rows"], result["imageLibc6"], result["imageLibcBuildId"]),
+                         (2, self.recipe["libc6Version"], self.id))
+
+    def test_staged_gate_fails_closed(self):
+        cases = {
+            "differs from the repository": lambda: (self.stage / check.STAGED_LIBC_SYMBOLS_RECIPE).write_text("{}"),
+            "differs from the build receipt": lambda: self.table.write_text(self.table.read_text() + "1 1 x\n"),
+            "header differs from the recipe": lambda: self.write_table(["# build-id " + self.id, "1 1 x"]),
+            "row malformed": lambda: self.write_table(self.table.read_text().splitlines() + ["junk"]),
+            "must hold exactly": lambda: (self.stage / check.STAGED_LIBC_SYMBOLS_DIR / ("0" * 40 + ".tsv")).write_text(""),
+            "another recipe": lambda: (self.receipt["recipe"].update(sha256="0" * 64), self.write_receipt()),
+            "differs from the recipe's": lambda: (self.receipt["deb"].update(size=1), self.write_receipt()),
+            "notice SHA-256 mismatch": lambda: self.stage.joinpath(check.libc_symbols_staged_files(self.recipe)[3])
+                                                         .write_text("x"),
+        }
+        for message, damage in cases.items():
+            with self.subTest(message=message):
+                self.setUp()
+                damage()
+                with self.assertRaisesRegex((ValueError, FileNotFoundError), message):
+                    self.gate()
+
+    def test_image_must_be_the_recipes(self):
+        newer = self.recipe["libc6Version"].replace("deb13u5", "deb13u6")
+        self.inputs.write_text(json.dumps({"distributionPackages": ["libc6:amd64\t" + newer]}))
+        with self.assertRaisesRegex(ValueError, "is not the recipe's"):
+            self.gate(container_inputs=self.inputs)
+        self.inputs.write_text(json.dumps({"distributionPackages": ["libc6\t" + self.recipe["libc6Version"]]}))
+        with self.assertRaisesRegex(ValueError, "is not the recipe's"):
+            self.gate(container_inputs=self.inputs)
+        with self.assertRaisesRegex(ValueError, "the table is for"):
+            self.gate(build_id="f" * 40, libc="/lib/libc.so.6")
+
+
 if __name__ == "__main__":
     unittest.main()

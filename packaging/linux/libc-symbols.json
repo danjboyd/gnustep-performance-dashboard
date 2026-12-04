@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "pd-libc-symbols-recipe",
-  "note": "A build-id-keyed table of glibc's unexported functions, so the symbolicator names frames such as __syscall_cancel_arch and start_thread offline. Built at package time by packaging/linux/build-libc-symbols.py from the distribution's libc6-dbg for the libc6 pinned in the CSD builder image (container-inputs distributionPackages libc6:amd64), and staged as usr/share/gsperformance/libc-symbols/<build-id>.tsv. The table holds symbol names, offsets and sizes derived from glibc (LGPL-2.1-or-later); the corresponding-source record references the Debian glibc source package, not its bytes.",
+  "note": "A build-id-keyed table of glibc's unexported functions, so the symbolicator names frames such as __syscall_cancel_arch and start_thread offline. Built at package time by packaging/linux/build-libc-symbols.py from the distribution's libc6-dbg for the libc6 pinned in the CSD builder image (container-inputs distributionPackages libc6:amd64), and staged as usr/share/gsperformance/libc-symbols/<build-id>.tsv. The table holds symbol names, offsets and sizes derived from glibc (LGPL-2.1-or-later); the Debian glibc source package it was built from (.dsc, orig and debian tarballs, pinned below) goes into the release's corresponding-source archive.",
   "arch": "x86_64",
   "soname": "libc.so.6",
   "buildId": "93f70d1a8ae34f8e63c223f1500327fbd717f871",
@@ -19,7 +19,17 @@
     "name": "glibc",
     "version": "2.41-12+deb13u5",
     "license": "LGPL-2.1-or-later",
-    "referenceOnly": true
+    "referenceOnly": false,
+    "fetch": "apt-get source --download-only glibc=<version> inside the builder image, else each file's fallbackURL; size and sha256 must be these",
+    "files": [
+      {"file": "glibc_2.41-12+deb13u5.dsc", "sha256": "eba607a62d96947f8b7dbef8606d2e0c87f115393105bcf0f5bc1cee882a1e63", "size": 7576, "fallbackURL": "https://snapshot.debian.org/archive/debian/20261114T144101Z/pool/main/g/glibc/glibc_2.41-12+deb13u5.dsc"},
+      {"file": "glibc_2.41.orig.tar.xz", "sha256": "f24aa441021121a79266f0d75242706cab8843a47901fefe74527491807f1998", "size": 20323540, "fallbackURL": "https://snapshot.debian.org/archive/debian/20261114T144101Z/pool/main/g/glibc/glibc_2.41.orig.tar.xz"},
+      {"file": "glibc_2.41-12+deb13u5.debian.tar.xz", "sha256": "9f2cc9eaafec40954c7120e593376d6c964f531d596005529409dbaffdba16a6", "size": 522972, "fallbackURL": "https://snapshot.debian.org/archive/debian/20261114T144101Z/pool/main/g/glibc/glibc_2.41-12+deb13u5.debian.tar.xz"}
+    ]
+  },
+  "notice": {
+    "path": "licenses/libc-symbols-NOTICE",
+    "sha256": "c4eedaf24a03ad9ef90037816d107530fce43cf413f17cde9413dae2470f7b2b"
   },
   "table": {
     "subtract": "a .symtab FUNC/IFUNC symbol is left out when its name is in libc.so.6's .dynsym or its start is a .dynsym FUNC/IFUNC start",

@@ -222,7 +222,8 @@ class CSDCIChecks(unittest.TestCase):
             recipe = repo / 'packaging/linux/llvm-symbolizer.json'
             shutil.copy2(ROOT / 'packaging/linux/llvm-symbolizer.json', recipe)
             shutil.copy2(ROOT / 'packaging/linux/csd-ci-inputs.json', repo / 'packaging/linux/csd-ci-inputs.json')
-            reviewed = json.loads((ROOT / 'packaging/linux/v0112-review-inputs.json').read_text())
+            active = json.loads((ROOT / 'packaging/linux/csd-ci-inputs.json').read_text())['reviewInputs']
+            reviewed = json.loads((ROOT / active).read_text())
             def build(content):
                 (out / 'llvm-symbolizer').write_bytes(content)
                 (out / 'build-receipt.json').write_text(json.dumps(dict(
@@ -233,7 +234,7 @@ class CSDCIChecks(unittest.TestCase):
             content = b'reviewed symbolizer'
             reviewed['symbolizer']['buildReceipt'].update(outputSHA256=hashlib.sha256(content).hexdigest(),
                                                           outputSize=len(content))
-            (repo / 'packaging/linux/v0112-review-inputs.json').write_text(json.dumps(reviewed))
+            (repo / active).write_text(json.dumps(reviewed))
             self.assertEqual(build(content).returncode, 0)
             result = build(b'another build')
             self.assertNotEqual(result.returncode, 0)

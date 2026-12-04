@@ -145,6 +145,45 @@ def symbolizer_static_packages(stage):
     return packages
 
 
+def libc_symbols_packages(stage):
+    """The libc6-dbg package the staged libc symbol table was derived from.
+
+    Its glibc source is included, as the recipe pins it: the table is made
+    from glibc's (LGPL-2.1-or-later) debug symbols, so it is never
+    reference-only."""
+    receipt = stage / check.STAGED_LIBC_SYMBOLS_RECEIPT
+    if not receipt.exists():
+        check.require(not (stage / check.STAGED_LIBC_SYMBOLS_DIR).exists(),
+                      "staged libc symbol table has no build receipt")
+        return []
+    recipe_path = stage / check.STAGED_LIBC_SYMBOLS_RECIPE
+    check.require(check.digest(recipe_path) == check.digest(root / check.LIBC_SYMBOLS_RECIPE),
+                  "staged libc-symbols recipe differs from the application's")
+    recipe = json.loads(recipe_path.read_text())
+    check.require(recipe["source"].get("referenceOnly") is False, "libc-symbols glibc source must be included")
+    return [dict(package=recipe["package"]["name"], version=recipe["package"]["version"],
+                 source=recipe["source"]["name"], revision=recipe["source"]["version"],
+                 dataIn=check.libc_symbols_staged_files(recipe)[0])]
+
+
+def fetch_libc_symbols_source(debian, stage):
+    """apt-get source (apt checks the signed archive chain), else each file's
+    snapshot.debian.org URL; every file's size and SHA-256 must be the recipe's."""
+    source = json.loads((stage / check.STAGED_LIBC_SYMBOLS_RECIPE).read_text())["source"]
+    try:
+        subprocess.run(["apt-get", "source", "--download-only", f"{source['name']}={source['version']}"],
+                       cwd=debian, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    for pin in source["files"]:
+        path = debian / pin["file"]
+        if not (path.is_file() and path.stat().st_size == pin["size"] and check.digest(path) == pin["sha256"]):
+            with urllib.request.urlopen(pin["fallbackURL"], timeout=300) as response, path.open("wb") as dest:
+                shutil.copyfileobj(response, dest)
+        check.require(path.stat().st_size == pin["size"] and check.digest(path) == pin["sha256"],
+                      pin["file"] + " is not the libc-symbols recipe's glibc source file")
+
+
 def evidence_module():
     spec = importlib.util.spec_from_file_location("csd_source_verifier", root / "scripts/verify-csd-sources.py")
     module = importlib.util.module_from_spec(spec)
@@ -174,6 +213,10 @@ def finish_evidence(custom, work, evidence):
     check.require(reference is not None, "custom CSD sources need the staged llvm-symbolizer and its build receipt")
     for name in (check.STAGED_SYMBOLIZER_RECIPE, check.STAGED_SYMBOLIZER_RECEIPT):
         shutil.copy2(stage / name, metadata / Path(name).name)
+    libc_symbols = libc_symbols_packages(stage)
+    if libc_symbols:
+        for name in (check.STAGED_LIBC_SYMBOLS_RECIPE, check.STAGED_LIBC_SYMBOLS_RECEIPT):
+            shutil.copy2(stage / name, metadata / Path(name).name)
     licenses = root / "dist/stage/metadata/licenses/host-libraries.txt"
     shutil.copytree(licenses.parent, work / "licenses")
     shutil.copy2(licenses, metadata / "host-libraries.txt")
@@ -182,6 +225,7 @@ def finish_evidence(custom, work, evidence):
         name, revision = subprocess.check_output(["dpkg-query", "-W", "-f=${source:Package}\t${source:Version}", package], text=True).split("\t")
         binaries.append(dict(package=package, source=name, revision=revision))
     binaries += symbolizer_static_packages(root / "dist/stage")
+    binaries += libc_symbols
     index = root / "packaging/linux/csd-v7/backports.json"
     index_file = "custom-sdk/csd-v7/backports.json"
     shutil.copy2(index, work / index_file)
@@ -283,8 +327,12 @@ def collect(args):
             "-f=${source:Package}\t${source:Version}", package], text=True).split("\t")
         sources.add((name, revision))
     sources |= {(item["source"], item["revision"]) for item in symbolizer_static_packages(root / "dist/stage")}
-    for name, revision in sorted(sources):
-        subprocess.run(["apt-get", "source", "--download-only", f"{name}={revision}"], cwd=debian, check=True)
+    pinned = {(item["source"], item["revision"]) for item in libc_symbols_packages(root / "dist/stage")}
+    for name, revision in sorted(sources | pinned):
+        if (name, revision) in pinned:
+            fetch_libc_symbols_source(debian, root / "dist/stage")
+        else:
+            subprocess.run(["apt-get", "source", "--download-only", f"{name}={revision}"], cwd=debian, check=True)
         records.append(dict(name=name, revision=revision, distribution="Debian"))
 
     subprocess.run(["git", "archive", "--format=tar", "--prefix=PerformanceDashboard/",
@@ -305,7 +353,9 @@ def collect(args):
     are in licenses/ and packaging/linux/llvm-symbolizer.json is the build recipe.
     Debian .dsc/orig/debian archives are the sources for
     the distribution libraries copied into the AppImage, and for zlib and zstd,
-    linked statically into llvm-symbolizer (dpkg-source -x FILE.dsc).
+    linked statically into llvm-symbolizer, and for glibc, whose debug symbols
+    (Debian's libc6-dbg) give share/gsperformance/libc-symbols/<build-id>.tsv
+    (dpkg-source -x FILE.dsc; packaging/linux/libc-symbols.json pins the files).
     See the adjacent binary provenance for compiler and installed package versions.
     Dependency licenses and copyright notices are preserved in their archives.
     """)

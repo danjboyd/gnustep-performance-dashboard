@@ -8,6 +8,7 @@ import io
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -352,6 +353,100 @@ class CSDSourceChecks(unittest.TestCase):
         self.assertEqual((result['gitSourceCount'], result['referenceSourceCount']), (15, 1))
         manifest = json.loads((work / 'sources.json').read_text())
         self.assertEqual(manifest['referenceSources'][0]['sha256'], symbolizer_receipt(recipe)['archive']['sha256'])
+
+    def libc_symbols_recipe(self):
+        """The application's libc-symbols recipe, its glibc source pinned to
+        synthetic Debian source files (a .dsc and the two archives it lists)."""
+        recipe = json.loads((ROOT / source.package_check.LIBC_SYMBOLS_RECIPE).read_text())
+        name, version = recipe['source']['name'], recipe['source']['version']
+        debian = self.tree / 'debian'
+        orig, delta = debian / (name + '_2.41.orig.tar.xz'), debian / (name + '_' + version + '.debian.tar.xz')
+        tiny_archive(orig)
+        delta.write_bytes(b'synthetic debian delta')
+        dsc = debian / (name + '_' + version + '.dsc')
+        dsc.write_text('Source: %s\nVersion: %s\nChecksums-Sha256:\n' % (name, version) + ''.join(
+            ' %s %d %s\n' % (source.policy.sha(f), f.stat().st_size, f.name) for f in (orig, delta)))
+        recipe['source']['files'] = [dict(file=f.name, sha256=source.policy.sha(f), size=f.stat().st_size,
+                                          fallbackURL='https://snapshot.invalid/' + f.name) for f in (dsc, orig, delta)]
+        target = self.project / source.package_check.LIBC_SYMBOLS_RECIPE
+        target.write_text(json.dumps(recipe, indent=2) + '\n')
+        with tarfile.open(self.tree / 'PerformanceDashboard.tar', 'w', format=tarfile.PAX_FORMAT,
+                          pax_headers={'comment': COMMIT}) as archive:
+            for file in self.project.rglob('*'):
+                if file.is_file():
+                    archive.add(file, arcname='PerformanceDashboard/' + str(file.relative_to(self.project)))
+        return recipe, target
+
+    def add_libc_symbols(self):
+        recipe, target = self.libc_symbols_recipe()
+        shutil.copy2(target, self.tree / 'metadata/libc-symbols-recipe.json')
+        (self.tree / 'metadata/libc-symbols-build-receipt.json').write_text('{}')
+        self.manifest['distributionBinaries'].append(dict(
+            package='libc6-dbg', version=recipe['package']['version'], source='glibc',
+            revision=recipe['source']['version'], dataIn=source.package_check.libc_symbols_staged_files(recipe)[0]))
+        self.manifest['distributionSources'] = [dict(name=n, revision=r) for n, r in sorted(
+            {(item['source'], item['revision']) for item in self.manifest['distributionBinaries']})]
+        self.save()
+        return recipe
+
+    def test_glibc_source_for_the_libc_symbol_table_is_included_as_pinned(self):
+        recipe = self.add_libc_symbols()
+        self.verify()
+        self.assertIn(dict(name='glibc', revision='2.41-12+deb13u5'), self.manifest['distributionSources'])
+        dsc = self.tree / 'debian' / recipe['source']['files'][0]['file']
+        original = dsc.read_text()
+        dsc.write_text(original + '\n')
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'glibc source differs from the libc-symbols recipe'):
+            self.verify()
+        dsc.write_text(original)
+        binaries = self.manifest['distributionBinaries']
+        self.manifest['distributionBinaries'] = [item for item in binaries if 'dataIn' not in item]
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'package inventory differs from its recipe'):
+            self.verify()
+        self.manifest['distributionBinaries'] = binaries
+        metadata_recipe = self.tree / 'metadata/libc-symbols-recipe.json'
+        metadata_recipe.write_text(metadata_recipe.read_text() + ' ')
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'libc-symbols recipe differs from the application'):
+            self.verify()
+
+    def test_collector_fetches_the_pinned_glibc_source_and_refuses_other_bytes(self):
+        recipe, target = self.libc_symbols_recipe()
+        pins = {pin['file']: (self.tree / 'debian' / pin['file']).read_bytes() for pin in recipe['source']['files']}
+        stage = self.project / 'dist/stage'
+        with patch.object(collector, 'root', self.project):
+            self.assertEqual(collector.libc_symbols_packages(stage), [])
+            table = stage / source.package_check.STAGED_LIBC_SYMBOLS_DIR
+            table.mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, 'has no build receipt'):
+                collector.libc_symbols_packages(stage)
+            (stage / 'metadata').mkdir()
+            shutil.copy2(target, stage / source.package_check.STAGED_LIBC_SYMBOLS_RECIPE)
+            (stage / source.package_check.STAGED_LIBC_SYMBOLS_RECEIPT).write_text('{}')
+            self.assertEqual(collector.libc_symbols_packages(stage)[0]['source'], 'glibc')
+            served = []
+            def fetch(url, timeout=None):
+                served.append(url)
+                return io.BytesIO(pins[url.rsplit('/', 1)[1]])
+            debian = self.root / 'fetched'
+            debian.mkdir()
+            with patch.object(collector.subprocess, 'run', side_effect=subprocess.CalledProcessError(100, 'apt-get')), \
+                 patch.object(collector.urllib.request, 'urlopen', side_effect=fetch):
+                collector.fetch_libc_symbols_source(debian, stage)
+            self.assertEqual(sorted(p.name for p in debian.iterdir()), sorted(pins))
+            self.assertEqual(len(served), 3)
+            pins[recipe['source']['files'][1]['file']] += b'changed'
+            for file in debian.iterdir():
+                file.unlink()
+            with patch.object(collector.subprocess, 'run', side_effect=subprocess.CalledProcessError(100, 'apt-get')), \
+                 patch.object(collector.urllib.request, 'urlopen', side_effect=fetch), \
+                 self.assertRaisesRegex(ValueError, "is not the libc-symbols recipe's glibc source file"):
+                collector.fetch_libc_symbols_source(debian, stage)
+            (stage / source.package_check.STAGED_LIBC_SYMBOLS_RECIPE).write_text('{}')
+            with self.assertRaisesRegex(ValueError, "staged libc-symbols recipe differs"):
+                collector.libc_symbols_packages(stage)
 
     def test_runtime_auxiliary_declaration_and_archive_are_required(self):
         entries = self.manifest['gitSources']

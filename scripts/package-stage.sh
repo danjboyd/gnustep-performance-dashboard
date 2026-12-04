@@ -301,6 +301,23 @@ if [[ -n "${PD_LLVM_SYMBOLIZER_DIR:-}" ]]; then
   python3 "$repo_root/scripts/check-csd-package.py" symbolizer "$stage_root"
 fi
 
+# The table of glibc's unexported functions for the builder image's libc.so.6,
+# from packaging/linux/build-libc-symbols.py run with --output
+# "$PD_LIBC_SYMBOLS_DIR" --receipt "$PD_LIBC_SYMBOLS_DIR/build-receipt.json".
+# The symbolicator finds share/gsperformance/libc-symbols/<build-id>.tsv by
+# walking up from gstrace's directory.  Optional until the CSD path builds it.
+if [[ -n "${PD_LIBC_SYMBOLS_DIR:-}" ]]; then
+  libc_symbols_recipe="$repo_root/packaging/linux/libc-symbols.json"
+  libc_symbols_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["buildId"])' "$libc_symbols_recipe")"
+  libc_symbols_notice="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["notice"]["path"])' "$libc_symbols_recipe")"
+  mkdir -p "$stage_root/share/gsperformance/libc-symbols" "$licenses/libc-symbols"
+  install -m 0644 "$PD_LIBC_SYMBOLS_DIR/$libc_symbols_id.tsv" "$stage_root/share/gsperformance/libc-symbols/"
+  cp "$libc_symbols_recipe" "$stage_root/metadata/libc-symbols-recipe.json"
+  cp "$PD_LIBC_SYMBOLS_DIR/build-receipt.json" "$stage_root/metadata/libc-symbols-build-receipt.json"
+  cp "$repo_root/packaging/linux/$libc_symbols_notice" "$licenses/libc-symbols/"
+  python3 "$repo_root/scripts/check-csd-package.py" libc-symbols "$stage_root"
+fi
+
 # Static capability gate after the final library copies/stripping. Presence is
 # necessary, never a substitute for compositor and actual runtime tests.
 if [[ -n "${PD_CSD_TOOLCHAIN_LOCK:-}" ]]; then
