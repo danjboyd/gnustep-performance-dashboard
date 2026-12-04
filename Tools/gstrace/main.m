@@ -855,6 +855,13 @@ report_symbols(GSPProcess *process)
           row[@"buildID"] ? [NSString stringWithFormat: @" [build-id %@]", row[@"buildID"]]
             : [NSString stringWithFormat: @" [identity %@]", row[@"identityStatus"]]]);
       }
+  /* Frames a packaged table of unexported functions named (counted as
+     resolved above), by module and the source version it was built from.  */
+  for (NSDictionary *row in modules)
+    if ([row[@"tableNamed"] unsignedLongLongValue] > 0)
+      out([NSString stringWithFormat: @"    %@: %llu of %llu named from the packaged table (glibc %@)\n",
+        [row[@"path"] lastPathComponent], [row[@"tableNamed"] unsignedLongLongValue],
+        [row[@"frames"] unsignedLongLongValue], row[@"tableVersion"]]);
   uint64_t cpuFrames = [[summary objectForKey: @"cpuFrames"] unsignedLongLongValue];
   if (cpuFrames > 0)
     out([NSString stringWithFormat: @"  CPU-sample-weighted frames: %llu of %llu unresolved (weight %llu; wall samples excluded)\n",

@@ -659,6 +659,100 @@ NSString * const GSPSymbolicatorSourceLocationsDidChangeNotification = @"GSPSymb
 static atomic_bool asynchronousMainSourceLookup;
 static void (^sourceUnavailableHandler)(NSString *);
 
+/* A packaged table of one image's unexported functions (see
+   packaging/linux/build-libc-symbols.py): rows sorted by offset.  */
+@interface GSPPackagedSymbolTable : NSObject
+{
+@public
+  uint64_t *starts, *sizes;
+  NSUInteger count;
+  NSArray *names;
+  NSString *version;
+}
+@end
+
+@implementation GSPPackagedSymbolTable
+- (void) dealloc
+{
+  free(starts);
+  free(sizes);
+}
+
++ (GSPPackagedSymbolTable *) tableAtPath: (NSString *)path buildID: (NSString *)hex
+{
+  NSString *text = [NSString stringWithContentsOfFile: path encoding: NSUTF8StringEncoding error: NULL];
+  if (text == nil)
+    return nil;
+  NSArray *lines = [text componentsSeparatedByString: @"\n"];
+  GSPPackagedSymbolTable *table = [self new];
+  table->starts = calloc([lines count] + 1, sizeof(uint64_t));
+  table->sizes = calloc([lines count] + 1, sizeof(uint64_t));
+  if (table->starts == NULL || table->sizes == NULL)
+    return nil;
+  NSMutableArray *names = [NSMutableArray array];
+  BOOL identified = NO;
+  for (NSString *line in lines)
+    {
+      if ([line hasPrefix: @"# "])
+        {
+          NSArray *field = [[line substringFromIndex: 2] componentsSeparatedByString: @" "];
+          if ([field count] < 2)
+            continue;
+          if ([field[0] isEqual: @"build-id"])
+            identified = [field[1] isEqual: hex];
+          else if ([field[0] isEqual: @"glibc-source"])
+            table->version = field[1];
+          continue;
+        }
+      const char *row = [line UTF8String];
+      char *end = NULL;
+      if (*row == 0)
+        continue;
+      uint64_t start = strtoull(row, &end, 16);
+      if (end == row || *end != ' ')
+        return nil;
+      row = end + 1;
+      uint64_t size = strtoull(row, &end, 16);
+      if (end == row || *end != ' ' || end[1] == 0
+          || (table->count > 0 && start < table->starts[table->count - 1]))
+        return nil;
+      NSString *aliases = [NSString stringWithUTF8String: end + 1];
+      table->starts[table->count] = start;
+      table->sizes[table->count] = size;
+      table->count++;
+      [names addObject: [aliases componentsSeparatedByString: @"|"][0]];
+    }
+  if (!identified || table->count == 0)
+    return nil;
+  table->names = names;
+  return table;
+}
+
+- (NSDictionary *) symbolAt: (uint64_t)offset
+{
+  if (count == 0 || offset < starts[0])
+    return nil;
+  NSUInteger lo = 0, hi = count;
+  while (hi - lo > 1)
+    {
+      NSUInteger mid = (lo + hi) / 2;
+      if (starts[mid] <= offset)
+        lo = mid;
+      else
+        hi = mid;
+    }
+  /* A zero-size row names only its own start; when the last row at or
+     below the offset is one, the sized row before it may still hold it.  */
+  if (sizes[lo] == 0 && offset != starts[lo] && lo > 0)
+    lo--;
+  if (sizes[lo] ? offset - starts[lo] >= sizes[lo] : offset != starts[lo])
+    return nil;
+  return @{ @"name": names[lo], @"start": @(starts[lo]), @"version": version ?: @"" };
+}
+@end
+
+static NSMutableDictionary *packagedTables;
+
 @implementation GSPSymbolicator
 {
   __weak GSPProcess *_process;
@@ -991,6 +1085,97 @@ embeddedFallback(NSString *name, uint64_t address, GSPImage *image)
         (image.start >= image.base && offset >= image.start - image.base));
 }
 
+
++ (NSArray *) packagedSymbolTableDirectoriesForExecutable: (NSString *)executable
+                                              environment: (NSDictionary *)environment
+{
+  NSString *chosen = environment[@"GSP_LIBC_SYMBOLS"];
+  if ([chosen length])
+    return [chosen isAbsolutePath] ? @[chosen] : @[];
+  NSMutableArray *directories = [NSMutableArray array];
+  NSString *dir = [executable stringByDeletingLastPathComponent];
+  if (![dir isAbsolutePath])
+    return directories;
+  for (int up = 0; up < 3 && [dir length] > 1; up++)
+    {
+      dir = [dir stringByDeletingLastPathComponent];
+      [directories addObject: [dir stringByAppendingPathComponent: @"share/gsperformance/libc-symbols"]];
+    }
+  return directories;
+}
+
++ (NSDictionary *) packagedSymbolForBuildID: (NSData *)buildID offset: (uint64_t)offset
+                                directories: (NSArray *)directories
+{
+  if ([buildID length] == 0 || [directories count] == 0)
+    return nil;
+  NSString *hex = hex_string(buildID);
+  NSString *key = [[directories componentsJoinedByString: @"\n"] stringByAppendingFormat: @"\n%@", hex];
+  id table;
+  @synchronized (self)
+    {
+      if (packagedTables == nil)
+        packagedTables = [NSMutableDictionary new];
+      table = packagedTables[key];
+      if (table == nil)
+        {
+          for (NSString *dir in directories)
+            if ((table = [GSPPackagedSymbolTable tableAtPath:
+                          [dir stringByAppendingPathComponent: [hex stringByAppendingString: @".tsv"]]
+                                                      buildID: hex]) != nil)
+              break;
+          packagedTables[key] = table ?: [NSNull null];
+        }
+    }
+  return [table isKindOfClass: [GSPPackagedSymbolTable class]] ? [table symbolAt: offset] : nil;
+}
+
++ (NSArray *) packagedSymbolTableDirectories
+{
+  static NSArray *directories;
+  static NSString *chosen;
+  static BOOL looked;
+  const char *value = getenv("GSP_LIBC_SYMBOLS");
+  NSString *current = value ? [NSString stringWithUTF8String: value] : nil;
+  @synchronized (self)
+    {
+      if (!looked || !(current == chosen || [current isEqual: chosen]))
+        {
+          looked = YES;
+          chosen = current;
+          NSString *executable = nil;
+#if !defined(_WIN32)
+          char buffer[PATH_MAX];
+          ssize_t length = readlink("/proc/self/exe", buffer, sizeof buffer - 1);
+          if (length > 0)
+            executable = [[NSFileManager defaultManager]
+                           stringWithFileSystemRepresentation: buffer length: (NSUInteger)length];
+#endif
+          directories = [self packagedSymbolTableDirectoriesForExecutable: executable
+                                  environment: current ? @{ @"GSP_LIBC_SYMBOLS": current } : @{}];
+        }
+      return directories;
+    }
+}
+
+/* Name `sym` from the packaged table of its image, if it has one with a row
+   holding the address.  */
+static BOOL
+packagedName(GSPSymbol *sym, GSPImage *image, uint64_t address)
+{
+  if (image == nil || address < image.base || image.buildIDInvalid || image.identityAmbiguous)
+    return NO;
+  NSDictionary *row = [GSPSymbolicator packagedSymbolForBuildID: image.buildID offset: address - image.base
+                                                   directories: [GSPSymbolicator packagedSymbolTableDirectories]];
+  if (row == nil)
+    return NO;
+  sym.name = row[@"name"];
+  sym.start = [row[@"start"] unsignedLongLongValue] + image.base;
+  sym.tableVersion = [row[@"version"] length] ? row[@"version"] : @"unknown";
+  sym.isUnknown = NO;
+  return YES;
+}
+
 - (GSPSymbol *) symbolForAddress: (uint64_t)address
 {
   NSNumber *key = [NSNumber numberWithUnsignedLongLong: address];
@@ -1018,6 +1203,11 @@ embeddedFallback(NSString *name, uint64_t address, GSPImage *image)
         {
           name = saved;
           sym.isUnknown = embeddedFallback(name, address, image);
+          if (sym.isUnknown && packagedName(sym, image, address))
+            {
+              name = sym.name;
+              start = sym.start;
+            }
         }
     }
 
@@ -1067,6 +1257,11 @@ embeddedFallback(NSString *name, uint64_t address, GSPImage *image)
             name = [GSPSymbolicator demangle: [elf nameOf: es]];
           else if (es != NULL && es->size == 0 && es->start + image.base >= fabs_)
             name = [GSPSymbolicator demangle: [elf nameOf: es]];
+          else if (packagedName(sym, image, address))
+            {
+              name = sym.name;
+              start = sym.start;
+            }
           else
             {
               const elf_sym *nearest = [elf precedingExportedSymbol: fstart];
@@ -1093,6 +1288,11 @@ embeddedFallback(NSString *name, uint64_t address, GSPImage *image)
             }
           if (name == nil && es != NULL)
             name = [GSPSymbolicator demangle: [elf nameOf: es]];
+          if (name == nil && packagedName(sym, image, address))
+            {
+              name = sym.name;
+              start = sym.start;
+            }
           const elf_sym *nearest = name == nil && image != nil ? [elf precedingExportedSymbol: address - image.base] : NULL;
           if (nearest)
             {
@@ -1567,7 +1767,7 @@ is_agent(GSPSymbol *s)
   for (GSPZombieEvent *zombie in _process.zombies)
     reference(zombie.stack);
 
-  uint64_t frames = 0, unknown = 0;
+  uint64_t frames = 0, unknown = 0, tableNamed = 0;
   NSMutableDictionary *modules = [NSMutableDictionary dictionary];
   NSMutableDictionary *stackCounts = [NSMutableDictionary dictionary];
   for (NSUInteger sid = [referenced firstIndex]; sid != NSNotFound;
@@ -1589,6 +1789,12 @@ is_agent(GSPSymbol *s)
                 }
               [row setObject: @([[row objectForKey: @"frames"] unsignedLongLongValue] + 1)
                       forKey: @"frames"];
+              if (symbol.tableVersion != nil)
+                {
+                  tableNamed++;
+                  row[@"tableNamed"] = @([row[@"tableNamed"] unsignedLongLongValue] + 1);
+                  row[@"tableVersion"] = symbol.tableVersion;
+                }
               if (symbol.isUnknown)
                 {
                   unnamed++;
@@ -1629,7 +1835,7 @@ is_agent(GSPSymbol *s)
         : identifiers.count ? @"recorded" : @"legacy/missing";
       [rows addObject: row];
     }
-  return @{ @"frames": @(frames), @"unresolved": @(unknown),
+  return @{ @"frames": @(frames), @"unresolved": @(unknown), @"tableNamed": @(tableNamed),
             @"stacks": @([referenced count]), @"modules": rows,
             @"cpuFrames": @(cpuFrames), @"cpuUnresolved": @(cpuUnknown),
             @"cpuSampleWeight": @(cpuWeight) };

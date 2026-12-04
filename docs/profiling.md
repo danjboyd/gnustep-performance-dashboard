@@ -315,6 +315,30 @@ somewhere after `export`, and it still counts as unresolved in
 fetched over the network (no debuginfod); installing the distribution's debug
 symbols gives exact names.
 
+A function in a native image is named from the first of these that has it:
+
+1. the host's debug file for the image's build ID (under `/usr/lib/debug`
+   or `GSP_DEBUG_ROOTS`), or the image's own `.symtab`;
+2. the image's `.dynsym` (exported functions);
+3. a packaged table of the image's unexported functions;
+4. the `~export+0xN` locator.
+
+The AppImage ships one such table: the libc of the Debian 13 image it is
+built in, from Debian's `libc6-dbg`. Its file is
+`share/gsperformance/libc-symbols/<build-id>.tsv`. A table names only the
+build whose build ID is in its file name and header. So on a host whose
+`libc.so.6` is that exact build, frames such as `__syscall_cancel_arch` and
+`start_thread` get their plain names. Any other libc keeps the locator. A
+table frame counts as resolved. `gstrace info` lists how many frames each
+module had named from the table, and the glibc version the table was built
+from, for example
+`libc.so.6: 138 of 159 named from the packaged table (glibc 2.41-12+deb13u5)`.
+gstrace and the app look for tables in `GSP_LIBC_SYMBOLS` (an absolute
+directory) when it is set. Otherwise they look in
+`share/gsperformance/libc-symbols` under the first three ancestors of their
+own executable's directory. A trace's embedded `~` names are replaced from a
+matching table as well.
+
 ## Blocked Linux wall attribution (development)
 
 Opt-in x86_64 cooperative caller stacks and explicit partial syscall leaves

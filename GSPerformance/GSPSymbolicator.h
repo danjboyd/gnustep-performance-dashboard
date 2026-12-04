@@ -9,7 +9,11 @@
    3. ELF .symtab/.dynsym of the image, or of its separate debug file found
       by matching build ID under /usr/lib/debug or explicit local
       GSP_DEBUG_ROOTS. Old traces do not record module IDs; this checks
-      local image/debug identity, not historical recording identity.  */
+      local image/debug identity, not historical recording identity;
+   4. a packaged table of a library's unexported functions,
+      <build-id>.tsv (share/gsperformance/libc-symbols in the AppImage),
+      for a frame the .dynsym would only locate ("~export+0xN");
+   5. that locator.  */
 
 #import <Foundation/Foundation.h>
 
@@ -28,6 +32,9 @@ FOUNDATION_EXPORT NSString * const GSPSymbolicatorSourceLocationsDidChangeNotifi
 @property (nonatomic, readonly) NSString *displayName;
 @property (nonatomic, copy) NSString *sourceLocation; /* exact location for synthetic/line-grouped frames */
 @property (nonatomic) BOOL isUnknown;       /* no symbol found */
+/* Named by a packaged symbol table: the version of the source it was built
+   from (the table's glibc-source), else nil.  */
+@property (nonatomic, copy) NSString *tableVersion;
 @property (nonatomic, readonly) NSString *imageName;
 @property (nonatomic, readonly) NSString *key;  /* name + image, for merging */
 @end
@@ -40,6 +47,18 @@ FOUNDATION_EXPORT NSString * const GSPSymbolicatorSourceLocationsDidChangeNotifi
 /* Called at most once per image (until a reload or a changed image/debug
    file) when its source lines become unavailable, on the resolving thread. */
 + (void) setSourceUnavailableHandler: (void (^)(NSString *imagePath))handler;
+
+/* Directories searched for packaged symbol tables: GSP_LIBC_SYMBOLS (an
+   absolute directory) alone when set, else share/gsperformance/libc-symbols
+   under the first three ancestors of the executable's directory.  */
++ (NSArray *) packagedSymbolTableDirectoriesForExecutable: (NSString *)executable
+                                              environment: (NSDictionary *)environment;
+/* The table row holding `offset` in the image with this build ID, from the
+   first of `directories` that has <build-id>.tsv with that build-id in its
+   header: @{name, start, version}, or nil.  A zero-size row holds only its
+   own start.  */
++ (NSDictionary *) packagedSymbolForBuildID: (NSData *)buildID offset: (uint64_t)offset
+                                directories: (NSArray *)directories;
 
 - (instancetype) initWithProcess: (GSPProcess *)process;
 /* `index` is the frame's position in its stack: return addresses (index

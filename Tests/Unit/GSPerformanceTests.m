@@ -1782,6 +1782,138 @@ top_rows(GSPCallTree *tree)
     }
 }
 
+static NSString *
+packaged_table_fixture(NSString *dir, NSString *fileID, NSString *headerID)
+{
+  NSString *text = [NSString stringWithFormat:
+    @"# build-id %@\n# soname libfixture.so\n# glibc-source 2.41-test\n"
+    @"1100 40 hidden_fn|__GI_hidden_fn|other_alias\n1200 0 zero_mark\n1300 20 gamma_fn\n", headerID];
+  NSString *path = [dir stringByAppendingPathComponent: [fileID stringByAppendingString: @".tsv"]];
+  [text writeToFile: path atomically: YES encoding: NSUTF8StringEncoding error: NULL];
+  return path;
+}
+
+- (void) testPackagedSymbolTableRowsAliasesZeroSizeAndBuildID
+{
+  NSFileManager *fm = [NSFileManager defaultManager];
+  NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+  NSString *other = [root stringByAppendingPathComponent: @"other"];
+  [fm createDirectoryAtPath: other withIntermediateDirectories: YES attributes: nil error: NULL];
+  NSData *identifier = [NSData dataWithBytes: "\xab\xcd\x01\x02" length: 4];
+  NSData *mislabelled = [NSData dataWithBytes: "\xab\xcd\x01\x03" length: 4];
+  packaged_table_fixture(root, @"abcd0102", @"abcd0102");
+  packaged_table_fixture(root, @"abcd0103", @"abcd0102");   /* header names another build */
+  NSArray *dirs = @[root];
+  NSDictionary *row = [GSPSymbolicator packagedSymbolForBuildID: identifier offset: 0x1110 directories: dirs];
+  XCTAssertEqualObjects(row[@"name"], @"hidden_fn");          /* the alias group's first name */
+  XCTAssertEqualObjects(row[@"start"], @0x1100);
+  XCTAssertEqualObjects(row[@"version"], @"2.41-test");
+  XCTAssertEqualObjects([GSPSymbolicator packagedSymbolForBuildID: identifier offset: 0x1100 directories: dirs][@"name"],
+                        @"hidden_fn");
+  XCTAssertNil([GSPSymbolicator packagedSymbolForBuildID: identifier offset: 0x1140 directories: dirs]);  /* past the end */
+  XCTAssertNil([GSPSymbolicator packagedSymbolForBuildID: identifier offset: 0x10ff directories: dirs]);
+  XCTAssertEqualObjects([GSPSymbolicator packagedSymbolForBuildID: identifier offset: 0x1200 directories: dirs][@"name"],
+                        @"zero_mark");
+  XCTAssertNil([GSPSymbolicator packagedSymbolForBuildID: identifier offset: 0x1201 directories: dirs]);  /* zero size: exact only */
+  XCTAssertEqualObjects([GSPSymbolicator packagedSymbolForBuildID: identifier offset: 0x131f directories: dirs][@"name"],
+                        @"gamma_fn");
+  XCTAssertNil([GSPSymbolicator packagedSymbolForBuildID: mislabelled offset: 0x1110 directories: dirs]);
+  XCTAssertNil([GSPSymbolicator packagedSymbolForBuildID: [NSData dataWithBytes: "\x99" length: 1]
+                                                  offset: 0x1110 directories: dirs]);
+  /* The first directory with the build's table wins. */
+  NSArray *both = @[other, root];
+  XCTAssertEqualObjects([GSPSymbolicator packagedSymbolForBuildID: identifier offset: 0x1110
+                                                      directories: both][@"name"], @"hidden_fn");
+  [fm removeItemAtPath: root error: NULL];
+}
+
+- (void) testPackagedSymbolTableDirectoriesWalkUpFromTheExecutable
+{
+  NSArray *dirs = [GSPSymbolicator packagedSymbolTableDirectoriesForExecutable: @"/opt/pd/usr/runtime/bin/gstrace-bin"
+                                                                   environment: @{}];
+  XCTAssertEqualObjects(dirs, (@[@"/opt/pd/usr/runtime/share/gsperformance/libc-symbols",
+                                 @"/opt/pd/usr/share/gsperformance/libc-symbols",
+                                 @"/opt/pd/share/gsperformance/libc-symbols"]));
+  dirs = [GSPSymbolicator packagedSymbolTableDirectoriesForExecutable:
+           @"/opt/pd/usr/app/PerformanceDashboard.app/PerformanceDashboard" environment: @{}];
+  XCTAssertEqualObjects(dirs[1], @"/opt/pd/usr/share/gsperformance/libc-symbols");
+  XCTAssertEqualObjects([GSPSymbolicator packagedSymbolTableDirectoriesForExecutable: @"/opt/pd/usr/runtime/bin/gstrace-bin"
+                          environment: @{@"GSP_LIBC_SYMBOLS": @"/srv/tables"}], @[@"/srv/tables"]);
+  XCTAssertEqualObjects([GSPSymbolicator packagedSymbolTableDirectoriesForExecutable: @"/opt/pd/usr/runtime/bin/gstrace-bin"
+                          environment: @{@"GSP_LIBC_SYMBOLS": @"relative/tables"}], @[]);
+  XCTAssertEqualObjects([GSPSymbolicator packagedSymbolTableDirectoriesForExecutable: @"gstrace" environment: @{}], @[]);
+}
+
+- (void) testPackagedTableNamesALocatorFrameOnlyForItsBuild
+{
+  NSFileManager *fm = [NSFileManager defaultManager];
+  NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+  NSString *tables = [root stringByAppendingPathComponent: @"tables"];
+  [fm createDirectoryAtPath: tables withIntermediateDirectories: YES attributes: nil error: NULL];
+  NSString *image = [root stringByAppendingPathComponent: @"libfixture.so"];
+  NSData *identifier = [NSData dataWithBytes: "\x5a\x5b\x5c\x5d" length: 4];
+  [symbol_elf_fixture(identifier, NO) writeToFile: image atomically: YES];   /* .dynsym only: "exported" */
+  const char *current = getenv("GSP_LIBC_SYMBOLS");
+  NSString *saved = current ? [NSString stringWithUTF8String: current] : nil;
+  const char *roots = getenv("GSP_DEBUG_ROOTS");
+  NSString *savedRoots = roots ? [NSString stringWithUTF8String: roots] : nil;
+  @try
+    {
+      TraceBuilder *builder = [[TraceBuilder alloc] initWithPID: 4242];
+      [builder image: image.UTF8String base: 0x70000000 start: 0x70001000 end: 0x70002000 buildID: identifier];
+      [builder end: builder.start + MS];
+      NSString *path = [builder writeBundleNamed: @"packaged-table" instruments: nil];
+      setenv("GSP_DEBUG_ROOTS", "/nonexistent/pd-debug-root", 1);
+      setenv("GSP_LIBC_SYMBOLS", tables.UTF8String, 1);
+      /* No table for this build: the locator. */
+      GSPTrace *trace = [GSPTrace traceWithPath: path error: NULL];
+      GSPSymbol *symbol = [trace.targetProcess.symbolicator symbolForAddress: 0x70001104];
+      XCTAssertEqualObjects(symbol.name, @"~exported+0x104");
+      XCTAssertTrue(symbol.isUnknown);
+      XCTAssertNil(symbol.tableVersion);
+      /* A table for another build, even under this build's file name, changes nothing. */
+      packaged_table_fixture(tables, @"5a5b5c5d", @"5a5b5c5e");
+      trace = [GSPTrace traceWithPath: path error: NULL];
+      XCTAssertEqualObjects([trace.targetProcess.symbolicator symbolForAddress: 0x70001104].name, @"~exported+0x104");
+      [fm removeItemAtPath: [tables stringByAppendingPathComponent: @"5a5b5c5d.tsv"] error: NULL];
+      NSString *moved = [root stringByAppendingPathComponent: @"walk"];
+      [fm createDirectoryAtPath: moved withIntermediateDirectories: YES attributes: nil error: NULL];
+      packaged_table_fixture(moved, @"5a5b5c5d", @"5a5b5c5d");
+      setenv("GSP_LIBC_SYMBOLS", moved.UTF8String, 1);
+      trace = [GSPTrace traceWithPath: path error: NULL];
+      symbol = [trace.targetProcess.symbolicator symbolForAddress: 0x70001104];
+      XCTAssertEqualObjects(symbol.name, @"hidden_fn");           /* a plain name, no "~" */
+      XCTAssertFalse(symbol.isUnknown);
+      XCTAssertEqual(symbol.start, (uint64_t)0x70001100);
+      XCTAssertEqualObjects(symbol.tableVersion, @"2.41-test");
+      /* Past the row's end, the locator again. */
+      symbol = [trace.targetProcess.symbolicator symbolForAddress: 0x70001150];
+      XCTAssertEqualObjects(symbol.name, @"~exported+0x150");
+      XCTAssertTrue(symbol.isUnknown);
+      /* An exported function keeps its .dynsym name. */
+      XCTAssertEqualObjects([trace.targetProcess.symbolicator symbolForAddress: 0x70001010].name, @"exported");
+      /* An embedded snapshot's locator name gives way to the table; a real
+         embedded name does not. */
+      NSMutableDictionary *portable = [[trace.targetProcess.symbolicator symbolSnapshotForAllStacks] mutableCopy];
+      portable[@"Symbols"] = @{@"70001104": @"~exported+0x104", @"70001108": @"saved_name"};
+      [portable writeToFile: [path stringByAppendingPathComponent: @"symbols-4242.plist"] atomically: YES];
+      trace = [GSPTrace traceWithPath: path error: NULL];
+      symbol = [trace.targetProcess.symbolicator symbolForAddress: 0x70001104];
+      XCTAssertEqualObjects(symbol.name, @"hidden_fn");
+      XCTAssertEqualObjects(symbol.tableVersion, @"2.41-test");
+      XCTAssertEqualObjects([trace.targetProcess.symbolicator symbolForAddress: 0x70001108].name, @"saved_name");
+      [fm removeItemAtPath: path error: NULL];
+    }
+  @finally
+    {
+      if (saved) setenv("GSP_LIBC_SYMBOLS", saved.UTF8String, 1);
+      else unsetenv("GSP_LIBC_SYMBOLS");
+      if (savedRoots) setenv("GSP_DEBUG_ROOTS", savedRoots.UTF8String, 1);
+      else unsetenv("GSP_DEBUG_ROOTS");
+      [fm removeItemAtPath: root error: NULL];
+    }
+}
+
 - (void) testReusedMappingWithDifferentRecordedIdentityStaysUnknown
 {
   TraceBuilder *builder = [[TraceBuilder alloc] initWithPID: 4242];

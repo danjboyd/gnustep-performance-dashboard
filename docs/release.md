@@ -37,6 +37,9 @@ aarch64 is CLI/agent-only and does not imply an aarch64 AppImage. See the
 [v0.1.12 release notes](releases/v0.1.12.md) for feature scope and limitations.
 
 v0.1.13 selects `packaging/linux/v0113-review-inputs.json` in `csd-ci-inputs.json`.
+Release selection derives the record from the package version, so the v0113
+record becomes the release's record only at the version bump, in the Prepare
+v0.1.13 commit. Until then, a custom review run would derive v0112's record.
 It adds one packaging input, the table of glibc's unexported functions staged
 as `share/gsperformance/libc-symbols/<build-id>.tsv`. The table is built by
 `packaging/linux/build-libc-symbols.py` from Debian's `libc6-dbg` for the

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Symbols: frames in libc's unexported functions, such as
+  `__syscall_cancel_arch` and `start_thread`, get plain names from a
+  packaged table when the host's `libc.so.6` is the exact build the table
+  was made for, instead of `~export+0xN`. The table holds names, offsets and
+  sizes from Debian's `libc6-dbg`; it is keyed by build ID and found through
+  `GSP_LIBC_SYMBOLS` or `share/gsperformance/libc-symbols` beside the
+  executable. Any other libc keeps the locator. `gstrace info` counts these
+  frames as resolved and names the table's glibc version. Packaging:
+  `packaging/linux/build-libc-symbols.py` builds the table from its recipe
+  `packaging/linux/libc-symbols.json`; `check-csd-package.py libc-symbols`
+  gates it; the glibc source package goes into the corresponding-source
+  archive.
 - Thread names recorded during one writer pass were applied in stream
   order, so a thread could keep its pre-rename name; the reader now orders
   names by record time. Traces from any version read correctly with this
