@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Thread names recorded during one writer pass were applied in stream
+  order, so a thread could keep its pre-rename name; the reader now orders
+  names by record time. Traces from any version read correctly with this
+  reader; v0.1.11 and v0.1.12 readers may still show the old name for such
+  threads.
+
 ## 0.1.12
 
 - Packaging: the AppImage ships a static `llvm-symbolizer` in `runtime/bin`,

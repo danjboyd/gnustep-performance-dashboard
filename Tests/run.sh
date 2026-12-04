@@ -142,6 +142,17 @@ if [ "$(uname -s)" = Linux ]; then
   else
     fail "combined CSD review identities"
   fi
+  echo "== Packaged libc symbol table build (synthetic libc6-dbg)"
+  python3 "$ROOT/Tests/libc-symbols-build-checks.py" >"$OUT/libc-symbols-build.log" 2>&1
+  libcsyms=$?
+  cat "$OUT/libc-symbols-build.log"
+  if [ $libcsyms -eq 0 ]; then
+    pass "libc symbol table: unexported only, alias order, recipe binding, build-id refusals"
+  elif [ $libcsyms -eq 77 ]; then
+    skip "libc symbol table build: $(tail -1 "$OUT/libc-symbols-build.log")"
+  else
+    fail "libc symbol table build checks"
+  fi
   echo "== Gate 2 ELF closure (Tests/gate2-closure.py, synthetic tree)"
   python3 "$ROOT/Tests/gate2-closure-checks.py" >"$OUT/gate2-closure.log" 2>&1
   closure=$?
