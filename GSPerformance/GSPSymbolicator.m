@@ -1099,7 +1099,16 @@ embeddedFallback(NSString *name, uint64_t address, GSPImage *image)
   for (int up = 0; up < 3 && [dir length] > 1; up++)
     {
       dir = [dir stringByDeletingLastPathComponent];
-      [directories addObject: [dir stringByAppendingPathComponent: @"share/gsperformance/libc-symbols"]];
+      /* The AppImage stages the table under usr/runtime/share (usr/share is
+         the packager's): gstrace in usr/runtime/bin reaches it as
+         <ancestor>/share, the app in usr/app as <ancestor>/runtime/share.  */
+      for (NSString *sub in @[@"share/gsperformance/libc-symbols",
+                              @"runtime/share/gsperformance/libc-symbols"])
+        {
+          NSString *candidate = [dir stringByAppendingPathComponent: sub];
+          if (![directories containsObject: candidate])
+            [directories addObject: candidate];
+        }
     }
   return directories;
 }

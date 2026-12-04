@@ -304,8 +304,11 @@ fi
 # The table of glibc's unexported functions for the builder image's libc.so.6,
 # from packaging/linux/build-libc-symbols.py run with --output
 # "$PD_LIBC_SYMBOLS_DIR" --receipt "$PD_LIBC_SYMBOLS_DIR/build-receipt.json".
-# The symbolicator finds share/gsperformance/libc-symbols/<build-id>.tsv by
-# walking up from gstrace's directory.  The custom CSD path requires it.
+# It goes in runtime/share/gsperformance/libc-symbols/<build-id>.tsv: the
+# packager carries runtime/ intact but writes usr/share itself, so a table in
+# share/ never reaches the AppImage.  The symbolicator finds it by walking up
+# from gstrace (runtime/bin) or the app (app/<name>.app).  The custom CSD
+# path requires it.
 if [[ -z "${PD_LIBC_SYMBOLS_DIR:-}" && -n "${PD_CSD_TOOLCHAIN_LOCK:-}" ]]; then
   printf 'package-stage: the custom CSD path requires PD_LIBC_SYMBOLS_DIR\n' >&2
   exit 1
@@ -314,8 +317,8 @@ if [[ -n "${PD_LIBC_SYMBOLS_DIR:-}" ]]; then
   libc_symbols_recipe="$repo_root/packaging/linux/libc-symbols.json"
   libc_symbols_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["buildId"])' "$libc_symbols_recipe")"
   libc_symbols_notice="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["notice"]["path"])' "$libc_symbols_recipe")"
-  mkdir -p "$stage_root/share/gsperformance/libc-symbols" "$licenses/libc-symbols"
-  install -m 0644 "$PD_LIBC_SYMBOLS_DIR/$libc_symbols_id.tsv" "$stage_root/share/gsperformance/libc-symbols/"
+  mkdir -p "$stage_root/runtime/share/gsperformance/libc-symbols" "$licenses/libc-symbols"
+  install -m 0644 "$PD_LIBC_SYMBOLS_DIR/$libc_symbols_id.tsv" "$stage_root/runtime/share/gsperformance/libc-symbols/"
   cp "$libc_symbols_recipe" "$stage_root/metadata/libc-symbols-recipe.json"
   cp "$PD_LIBC_SYMBOLS_DIR/build-receipt.json" "$stage_root/metadata/libc-symbols-build-receipt.json"
   cp "$repo_root/packaging/linux/$libc_symbols_notice" "$licenses/libc-symbols/"

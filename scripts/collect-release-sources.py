@@ -357,7 +357,7 @@ def collect(args):
     Debian .dsc/orig/debian archives are the sources for
     the distribution libraries copied into the AppImage, and for zlib and zstd,
     linked statically into llvm-symbolizer, and for glibc, whose debug symbols
-    (Debian's libc6-dbg) give share/gsperformance/libc-symbols/<build-id>.tsv
+    (Debian's libc6-dbg) give runtime/share/gsperformance/libc-symbols/<build-id>.tsv
     (dpkg-source -x FILE.dsc; packaging/linux/libc-symbols.json pins the files).
     See the adjacent binary provenance for compiler and installed package versions.
     Dependency licenses and copyright notices are preserved in their archives.

@@ -1872,12 +1872,22 @@ packaged_table_fixture(NSString *dir, NSString *fileID, NSString *headerID)
 {
   NSArray *dirs = [GSPSymbolicator packagedSymbolTableDirectoriesForExecutable: @"/opt/pd/usr/runtime/bin/gstrace-bin"
                                                                    environment: @{}];
+  /* The AppImage's table is in usr/runtime/share: gstrace (usr/runtime/bin)
+     reaches it first, the app (usr/app/X.app) through the runtime/ sibling
+     of its second ancestor.  */
   XCTAssertEqualObjects(dirs, (@[@"/opt/pd/usr/runtime/share/gsperformance/libc-symbols",
+                                 @"/opt/pd/usr/runtime/runtime/share/gsperformance/libc-symbols",
                                  @"/opt/pd/usr/share/gsperformance/libc-symbols",
-                                 @"/opt/pd/share/gsperformance/libc-symbols"]));
+                                 @"/opt/pd/share/gsperformance/libc-symbols",
+                                 @"/opt/pd/runtime/share/gsperformance/libc-symbols"]));
   dirs = [GSPSymbolicator packagedSymbolTableDirectoriesForExecutable:
            @"/opt/pd/usr/app/PerformanceDashboard.app/PerformanceDashboard" environment: @{}];
-  XCTAssertEqualObjects(dirs[1], @"/opt/pd/usr/share/gsperformance/libc-symbols");
+  XCTAssertEqualObjects(dirs, (@[@"/opt/pd/usr/app/share/gsperformance/libc-symbols",
+                                 @"/opt/pd/usr/app/runtime/share/gsperformance/libc-symbols",
+                                 @"/opt/pd/usr/share/gsperformance/libc-symbols",
+                                 @"/opt/pd/usr/runtime/share/gsperformance/libc-symbols",
+                                 @"/opt/pd/share/gsperformance/libc-symbols",
+                                 @"/opt/pd/runtime/share/gsperformance/libc-symbols"]));
   XCTAssertEqualObjects([GSPSymbolicator packagedSymbolTableDirectoriesForExecutable: @"/opt/pd/usr/runtime/bin/gstrace-bin"
                           environment: @{@"GSP_LIBC_SYMBOLS": @"/srv/tables"}], @[@"/srv/tables"]);
   XCTAssertEqualObjects([GSPSymbolicator packagedSymbolTableDirectoriesForExecutable: @"/opt/pd/usr/runtime/bin/gstrace-bin"

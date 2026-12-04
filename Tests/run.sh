@@ -414,6 +414,23 @@ if [ -n "${PD_LIBC_SYMBOLS_DIR:-}" ]; then
   rc=$?
   if [ $rc -eq 0 ]; then
     pass "libc symbol table: libc frames named from the table, the locator without it"
+    # The AppImage's layout, with GSP_LIBC_SYMBOLS unset: the table in
+    # usr/runtime/share (the packager rewrites usr/share), found by gstrace
+    # from usr/runtime/bin and by the app from usr/app/<name>.app.
+    walk="$OUT/libc-walkup"
+    rm -rf "$walk"
+    mkdir -p "$walk/usr/runtime/bin" "$walk/usr/runtime/share/gsperformance/libc-symbols" \
+             "$walk/usr/app/PerformanceDashboard.app" "$walk/usr/share/applications"
+    cp "$PD_LIBC_SYMBOLS_DIR"/*.tsv "$walk/usr/runtime/share/gsperformance/libc-symbols/"
+    cp "$GSTRACE" "$walk/usr/runtime/bin/gstrace-bin"
+    cp "$GSTRACE" "$walk/usr/app/PerformanceDashboard.app/PerformanceDashboard"
+    walk_info() { env -u GSP_LIBC_SYMBOLS LD_LIBRARY_PATH="$ROOT/GSPerformance/obj:${LD_LIBRARY_PATH:-}" \
+                    "$1" info "$OUT/httpish.gstrace" 2>/dev/null | grep -c 'libc\.so\.6: [1-9][0-9]* of [0-9]* named from the packaged table'; }
+    check "libc symbol table in usr/runtime/share: found from usr/runtime/bin and from usr/app" \
+      "[ \$(walk_info '$walk/usr/runtime/bin/gstrace-bin') = 1 ] && [ \$(walk_info '$walk/usr/app/PerformanceDashboard.app/PerformanceDashboard') = 1 ]"
+    rm -rf "$walk/usr/runtime/share/gsperformance"
+    check "libc symbol table walk-up: without the table, no frames named from it" \
+      "[ \$(walk_info '$walk/usr/runtime/bin/gstrace-bin') = 0 ]"
   elif [ $rc -eq 77 ]; then
     skip "libc symbol table e2e: $(tail -1 "$OUT/libc-symbols-e2e.log")"
   else

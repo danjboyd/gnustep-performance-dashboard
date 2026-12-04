@@ -322,12 +322,14 @@ def check_symbolizer_record(manifest_path, record):
 
 
 # The packaged table of glibc's unexported functions (packaging/linux/libc-symbols.json).
-# Its staged layout: share/gsperformance/libc-symbols/<build-id>.tsv (the only
-# file there), metadata/libc-symbols-recipe.json (the recipe, verbatim),
+# Its staged layout: runtime/share/gsperformance/libc-symbols/<build-id>.tsv
+# (the only file there; the packager rewrites usr/share, so nothing of it may
+# be under share/), metadata/libc-symbols-recipe.json (the recipe, verbatim),
 # metadata/libc-symbols-build-receipt.json and the recipe's notice under
 # metadata/licenses/libc-symbols/.
 LIBC_SYMBOLS_RECIPE = "packaging/linux/libc-symbols.json"
-STAGED_LIBC_SYMBOLS_DIR = "share/gsperformance/libc-symbols"
+STAGED_LIBC_SYMBOLS_DIR = "runtime/share/gsperformance/libc-symbols"
+UNCARRIED_LIBC_SYMBOLS_DIR = "share/gsperformance"   # usr/share is the packager's
 STAGED_LIBC_SYMBOLS_RECIPE = "metadata/libc-symbols-recipe.json"
 STAGED_LIBC_SYMBOLS_RECEIPT = "metadata/libc-symbols-build-receipt.json"
 STAGED_LIBC_SYMBOLS_NOTICES = "metadata/licenses/libc-symbols"
@@ -380,7 +382,10 @@ def check_libc_symbols(stage, container_inputs=None, libc=None):
     directory = stage / STAGED_LIBC_SYMBOLS_DIR
     entries = sorted(p.name for p in directory.iterdir()) if directory.is_dir() else []
     require(entries == [build_id + ".tsv"],
-            "share/gsperformance/libc-symbols must hold exactly %s.tsv, found %s" % (build_id, entries))
+            "%s must hold exactly %s.tsv, found %s" % (STAGED_LIBC_SYMBOLS_DIR, build_id, entries))
+    require(not (stage / UNCARRIED_LIBC_SYMBOLS_DIR).exists(),
+            "%s must not exist: the packager rewrites usr/share, so the table goes in %s"
+            % (UNCARRIED_LIBC_SYMBOLS_DIR, STAGED_LIBC_SYMBOLS_DIR))
     table = inside(stage, directory / (build_id + ".tsv"))
     require(table.is_file() and not table.is_symlink(), "staged libc symbol table is not a regular file")
     require(receipt["table"]["sha256"] == digest(table) and receipt["table"]["size"] == table.stat().st_size,

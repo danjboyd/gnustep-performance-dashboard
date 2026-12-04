@@ -465,6 +465,8 @@ class LibcSymbolsGate(unittest.TestCase):
             "header differs from the recipe": lambda: self.write_table(["# build-id " + self.id, "1 1 x"]),
             "row malformed": lambda: self.write_table(self.table.read_text().splitlines() + ["junk"]),
             "must hold exactly": lambda: (self.stage / check.STAGED_LIBC_SYMBOLS_DIR / ("0" * 40 + ".tsv")).write_text(""),
+            # usr/share is the packager's: a table staged there never reaches the AppImage.
+            "the packager rewrites usr/share": lambda: (self.stage / check.UNCARRIED_LIBC_SYMBOLS_DIR).mkdir(parents=True),
             "another recipe": lambda: (self.receipt["recipe"].update(sha256="0" * 64), self.write_receipt()),
             "differs from the recipe's": lambda: (self.receipt["deb"].update(size=1), self.write_receipt()),
             "notice SHA-256 mismatch": lambda: self.stage.joinpath(check.libc_symbols_staged_files(self.recipe)[3])

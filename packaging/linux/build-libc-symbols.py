@@ -165,7 +165,7 @@ def main():
         'deb': {'file': package['file'], 'origin': origin, 'size': deb.stat().st_size, 'sha256': sha256(deb)},
         'debugFile': {'path': str(debug.relative_to(tree)), 'buildId': want, 'sha256': sha256(debug)},
         'libc': {'path': str(args.libc), 'buildId': libc_id, 'sha256': sha256(args.libc)},
-        'table': {'path': 'usr/share/gsperformance/libc-symbols/' + table.name,
+        'table': {'path': 'usr/runtime/share/gsperformance/libc-symbols/' + table.name,
                   'sha256': sha256(table), 'size': table.stat().st_size,
                   'rows': len(lines), 'names': sum(l.split(' ', 2)[2].count('|') + 1 for l in lines)},
     }

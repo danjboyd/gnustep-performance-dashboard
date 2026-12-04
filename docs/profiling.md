@@ -332,7 +332,7 @@ A function in a native image is named from the first of these that has it:
 
 The AppImage ships one such table: the libc of the Debian 13 image it is
 built in, from Debian's `libc6-dbg`. Its file is
-`share/gsperformance/libc-symbols/<build-id>.tsv`. A table names only the
+`usr/runtime/share/gsperformance/libc-symbols/<build-id>.tsv`. A table names only the
 build whose build ID is in its file name and header. So on a host whose
 `libc.so.6` is that exact build, frames such as `__syscall_cancel_arch` and
 `start_thread` get their plain names. Any other libc keeps the locator. A
@@ -342,8 +342,10 @@ from, for example
 `libc.so.6: 138 of 159 named from the packaged table (glibc 2.41-12+deb13u5)`.
 gstrace and the app look for tables in `GSP_LIBC_SYMBOLS` (an absolute
 directory) when it is set. Otherwise they look in
-`share/gsperformance/libc-symbols` under the first three ancestors of their
-own executable's directory. A trace's embedded `~` names are replaced from a
+`share/gsperformance/libc-symbols` and `runtime/share/gsperformance/libc-symbols`
+under each of the first three ancestors of their own executable's directory:
+gstrace (`usr/runtime/bin`) reaches the AppImage's table through the first,
+the app (`usr/app/PerformanceDashboard.app`) through the second. A trace's embedded `~` names are replaced from a
 matching table as well.
 
 ## Blocked Linux wall attribution (development)

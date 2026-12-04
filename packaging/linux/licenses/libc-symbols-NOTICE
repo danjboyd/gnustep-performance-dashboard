@@ -1,4 +1,4 @@
-share/gsperformance/libc-symbols/<build-id>.tsv
+runtime/share/gsperformance/libc-symbols/<build-id>.tsv
 
 This file lists function names, offsets and sizes taken from the symbol
 table of the GNU C Library (glibc) as built by Debian: the libc6-dbg

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "pd-csd-review-inputs",
-  "note": "v0.1.13 adds one packaging input, the libc symbol table staged at share/gsperformance/libc-symbols (see libcSymbols), built from Debian's libc6-dbg for the builder image's libc6, with the glibc source package in the corresponding-source archive. It keeps the v0.1.12 record's SDK lock, patches, CSD defaults patch and symbolizer; the applied package-stage.sh digest changes because package-stage.sh now stages the table.",
+  "note": "v0.1.13 adds one packaging input, the libc symbol table staged at runtime/share/gsperformance/libc-symbols (see libcSymbols), built from Debian's libc6-dbg for the builder image's libc6, with the glibc source package in the corresponding-source archive. It keeps the v0.1.12 record's SDK lock, patches, CSD defaults patch and symbolizer; the applied package-stage.sh digest changes because package-stage.sh now stages the table.",
   "toolchainLock": {
     "path": "v017-custom-toolchain.lock.proposed.json",
     "sha256": "a41f17bb116de08e904acb4ee2186c899ced69002d5f73ae06e844e4b4c7a943"
@@ -104,7 +104,7 @@
       "sha256": "a12bb0538a044d45e9b359a11f542e0048de6d0a4e4f938e93ef26bd0a2d7f09",
       "appliedSource": {
         "path": "scripts/package-stage.sh",
-        "sha256": "a64c3d660a8336cc8a4c5572da45d0df6f339209453a4cda5f1eb279f4cc57e9"
+        "sha256": "18c3987a9f90371c723eeaf39847cf093c3ce301d27051f5467f9354708fb897"
       },
       "scope": "applied in application source, not passed to SDK builder"
     }
@@ -176,11 +176,11 @@
   "libcSymbols": {
     "recipe": {
       "path": "libc-symbols.json",
-      "sha256": "c6b1c00fbb1d6cfdf90a9ea4fee64ecd16bdc361f7fcdd36afbe478e537cb6b3"
+      "sha256": "2c824a51eaa8df66b1396324c18308e7470dd1803b6a63673a9ddd1a49f52cfc"
     },
     "notice": {
       "path": "licenses/libc-symbols-NOTICE",
-      "sha256": "c4eedaf24a03ad9ef90037816d107530fce43cf413f17cde9413dae2470f7b2b"
+      "sha256": "69803dcb1b232c5e3ba990e323a9fb7713be39445c2a3e2f8698a3f4be00ee8d"
     },
     "buildId": "93f70d1a8ae34f8e63c223f1500327fbd717f871",
     "libc6Version": "2.41-12+deb13u5",
@@ -207,13 +207,13 @@
       }
     ],
     "table": {
-      "sha256": "d064a26ef4208eecba46139cb22558a04d2aaa00faca9430da114e33db67a1bf",
+      "sha256": "78a13d790a56ee561ae4fa5540d22a2805f725560c4e9c37ff591b3d09d6e96e",
       "size": 48749,
       "rows": 1590,
       "basis": "packaging/linux/build-libc-symbols.py on this recipe's libc6-dbg .deb and libc.so.6 2.41-12+deb13u5 (build-id 93f70d1a\u2026): on 2026-12-04, two runs gave identical bytes"
     },
     "stagedFiles": [
-      "share/gsperformance/libc-symbols/93f70d1a8ae34f8e63c223f1500327fbd717f871.tsv",
+      "runtime/share/gsperformance/libc-symbols/93f70d1a8ae34f8e63c223f1500327fbd717f871.tsv",
       "metadata/libc-symbols-recipe.json",
       "metadata/libc-symbols-build-receipt.json",
       "metadata/licenses/libc-symbols/libc-symbols-NOTICE"

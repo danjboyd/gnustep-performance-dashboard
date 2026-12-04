@@ -85,7 +85,7 @@ if reviewed is not None:
 PDEOF
     export PD_LLVM_SYMBOLIZER_DIR="$pd_symbolizer"
     # The table of glibc's unexported functions for this image's libc.so.6
-    # (share/gsperformance/libc-symbols), built from the libc6-dbg its recipe
+    # (runtime/share/gsperformance/libc-symbols), built from the libc6-dbg its recipe
     # pins: apt-get download in this image, else the recipe's snapshot URL.
     # The build checks the .deb and both build-ids against the recipe; the
     # table must then be the one the review record names.

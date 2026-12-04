@@ -53,7 +53,8 @@ def table_path(args, build):
         directories = []
         for _ in range(3):
             directory = directory.parent
-            directories.append(directory / 'share/gsperformance/libc-symbols')
+            directories += [directory / 'share/gsperformance/libc-symbols',
+                            directory / 'runtime/share/gsperformance/libc-symbols']
     for directory in directories:
         if (directory / (build + '.tsv')).is_file():
             return directory / (build + '.tsv')

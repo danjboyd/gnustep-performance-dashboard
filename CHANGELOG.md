@@ -19,8 +19,10 @@
   packaged table when the host's `libc.so.6` is the exact build the table
   was made for, instead of `~export+0xN`. The table holds names, offsets and
   sizes from Debian's `libc6-dbg`; it is keyed by build ID and found through
-  `GSP_LIBC_SYMBOLS` or `share/gsperformance/libc-symbols` beside the
-  executable. Any other libc keeps the locator. `gstrace info` counts these
+  `GSP_LIBC_SYMBOLS` or `share/gsperformance/libc-symbols` (or
+  `runtime/share/gsperformance/libc-symbols`) under the executable's first
+  three ancestors; the AppImage stages it in `usr/runtime/share`, since the
+  packager writes `usr/share` itself. Any other libc keeps the locator. `gstrace info` counts these
   frames as resolved and names the table's glibc version. Packaging:
   `packaging/linux/build-libc-symbols.py` builds the table from its recipe
   `packaging/linux/libc-symbols.json`; `check-csd-package.py libc-symbols`

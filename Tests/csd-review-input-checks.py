@@ -187,7 +187,7 @@ class ReviewChecks(unittest.TestCase):
         record = json.loads(self.manifest.read_text())["libcSymbols"]
         result = check.check_review_inputs(self.manifest)["libcSymbols"]
         self.assertEqual((result["tableSHA256"], result["sourceFiles"]), (record["table"]["sha256"], 3))
-        self.assertEqual(record["stagedFiles"][0], "share/gsperformance/libc-symbols/" + record["buildId"] + ".tsv")
+        self.assertEqual(record["stagedFiles"][0], "runtime/share/gsperformance/libc-symbols/" + record["buildId"] + ".tsv")
         mutations = [
             ("recipe SHA-256 mismatch", lambda r: r["recipe"].update(sha256="0" * 64)),
             ("not the application's", lambda r: r["recipe"].update(path="llvm-symbolizer.json")),

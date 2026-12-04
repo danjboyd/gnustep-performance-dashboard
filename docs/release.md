@@ -40,7 +40,9 @@ The v0.1.13 integration derives its product identity (0.1.13) from the package
 manifest and selects `packaging/linux/v0113-review-inputs.json` in both release
 selection, which derives the record's name from the package version, and
 `csd-ci-inputs.json`. v0.1.13 adds one packaging input, the table of glibc's unexported functions staged
-as `share/gsperformance/libc-symbols/<build-id>.tsv`. The table is built by
+as `runtime/share/gsperformance/libc-symbols/<build-id>.tsv` (not under
+`share/`: the packager writes `usr/share` itself, and the gate refuses a
+`share/gsperformance` directory). The table is built by
 `packaging/linux/build-libc-symbols.py` from Debian's `libc6-dbg` for the
 builder image's libc6, as `packaging/linux/libc-symbols.json` pins it.
 `package-stage.sh` stages the table when `PD_LIBC_SYMBOLS_DIR` is set, and
@@ -147,7 +149,7 @@ The script runs CI's own `payload_closure()` (`.github/scripts/csd-review-state.
 on the extracted AppImage and writes `gate2-closure.json` beside the artifact's
 receipts. It passes only with CI's ELF set and notFound 0.
 The closure counts only dynamic ELF files, so the libc symbol table in
-`share/gsperformance/libc-symbols` (text) needs no entry and leaves CI's ELF
+`runtime/share/gsperformance/libc-symbols` (text) needs no entry and leaves CI's ELF
 set unchanged. The `libc-symbols` gate covers it instead.
 Results and provenance (source commit, pins, library build IDs and checks)
 are written to `dist/packages/`. A dirty-tree dry run is never release evidence

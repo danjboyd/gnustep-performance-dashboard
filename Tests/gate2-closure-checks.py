@@ -113,7 +113,7 @@ with tempfile.TemporaryDirectory(prefix='pd-gate2-closure-') as temp:
 
     # e: the packaged libc symbol table, as package-stage.sh stages it
     recipe = json.loads((ROOT / 'packaging/linux/libc-symbols.json').read_text())
-    table = tree / 'usr/share/gsperformance/libc-symbols' / (recipe['buildId'] + '.tsv')
+    table = tree / 'usr/runtime/share/gsperformance/libc-symbols' / (recipe['buildId'] + '.tsv')
     table.parent.mkdir(parents=True)
     table.write_text('# build-id %s\n92620 48b start_thread\n' % recipe['buildId'])
     for name in ('metadata/libc-symbols-recipe.json', 'metadata/libc-symbols-build-receipt.json',

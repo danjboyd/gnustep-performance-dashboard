@@ -11,7 +11,8 @@
       GSP_DEBUG_ROOTS. Old traces do not record module IDs; this checks
       local image/debug identity, not historical recording identity;
    4. a packaged table of a library's unexported functions,
-      <build-id>.tsv (share/gsperformance/libc-symbols in the AppImage),
+      <build-id>.tsv (usr/runtime/share/gsperformance/libc-symbols in the
+      AppImage),
       for a frame the .dynsym would only locate ("~export+0xN");
    5. that locator.  */
 
@@ -50,7 +51,8 @@ FOUNDATION_EXPORT NSString * const GSPSymbolicatorSourceLocationsDidChangeNotifi
 
 /* Directories searched for packaged symbol tables: GSP_LIBC_SYMBOLS (an
    absolute directory) alone when set, else share/gsperformance/libc-symbols
-   under the first three ancestors of the executable's directory.  */
+   and runtime/share/gsperformance/libc-symbols under each of the first three
+   ancestors of the executable's directory.  */
 + (NSArray *) packagedSymbolTableDirectoriesForExecutable: (NSString *)executable
                                               environment: (NSDictionary *)environment;
 /* The table row holding `offset` in the image with this build ID, from the
