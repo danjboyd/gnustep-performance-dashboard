@@ -167,10 +167,16 @@ int main(int argc, const char **argv)
             initWithTracePath: [NSString stringWithUTF8String: renamed] error: &error];
           NSPopUpButton *menu = [[named valueForKey: @"_detail"] valueForKey: @"_threads"];
           NSArray *titles = [menu itemTitles];
-          NSUInteger workers = 0;
+          /* Every worker, not just some: a rename can reach the stream
+             before the thread's registration and must still win. */
+          const char *expected = getenv("PD_OPEN_TRACE_RENAMED_WORKERS");
+          NSUInteger workers = 0, unnamed = 0, want = expected ? (NSUInteger)atoi(expected) : 3;
           for (NSString *title in titles)
-            if ([title hasPrefix: @"http-worker-"]) workers++;
-          check(named != nil && workers >= 2,
+            {
+              if ([title hasPrefix: @"http-worker-"]) workers++;
+              if ([title hasPrefix: @"httpish "]) unnamed++;
+            }
+          check(named != nil && workers == want && unnamed == 0,
             [NSString stringWithFormat: @"renamed threads appear by name in the thread menu (%@)",
               [titles componentsJoinedByString: @", "]]);
           [[named window] close];

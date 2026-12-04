@@ -698,6 +698,33 @@ top_rows(GSPCallTree *tree)
   XCTAssertEqualObjects(other.name, @"httpish");
 }
 
+/* The writer's rename record can reach the stream before the thread's own
+   registration record, which is buffered on the thread (an NSThread pool
+   named at start, renamed by the writer's refresh before the thread's
+   buffer is flushed).  Names follow record time, not stream order: the
+   later rename wins over the earlier registration that arrives after it,
+   and a later registration (a reused tid) still replaces an older name. */
+- (void) testThreadRenameBeforeRegistrationInStreamKeepsTheRename
+{
+  TraceBuilder *b = named_builder();
+  [b rename: 5001 to: "http-worker-0" at: b.start + 7 * MS];
+  [b thread: 5001 name: "httpish" main: NO at: b.start + 4 * MS];
+  [b thread: 5002 name: "httpish" main: NO at: b.start + 2 * MS];
+  [b rename: 5002 to: "old-name" at: b.start + 3 * MS];
+  [b thread: 5002 name: "fresh" main: NO at: b.start + 8 * MS];
+  [b end: b.start + 10 * MS];
+  GSPTrace *t = [self traceFrom: b name: @"rename-order" instruments: nil];
+  GSPThreadInfo *worker = nil, *other = nil;
+  for (GSPThreadInfo *info in t.targetProcess.sortedThreads)
+    {
+      if (info.tid == 5001) worker = info;
+      if (info.tid == 5002) other = info;
+    }
+  XCTAssertEqualObjects(worker.name, @"http-worker-0");
+  XCTAssertEqual(worker.startTime, b.start + 4 * MS);
+  XCTAssertEqualObjects(other.name, @"fresh");
+}
+
 /* Partial leaves name syscalls by the target's architecture: x86_64 and
    aarch64 number them differently; unknown numbers stay raw. */
 - (void) testSyscallNamesPerArchitecture

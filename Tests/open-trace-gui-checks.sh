@@ -68,7 +68,7 @@ for theme in Adwaita Sombre; do
   } >"$OUT/config-$theme"
   chmod 600 "$OUT/config-$theme"
   env GNUSTEP_CONFIG_FILE="$OUT/config-$theme" PD_OPEN_TRACE_SAMPLE="$ROOT/Tests/data/sample.gstrace" \
-    PD_OPEN_TRACE_RENAMED="$renamed" PD_OPEN_TRACE_STATES="$states" PD_OPEN_TRACE_STATES_PNG="$OUT/states-$theme.png" \
+    PD_OPEN_TRACE_RENAMED="$renamed" PD_OPEN_TRACE_RENAMED_WORKERS=3 PD_OPEN_TRACE_STATES="$states" PD_OPEN_TRACE_STATES_PNG="$OUT/states-$theme.png" \
     PD_OPEN_TRACE_RUNSET="$runset" PD_OPEN_TRACE_RUNSET_PNG="$OUT/runs-$theme" \
     "$OUT/checks" -GSTheme "$theme" >"$OUT/$theme.log" 2>&1 || { cat "$OUT/$theme.log"; exit 1; }
   grep -h 'Thread States redraw' "$OUT/$theme.log" || :

@@ -362,6 +362,14 @@ record httpish --wall-threads blocked --instrument time-profiler --launch "$OUT/
 "$GSTRACE" report "$OUT/httpish.gstrace" threads >"$OUT/httpish-threads.txt" 2>/dev/null
 check "threads named after they start show by name (http-worker-0..2, load-client-0..2)" \
   "[ \$(grep -c -E '^(http-worker|load-client)-[0-2] ' '$OUT/httpish-threads.txt') = 6 ]"
+# A short-lived named pool (exits before the writer's 1 s refresh): every
+# thread keeps its name, even when the writer's rename record reaches the
+# stream before the thread's own registration record.
+record httpish-short --wall-threads blocked --thread-states --instrument time-profiler \
+  --launch "$OUT/httpish" 0.3 8 8
+"$GSTRACE" report "$OUT/httpish-short.gstrace" threads >"$OUT/httpish-short-threads.txt" 2>/dev/null
+check "a pool named at start and gone in under 1 s shows all 16 names, none as httpish" \
+  "[ \$(grep -c -E '^(http-worker|load-client)-[0-7] ' '$OUT/httpish-short-threads.txt') = 16 ] && ! grep -q -E '^httpish [0-9]' '$OUT/httpish-short-threads.txt'"
 check "report --thread selects a renamed thread by its new name" \
   "'$GSTRACE' report '$OUT/httpish.gstrace' top --thread http-worker-1 --limit 1 2>/dev/null | grep -q 'of CPU time'"
 check "trace records the target architecture" \

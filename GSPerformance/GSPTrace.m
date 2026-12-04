@@ -22,6 +22,14 @@
 
 NSString * const GSPTraceErrorDomain = @"GSPTraceErrorDomain";
 
+/* The time of the record that set the current name.  A thread's
+   registration record is buffered on the thread and can reach the stream
+   after the writer's rename record for it, so names are ordered by record
+   time, not stream order: the latest wins.  */
+@interface GSPThreadInfo ()
+@property (nonatomic) GSPTime nameTime;
+@end
+
 @implementation GSPThreadInfo
 - (NSString *) displayName
 {
@@ -401,7 +409,11 @@ payload_string(const uint8_t *p, size_t max)
     case GSP_REC_THREAD:
       {
         GSPThreadInfo *t = [self threadFor: r->tid time: r->time];
-        t.name = payload_string(p, plen);
+        if (r->time >= t.nameTime)
+          {
+            t.name = payload_string(p, plen);
+            t.nameTime = r->time;
+          }
         t.isMain = (r->aux & GSP_THREAD_MAIN) != 0;
         t.startTime = r->time;
       }
@@ -415,8 +427,12 @@ payload_string(const uint8_t *p, size_t max)
       {
         /* A rename after registration (v0.1.11+); older readers skip it. */
         NSString *name = payload_string(p, plen);
-        if ([name length])
-          [self threadFor: r->tid time: r->time].name = name;
+        GSPThreadInfo *t = [self threadFor: r->tid time: r->time];
+        if ([name length] && r->time >= t.nameTime)
+          {
+            t.name = name;
+            t.nameTime = r->time;
+          }
       }
       break;
 
