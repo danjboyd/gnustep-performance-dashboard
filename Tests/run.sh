@@ -139,6 +139,12 @@ if [ "$(uname -s)" = Linux ]; then
   else
     fail "combined CSD review identities"
   fi
+  echo "== Gate 2 ELF closure (Tests/gate2-closure.py, synthetic tree)"
+  if python3 "$ROOT/Tests/gate2-closure-checks.py"; then
+    pass "gate 2 closure: match, extra here, missing here, not an AppImage"
+  else
+    fail "gate 2 closure checks"
+  fi
   echo "== Linux task-launch descriptor handoff"
   if python3 "$ROOT/Tests/launch-helper-checks.py" "$ROOT/Runtime/obj/gsp-launch"; then
     pass "task launch: descriptors, environment, startup failures and no leaks"

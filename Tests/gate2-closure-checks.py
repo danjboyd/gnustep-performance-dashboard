@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""End-to-end checks for Tests/gate2-closure.py on a synthetic extracted tree.
+
+The tree has AppRun and usr/ with two tiny dynamic ELFs (a runtime library
+and a tool that needs it), so csd-review-state.py's payload_closure()
+resolves it with nothing but libc from the host.  A synthetic
+payload-closure.json stands in for CI's record.
+
+  a  the same ELF set as CI     -> exit 0, match true, JSON beside the receipts
+  b  one ELF extra on this host -> exit 1, its path in onlyHere
+  c  one ELF only in CI's set   -> exit 1, its path in onlyInCI
+  d  a tree without AppRun      -> exit 2
+
+Skips, with the reason, where the policy's tools (cc, readelf, ldd) are missing.
+"""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / 'Tests/gate2-closure.py'
+missing = [tool for tool in ('cc', 'readelf', 'ldd') if not shutil.which(tool)]
+if sys.platform != 'linux' or missing:
+    print('gate2-closure checks skipped: ' + ('not Linux' if sys.platform != 'linux' else 'missing ' + ', '.join(missing)))
+    sys.exit(0)
+
+failures = 0
+
+
+def check(name, ok, detail=''):
+    global failures
+    print(('PASS ' if ok else 'FAIL ') + name + ('' if ok else ': ' + detail))
+    failures += 0 if ok else 1
+
+
+def build(tree):
+    lib, bin_ = tree / 'usr/runtime/lib', tree / 'usr/runtime/bin'
+    lib.mkdir(parents=True)
+    bin_.mkdir(parents=True)
+    (tree / 'AppRun').write_text('#!/bin/sh\nexit 0\n')
+    (tree / 'AppRun').chmod(0o755)
+    src = tree.parent / 'src'
+    src.mkdir()
+    # It calls into libc so that it has a NEEDED entry: the closure counts only
+    # dynamic ELFs with dependencies, and --as-needed drops an unused libc.
+    (src / 'tiny.c').write_text('#include <unistd.h>\nint pd_tiny(void) { return getpid() > 0 ? 7 : 0; }\n')
+    (src / 'tool.c').write_text('int pd_tiny(void);\nint main(void) { return pd_tiny() == 7 ? 0 : 1; }\n')
+    subprocess.run(['cc', '-shared', '-fPIC', '-Wl,-soname,libpdtiny.so.0', '-o', str(lib / 'libpdtiny.so.0'),
+                    str(src / 'tiny.c')], check=True)
+    subprocess.run(['cc', '-o', str(bin_ / 'pdtool'), str(src / 'tool.c'), str(lib / 'libpdtiny.so.0')], check=True)
+    # A non-ELF payload file is ignored by the closure, as the real tree's resources are.
+    (tree / 'usr/share').mkdir()
+    (tree / 'usr/share/notes.txt').write_text('not an ELF\n')
+    return ['usr/runtime/bin/pdtool', 'usr/runtime/lib/libpdtiny.so.0']
+
+
+def receipts(directory, paths):
+    directory.mkdir(parents=True, exist_ok=True)
+    records = [dict(path=p, resolution='synthetic') for p in paths]
+    (directory / 'payload-closure.json').write_text(json.dumps(
+        dict(closure=dict(elfCount=len(records), records=records))) + '\n')
+
+
+def run(artifact, tree, *extra):
+    result = subprocess.run([sys.executable, str(SCRIPT), str(artifact), str(tree), *extra],
+                            capture_output=True, text=True)
+    return result.returncode, result.stdout + result.stderr
+
+
+with tempfile.TemporaryDirectory(prefix='pd-gate2-closure-') as temp:
+    temp = Path(temp)
+    tree = temp / 'squashfs-root'
+    paths = build(tree)
+
+    # a: the same set
+    art = temp / 'art-a'
+    receipts(art, paths)
+    rc, out = run(art, tree)
+    written = art / 'gate2-closure.json'
+    data = json.loads(written.read_text()) if written.is_file() else {}
+    check('a matching ELF set: exit 0, match true, gate2-closure.json beside payload-closure.json',
+          rc == 0 and data.get('match') is True and data.get('elfCount') == 2 and data.get('notFound') == 0
+          and data.get('onlyHere') == [] and data.get('onlyInCI') == [], f'rc={rc} {out.strip()} {data}')
+
+    # b: one ELF extra here
+    extra = tree / 'usr/runtime/bin/pdextra'
+    shutil.copy2(tree / 'usr/runtime/bin/pdtool', extra)
+    art = temp / 'art-b'
+    receipts(art, paths)
+    rc, out = run(art, tree)
+    data = json.loads((art / 'gate2-closure.json').read_text())
+    check('b extra ELF on this host: exit 1, path in onlyHere',
+          rc == 1 and data['match'] is False and data['onlyHere'] == ['usr/runtime/bin/pdextra']
+          and data['onlyInCI'] == [], f'rc={rc} {out.strip()} {data}')
+    extra.unlink()
+
+    # c: one ELF only in CI's set
+    art = temp / 'art-c'
+    receipts(art, paths + ['usr/runtime/lib/libpdgone.so.0'])
+    rc, out = run(art, tree, '--output', str(temp / 'c.json'))
+    data = json.loads((temp / 'c.json').read_text())
+    check('c ELF missing on this host: exit 1, path in onlyInCI (--output honoured)',
+          rc == 1 and data['match'] is False and data['onlyInCI'] == ['usr/runtime/lib/libpdgone.so.0']
+          and data['onlyHere'] == [] and not (art / 'gate2-closure.json').exists(), f'rc={rc} {out.strip()} {data}')
+
+    # d: not an extracted AppImage
+    (tree / 'AppRun').unlink()
+    art = temp / 'art-d'
+    receipts(art, paths)
+    rc, out = run(art, tree)
+    check('d tree without AppRun: exit 2, nothing written',
+          rc == 2 and 'not an extracted AppImage' in out and not (art / 'gate2-closure.json').exists(),
+          f'rc={rc} {out.strip()}')
+
+print(f'gate2-closure checks: {4 - failures} of 4 passed')
+sys.exit(1 if failures else 0)
