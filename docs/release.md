@@ -214,10 +214,12 @@ failed-download acceptance; the v0.1.5 ledger records the exact hosted
 AppImage's old-client update/relaunch and recovery checks. Keep the legacy,
 zsync and metadata/rollback limits distinct from payload authentication.
 
-The [v0.1.11 release ledger](v0.1.11-validation.md#published-v0111-2026-12-03)
+The [v0.1.12 release ledger](v0.1.12-validation.md#published-v0112-2026-12-03)
 records the most recent publication: source and tag, hosted CI, Release,
-signing and Pages runs, the seven asset identities and the live stable-feed
-check.
+signing and Pages runs, the seven asset identities, the live stable-feed
+check and gate 2. The
+[v0.1.11 ledger](v0.1.11-validation.md#published-v0111-2026-12-03) records
+the one before.
 
 ## Packaging boundaries
 
