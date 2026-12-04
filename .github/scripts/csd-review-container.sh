@@ -84,6 +84,33 @@ if reviewed is not None:
                  % (*built, expected['outputSHA256'], expected['outputSize']))
 PDEOF
     export PD_LLVM_SYMBOLIZER_DIR="$pd_symbolizer"
+    # The table of glibc's unexported functions for this image's libc.so.6
+    # (share/gsperformance/libc-symbols), built from the libc6-dbg its recipe
+    # pins: apt-get download in this image, else the recipe's snapshot URL.
+    # The build checks the .deb and both build-ids against the recipe; the
+    # table must then be the one the review record names.
+    pd_libc_symbols="$pd_work/libc-symbols"
+    pd_libc_symbols_recipe="$pd_repo/packaging/linux/libc-symbols.json"
+    rm -rf "$pd_libc_symbols" "$pd_work/libc-symbols-build"
+    pd_run_logged "$pd_work/logs/libc-symbols-build.log" python3 "$pd_repo/packaging/linux/build-libc-symbols.py" \
+      --recipe "$pd_libc_symbols_recipe" --work "$pd_work/libc-symbols-build" --output "$pd_libc_symbols" \
+      --receipt "$pd_libc_symbols/build-receipt.json" --libc /lib/x86_64-linux-gnu/libc.so.6
+    rm -rf "$pd_work/libc-symbols-build"
+    python3 - "$pd_libc_symbols" "$pd_repo" <<'PDEOF'
+import hashlib, json, sys
+from pathlib import Path
+out, repo = Path(sys.argv[1]), Path(sys.argv[2])
+inputs = json.loads((repo / 'packaging/linux/csd-ci-inputs.json').read_text())
+reviewed = json.loads((repo / inputs['reviewInputs']).read_text()).get('libcSymbols')
+if reviewed is None:
+    sys.exit('libc-symbols: the review record has no libcSymbols entry')
+table = out / (reviewed['buildId'] + '.tsv')
+built = (hashlib.sha256(table.read_bytes()).hexdigest(), table.stat().st_size)
+expected = (reviewed['table']['sha256'], reviewed['table']['size'])
+if built != expected:
+    sys.exit('libc-symbols: built %s (%d bytes), reviewed %s (%d bytes)' % (*built, *expected))
+PDEOF
+    export PD_LIBC_SYMBOLS_DIR="$pd_libc_symbols"
     pd_theme="$pd_work/theme"
     bash "$pd_repo/scripts/pinned-checkout.sh" adwaita "$pd_theme" >"$pd_work/logs/theme-checkout.log" 2>&1
     # A new phase shell; builder strips host compile/search overrides too.
@@ -151,6 +178,14 @@ PDEOF
     pd_run_logged "$pd_work/logs/packaged-source-lines.log" \
       env PD_PACKAGED_ADDR2LINE="$pd_final_usr/runtime/bin/llvm-addr2line" \
       PD_PACKAGED_GSTRACE="$pd_final_usr/runtime/bin/gstrace" python3 Tests/source-line-checks.py
+    # The shipped libc symbol table: its static gate bound to this image
+    # (libc6 version and libc.so.6 build-id), then httpish read by the
+    # packaged gstrace through its own lookup, GSP_LIBC_SYMBOLS unset.
+    python3 scripts/check-csd-package.py libc-symbols "$pd_final_usr" --container-inputs "$pd_state" \
+      --libc /lib/x86_64-linux-gnu/libc.so.6 >"$pd_work/logs/libc-symbols-gate.json"
+    pd_run_logged "$pd_work/logs/libc-symbols-e2e.log" env -u GSP_LIBC_SYMBOLS \
+      python3 Tests/libc-symbols-e2e.py --require --gstrace "$pd_final_usr/runtime/bin/gstrace" \
+      --httpish Tests/out/httpish
     python3 "$pd_final" prepare --root "$pd_repo" --version "$CSD_VERSION" \
       --packages dist/packages --directory dist/ci/csd-review
     python3 scripts/collect-csd-sources.py --version "$CSD_VERSION" --output dist/ci/csd-review \

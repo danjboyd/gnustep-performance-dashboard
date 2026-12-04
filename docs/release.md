@@ -56,6 +56,18 @@ v0.1.12's SDK lock, patches and symbolizer. The bound `package-stage.sh`
 digest changes because that script now stages the table. The v0.1.12
 manifest stays byte-identical.
 
+In CI, the CSD review phase builds the table inside the review image and
+requires it to be the record's (`libcSymbols.table`, SHA-256 and size).
+It then exports `PD_LIBC_SYMBOLS_DIR`, which the custom CSD path requires.
+On the final AppImage, the review phase runs the libc-symbols gate with
+the image's `container-inputs.json` and `libc.so.6`. It then runs
+`Tests/libc-symbols-e2e.py --require` with the packaged gstrace. That
+check records httpish and requires `libc.so.6` frames to be named from the
+table, with `__syscall_cancel_arch` and `start_thread` present. Without
+the table, it requires the locator (`~sem_trywait+0x30`,
+`~pthread_condattr_setpshared+0x2d0`). The corresponding-source verifier
+requires the glibc source whenever the record has `libcSymbols`.
+
 The v0.1.8 welcome-window work adds the pinned `gnustep-trellis` checkout from
 `packaging/release-inputs.json`. `package-build.sh` builds it separately with
 ARC and `hot_reload=no`, and writes a receipt for both shared libraries.

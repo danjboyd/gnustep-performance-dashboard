@@ -214,6 +214,9 @@ def finish_evidence(custom, work, evidence):
     for name in (check.STAGED_SYMBOLIZER_RECIPE, check.STAGED_SYMBOLIZER_RECEIPT):
         shutil.copy2(stage / name, metadata / Path(name).name)
     libc_symbols = libc_symbols_packages(stage)
+    review = json.loads((root / json.loads((root / "packaging/linux/csd-ci-inputs.json").read_text())["reviewInputs"]).read_text())
+    check.require(libc_symbols or "libcSymbols" not in review,
+                  "the review record promises the libc symbol table, but the stage has none")
     if libc_symbols:
         for name in (check.STAGED_LIBC_SYMBOLS_RECIPE, check.STAGED_LIBC_SYMBOLS_RECEIPT):
             shutil.copy2(stage / name, metadata / Path(name).name)

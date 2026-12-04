@@ -386,6 +386,24 @@ record httpish-short --wall-threads blocked --thread-states --instrument time-pr
 "$GSTRACE" report "$OUT/httpish-short.gstrace" threads >"$OUT/httpish-short-threads.txt" 2>/dev/null
 check "a pool named at start and gone in under 1 s shows all 16 names, none as httpish" \
   "[ \$(grep -c -E '^(http-worker|load-client)-[0-7] ' '$OUT/httpish-short-threads.txt') = 16 ] && ! grep -q -E '^httpish [0-9]' '$OUT/httpish-short-threads.txt'"
+# The packaged libc symbol table, read by this tree's gstrace.  CI's review
+# phase exports PD_LIBC_SYMBOLS_DIR (build-libc-symbols.py's output);
+# without it, or on a libc of another build, this is a counted skip.
+if [ -n "${PD_LIBC_SYMBOLS_DIR:-}" ]; then
+  python3 "$ROOT/Tests/libc-symbols-e2e.py" --gstrace "$GSTRACE" --httpish "$OUT/httpish" \
+    --tables "$PD_LIBC_SYMBOLS_DIR" >"$OUT/libc-symbols-e2e.log" 2>&1
+  rc=$?
+  if [ $rc -eq 0 ]; then
+    pass "libc symbol table: libc frames named from the table, the locator without it"
+  elif [ $rc -eq 77 ]; then
+    skip "libc symbol table e2e: $(tail -1 "$OUT/libc-symbols-e2e.log")"
+  else
+    cat "$OUT/libc-symbols-e2e.log"
+    fail "libc symbol table e2e"
+  fi
+else
+  skip "libc symbol table e2e: PD_LIBC_SYMBOLS_DIR is not set"
+fi
 check "report --thread selects a renamed thread by its new name" \
   "'$GSTRACE' report '$OUT/httpish.gstrace' top --thread http-worker-1 --limit 1 2>/dev/null | grep -q 'of CPU time'"
 check "trace records the target architecture" \

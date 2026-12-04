@@ -156,6 +156,9 @@ class CSDSourceChecks(unittest.TestCase):
             distributionSources=[dict(name='fixture', revision='1.0')],
             distributionBinaries=[dict(package='libfixture1', source='fixture', revision='1.0')])
         self.save()
+        # The active review record promises the libc symbol table, so its
+        # glibc source and recipe are part of every complete archive.
+        self.libc_recipe = self.add_libc_symbols()
 
     def save(self):
         (self.tree / 'sources.json').write_text(json.dumps(self.manifest))
@@ -190,6 +193,10 @@ class CSDSourceChecks(unittest.TestCase):
         licenses = stage / 'metadata/licenses'
         licenses.mkdir(parents=True)
         shutil.copy2(self.tree / 'metadata/host-libraries.txt', licenses / 'host-libraries.txt')
+        (stage / 'metadata').mkdir(exist_ok=True)
+        shutil.copy2(self.project / source.package_check.LIBC_SYMBOLS_RECIPE,
+                     stage / source.package_check.STAGED_LIBC_SYMBOLS_RECIPE)
+        (stage / source.package_check.STAGED_LIBC_SYMBOLS_RECEIPT).write_text('{}')
         recipe = stage / source.package_check.STAGED_SYMBOLIZER_RECIPE
         if symbolizer:
             shutil.copy2(self.project / source.package_check.SYMBOLIZER_RECIPE, recipe)
@@ -288,7 +295,9 @@ class CSDSourceChecks(unittest.TestCase):
         record = self.add_symbolizer_reference()
         self.assertEqual(self.verify()['referenceSourceCount'], 1)
         self.assertEqual(record['sha256'], json.loads((ROOT / source.package_check.SYMBOLIZER_RECIPE).read_text())['archiveSHA256'])
-        self.assertFalse(any(path.suffix == '.xz' for path in self.tree.rglob('*')))
+        # The reference-only LLVM tarball is named, not copied (glibc's .xz
+        # source files are included, in debian/).
+        self.assertFalse(any(path.suffix == '.xz' and path.name.startswith('llvm') for path in self.tree.rglob('*')))
 
     def test_reference_sha_must_equal_the_receipts_verified_tarball(self):
         record = self.add_symbolizer_reference()
@@ -390,7 +399,7 @@ class CSDSourceChecks(unittest.TestCase):
         return recipe
 
     def test_glibc_source_for_the_libc_symbol_table_is_included_as_pinned(self):
-        recipe = self.add_libc_symbols()
+        recipe = self.libc_recipe
         self.verify()
         self.assertIn(dict(name='glibc', revision='2.41-12+deb13u5'), self.manifest['distributionSources'])
         dsc = self.tree / 'debian' / recipe['source']['files'][0]['file']
@@ -411,9 +420,18 @@ class CSDSourceChecks(unittest.TestCase):
         self.save()
         with self.assertRaisesRegex(ValueError, 'libc-symbols recipe differs from the application'):
             self.verify()
+        # A record that promises the table and an archive without its source.
+        metadata_recipe.unlink()
+        self.manifest['distributionBinaries'] = [item for item in binaries if 'dataIn' not in item]
+        self.manifest['distributionSources'] = [dict(name='fixture', revision='1.0')]
+        for pin in recipe['source']['files']:
+            (self.tree / 'debian' / pin['file']).unlink()
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'promises the libc symbol table'):
+            self.verify()
 
     def test_collector_fetches_the_pinned_glibc_source_and_refuses_other_bytes(self):
-        recipe, target = self.libc_symbols_recipe()
+        recipe, target = self.libc_recipe, self.project / source.package_check.LIBC_SYMBOLS_RECIPE
         pins = {pin['file']: (self.tree / 'debian' / pin['file']).read_bytes() for pin in recipe['source']['files']}
         stage = self.project / 'dist/stage'
         with patch.object(collector, 'root', self.project):

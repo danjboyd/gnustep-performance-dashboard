@@ -2,6 +2,7 @@
 """Offline CI policy/data-flow tests; never build an image, SDK, theme or app."""
 import copy
 import hashlib
+import os
 import importlib.util
 import json
 import shutil
@@ -212,6 +213,53 @@ class CSDCIChecks(unittest.TestCase):
         self.assertLess(consume.index('build-llvm-symbolizer.py'), consume.index('GNUstep.sh'))
         self.assertIn("cached build is for another recipe", consume)
         self.assertLess(consume.index('export PD_LLVM_SYMBOLIZER_DIR'), consume.index('package-linux.sh --version'))
+
+    def test_libc_symbol_table_is_built_bound_gated_and_read_in_the_review(self):
+        consume = (ROOT / '.github/scripts/csd-review-container.sh').read_text().split('  review)')[1].split('\n    ;;')[0]
+        order = ['build-libc-symbols.py', "libc-symbols: built %s", 'export PD_LIBC_SYMBOLS_DIR',
+                 'package-linux.sh --version', '"$pd_final" extract',
+                 'check-csd-package.py libc-symbols "$pd_final_usr" --container-inputs "$pd_state"',
+                 'Tests/libc-symbols-e2e.py --require', '"$pd_final" prepare', 'collect-csd-sources.py']
+        positions = [consume.index(marker) for marker in order]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn('--libc /lib/x86_64-linux-gnu/libc.so.6 >"$pd_work/logs/libc-symbols-gate.json"', consume)
+        self.assertIn('env -u GSP_LIBC_SYMBOLS', consume)
+        # The custom CSD path cannot stage without the table.
+        stage = (ROOT / 'scripts/package-stage.sh').read_text()
+        start = stage.index('if [[ -z "${PD_LIBC_SYMBOLS_DIR:-}" && -n "${PD_CSD_TOOLCHAIN_LOCK:-}" ]]; then')
+        snippet = stage[start:stage.index('\nfi\n', start) + 4]
+        def stage_with(lock):
+            return subprocess.run(['bash', '-c', 'set -euo pipefail\n' + snippet],
+                                  env=dict(os.environ, PD_CSD_TOOLCHAIN_LOCK=lock, PD_LIBC_SYMBOLS_DIR=''),
+                                  capture_output=True, text=True, timeout=5)
+        refused = stage_with('reviewed.lock')
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn('the custom CSD path requires PD_LIBC_SYMBOLS_DIR', refused.stderr)
+        self.assertEqual(stage_with('').returncode, 0)
+
+    def test_built_libc_symbol_table_must_be_the_reviewed_one(self):
+        consume = (ROOT / '.github/scripts/csd-review-container.sh').read_text().split('  review)')[1]
+        script = consume.split('build-libc-symbols.py', 1)[1].split("<<'PDEOF'\n", 1)[1].split('PDEOF\n', 1)[0]
+        with tempfile.TemporaryDirectory(prefix='pd-libc-symbols-bind-') as temporary:
+            repo, out = Path(temporary) / 'repo', Path(temporary) / 'out'
+            (repo / 'packaging/linux').mkdir(parents=True); out.mkdir()
+            shutil.copy2(ROOT / 'packaging/linux/csd-ci-inputs.json', repo / 'packaging/linux/csd-ci-inputs.json')
+            active = json.loads((ROOT / 'packaging/linux/csd-ci-inputs.json').read_text())['reviewInputs']
+            reviewed = json.loads((ROOT / active).read_text())
+            content = b'# build-id x\n1 1 reviewed_table\n'
+            reviewed['libcSymbols']['table'].update(sha256=hashlib.sha256(content).hexdigest(), size=len(content))
+            (repo / active).write_text(json.dumps(reviewed))
+            table = out / (reviewed['libcSymbols']['buildId'] + '.tsv')
+            run = lambda: subprocess.run([sys.executable, '-', out, repo], input=script, text=True, capture_output=True)
+            table.write_bytes(content)
+            self.assertEqual(run().returncode, 0)
+            table.write_bytes(content + b'2 1 other\n')
+            result = run()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('reviewed ' + hashlib.sha256(content).hexdigest(), result.stderr)
+            del reviewed['libcSymbols']
+            (repo / active).write_text(json.dumps(reviewed))
+            self.assertIn('has no libcSymbols entry', run().stderr)
 
     def test_built_symbolizer_must_be_the_reviewed_one(self):
         consume = (ROOT / '.github/scripts/csd-review-container.sh').read_text().split('  review)')[1]

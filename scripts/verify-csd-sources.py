@@ -223,6 +223,9 @@ def verify_tree(directory, commit, expected_lock_sha):
             policy.require(hashlib.sha256(raw).hexdigest() == patch['sha256'], 'application archive omits/differs patch')
         reference_count = verify_references(directory, manifest, app)
         recipe = directory / 'metadata' / PurePosixPath(package_check.STAGED_LIBC_SYMBOLS_RECIPE).name
+        # A record that promises the libc symbol table promises its glibc source.
+        policy.require(recipe.exists() or 'libcSymbols' not in review,
+                       'the review record promises the libc symbol table, but its glibc source and recipe are missing')
         if recipe.exists():
             reviewed = app.extractfile('PerformanceDashboard/' + package_check.LIBC_SYMBOLS_RECIPE).read()
             policy.require(policy.sha(recipe) == hashlib.sha256(reviewed).hexdigest(),

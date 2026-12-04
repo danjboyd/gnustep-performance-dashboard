@@ -305,7 +305,11 @@ fi
 # from packaging/linux/build-libc-symbols.py run with --output
 # "$PD_LIBC_SYMBOLS_DIR" --receipt "$PD_LIBC_SYMBOLS_DIR/build-receipt.json".
 # The symbolicator finds share/gsperformance/libc-symbols/<build-id>.tsv by
-# walking up from gstrace's directory.  Optional until the CSD path builds it.
+# walking up from gstrace's directory.  The custom CSD path requires it.
+if [[ -z "${PD_LIBC_SYMBOLS_DIR:-}" && -n "${PD_CSD_TOOLCHAIN_LOCK:-}" ]]; then
+  printf 'package-stage: the custom CSD path requires PD_LIBC_SYMBOLS_DIR\n' >&2
+  exit 1
+fi
 if [[ -n "${PD_LIBC_SYMBOLS_DIR:-}" ]]; then
   libc_symbols_recipe="$repo_root/packaging/linux/libc-symbols.json"
   libc_symbols_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["buildId"])' "$libc_symbols_recipe")"
