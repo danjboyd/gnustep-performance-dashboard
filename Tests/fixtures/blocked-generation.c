@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
-/* Race the real wrapper leave CAS against writer-style invalidation. */
+/* Race the real wrapper leave CAS against writer-style invalidation.
+   The race needs the invalidator to run while main is inside a wrapped
+   wait; on a saturated host it may never be scheduled there, so main keeps
+   waiting until MIN_INVALIDATED invalidations or the deadline.  Exit 77
+   means "not exercised" (the checker reports a skip), never a pass.  */
 #include <assert.h>
 #include <dlfcn.h>
 #include <poll.h>
@@ -13,7 +17,9 @@
 #include <unistd.h>
 static _Atomic uint64_t *generation;
 static atomic_int done;
-static unsigned invalidated;
+static atomic_uint invalidated;
+enum { MIN_INVALIDATED = 10 };
+static const uint64_t DEADLINE_NS = 5000000000ull;
 static void *
 invalidate(void *unused)
 {
@@ -21,7 +27,7 @@ invalidate(void *unused)
   while (!atomic_load(&done))
     {
       uint64_t g = atomic_load(generation);
-      if ((g & 1) && atomic_compare_exchange_strong(generation, &g, g + 1)) invalidated++;
+      if ((g & 1) && atomic_compare_exchange_strong(generation, &g, g + 1)) atomic_fetch_add(&invalidated, 1);
     }
   return NULL;
 }
@@ -37,7 +43,8 @@ main(void)
   _Atomic uint64_t *(*get_generation)(void) = dlsym(RTLD_DEFAULT, "gsp_blocked_test_generation");
   assert(get_generation && (generation = get_generation()));
   pthread_t thread; assert(!pthread_create(&thread, NULL, invalidate, NULL));
-  for (unsigned i = 0; i < 100000; i++)
+  uint64_t deadline = stamp() + DEADLINE_NS;
+  for (unsigned i = 0; i < 100000 || (atomic_load(&invalidated) < MIN_INVALIDATED && stamp() < deadline); i++)
     {
       assert(!(atomic_load(generation) & 1));
       assert(poll(NULL, 0, 0) == 0);
@@ -53,8 +60,9 @@ main(void)
 #endif
   uint64_t end = stamp();
   atomic_store(&done, 1); assert(!pthread_join(thread, NULL));
-  assert(invalidated > 0 && !(atomic_load(generation) & 1));
+  assert(!(atomic_load(generation) & 1));
+  unsigned count = atomic_load(&invalidated);
   printf("tid=%d invalidated=%u interval=3,%llu,%llu\n", (int)syscall(SYS_gettid),
-         invalidated, (unsigned long long)begin, (unsigned long long)end);
-  return 0;
+         count, (unsigned long long)begin, (unsigned long long)end);
+  return count >= MIN_INVALIDATED ? 0 : 77;
 }

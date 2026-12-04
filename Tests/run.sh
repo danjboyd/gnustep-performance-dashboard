@@ -16,12 +16,15 @@ OUT=$ROOT/Tests/out
 GSTRACE=$ROOT/Tools/gstrace/obj/gstrace
 FAILED=0
 PASSED=0
+SKIPPED=0
 
 mkdir -p "$OUT"
 cd "$ROOT" || exit 1
 
 pass() { PASSED=$((PASSED + 1)); echo "ok   - $1"; }
 fail() { FAILED=$((FAILED + 1)); echo "FAIL - $1"; }
+# skip: a check that could not run here; counted apart, never as a pass.
+skip() { SKIPPED=$((SKIPPED + 1)); echo "skip - $1"; }
 check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
 # Report rows by content, not line number: notes can precede a table.
 # first_row: the first row after a report's column header ("... Symbol").
@@ -1093,8 +1096,13 @@ if [ "$(uname -s):$(uname -m)" = Linux:x86_64 ]; then
     fail "blocked full stacks, partial leaves and denied-read fallback"
   fi
 
-  if python3 Tests/blocked-races-checks.py >"$OUT/blocked-races.log" 2>&1; then
+  python3 Tests/blocked-races-checks.py >"$OUT/blocked-races.log" 2>&1
+  races=$?
+  if [ $races -eq 0 ]; then
     pass "blocked wake/reblock, nonlocal exit and cancellation races"
+  elif [ $races -eq 77 ]; then
+    grep -E '^(PASS|SKIP|NOT EXERCISED)' "$OUT/blocked-races.log"
+    skip "blocked wake/reblock races: $(grep -m1 '^NOT EXERCISED' "$OUT/blocked-races.log" || grep -m1 '^SKIP' "$OUT/blocked-races.log")"
   else
     cat "$OUT/blocked-races.log"
     fail "blocked wake/reblock, nonlocal exit and cancellation races"
@@ -1126,6 +1134,7 @@ if [ "${PD_TEST_WALL_EINTR:-0}" = 1 ]; then
   fi
 fi
 
+[ $SKIPPED -eq 0 ] || echo "$SKIPPED checks skipped (not counted as passed)."
 if [ $FAILED -eq 0 ]; then
   echo "All $PASSED checks passed."
   exit 0

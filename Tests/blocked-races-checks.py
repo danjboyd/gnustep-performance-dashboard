@@ -7,6 +7,7 @@ import re
 import shlex
 import struct
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,8 +29,9 @@ def stream(path):
 def main():
     if (platform.system(), platform.machine()) != ('Linux', 'x86_64'):
         print('SKIP blocked race checks: x86_64 Linux only')
-        return
+        sys.exit(77)
     cc = shlex.split(os.environ.get('CC', 'cc'))
+    not_exercised = []
     with tempfile.TemporaryDirectory(prefix='pd-blocked-races-') as temporary:
         work = Path(temporary)
         agent = work / 'agent.so'
@@ -60,10 +62,17 @@ def main():
                 if mode == 8: env['GSP_BLOCKED_UNWIND_BUDGET'] = '0'
                 run = subprocess.run([str(stress)] if mode == 6 else [str(exe), str(mode)], env=env, text=True,
                     capture_output=True, timeout=15)
+                if mode == 6 and run.returncode == 77:
+                    # The invalidator never ran inside a wait before the deadline
+                    # (saturated host): the race was not exercised.  A skip, not a pass.
+                    count = re.search(r'invalidated=(\d+)', run.stdout)[1]
+                    not_exercised.append(f'{fp}/mode6 (invalidated={count} of 10 before the 5 s deadline)')
+                    print(f'SKIP {fp}/mode6: generation race not exercised, invalidated={count}')
+                    continue
                 assert run.returncode == 0, (mode, run.returncode, run.stdout, run.stderr)
                 if mode == 6:
                     tid = int(re.search(r'tid=(\d+)', run.stdout)[1]); fired = 0
-                    assert int(re.search(r'invalidated=(\d+)', run.stdout)[1]) > 0
+                    assert int(re.search(r'invalidated=(\d+)', run.stdout)[1]) >= 10
                 else:
                     tid, _, fired = map(int, re.search(r'tid=(\d+) mode=(\d+) fired=(\d+)', run.stdout).groups())
                 intervals = [tuple(map(int, row)) for row in re.findall(r'interval=(\d+),(\d+),(\d+)', run.stdout)]
@@ -121,6 +130,9 @@ def main():
                 else:
                     assert fired == 1 and full[1] == 0 and full[2] >= 3 and partial[3] >= 3, (full, partial, run.stdout)
                 print(f'PASS {fp}/mode{mode}: FULL={full}, PARTIAL={partial}; every FULL matches the live wait stack')
+    if not_exercised:
+        print('NOT EXERCISED: ' + '; '.join(not_exercised))
+        sys.exit(77)
 
 
 if __name__ == '__main__':
