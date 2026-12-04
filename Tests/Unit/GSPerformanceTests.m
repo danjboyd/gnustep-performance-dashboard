@@ -1955,6 +1955,85 @@ packaged_table_fixture(NSString *dir, NSString *fileID, NSString *headerID)
     }
 }
 
+/* One exported function, several unwind entries: glibc's clone gives its
+   child entry FDEs of its own, so the bottom frame of every thread clone
+   starts lies in an FDE that begins inside the export.  The symbol's size
+   names those frames; past its end the locator stays.  */
+- (void) testSizedExportNamesFramesInItsLaterFDEs
+{
+  NSFileManager *fm = [NSFileManager defaultManager];
+  NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+  NSString *tables = [root stringByAppendingPathComponent: @"tables"];
+  [fm createDirectoryAtPath: tables withIntermediateDirectories: YES attributes: nil error: NULL];
+  NSString *path = [root stringByAppendingPathComponent: @"libclonelike.so"];
+  NSData *identifier = [NSData dataWithBytes: "\x6a\x6b\x6c\x6d" length: 4];
+  NSMutableData *image = [symbol_elf_fixture(identifier, NO) mutableCopy];   /* "exported" at 0x1000 */
+  uint8_t *bytes = image.mutableBytes;
+  ((Elf64_Sym *)(bytes + 512))->st_size = 0x5b;                            /* clone's size: to 0x105b */
+  Elf64_Ehdr *header = (Elf64_Ehdr *)bytes;
+  header->e_shnum = 6; header->e_shstrndx = 4;
+  Elf64_Shdr *sections = (Elf64_Shdr *)(bytes + 1024);
+  const char names[] = "\0.eh_frame_hdr\0.shstrtab\0";
+  memcpy(bytes + 768, names, sizeof(names));
+  sections[4].sh_type = FixtureSHTStrtab; sections[4].sh_offset = 768;
+  sections[4].sh_size = sizeof(names);
+  /* .eh_frame_hdr: version 1, pcrel|sdata4 frame pointer, udata4 count,
+     datarel|sdata4 table of (function start, FDE) relative to sh_addr.  */
+  const uint64_t hdrAddr = 0x2000;
+  const uint64_t starts[] = { 0x1000, 0x103a, 0x104a, 0x1080 };   /* clone's layout, then a hidden function */
+  uint8_t *hdr = bytes + 832;
+  hdr[0] = 1; hdr[1] = 0x1b; hdr[2] = 0x03; hdr[3] = 0x3b;
+  uint32_t fdes = 4;
+  memcpy(hdr + 8, &fdes, 4);
+  for (unsigned k = 0; k < fdes; k++)
+    {
+      int32_t rel = (int32_t)((int64_t)starts[k] - (int64_t)hdrAddr);
+      memcpy(hdr + 12 + 8 * k, &rel, 4);
+    }
+  sections[5].sh_type = SHT_PROGBITS; sections[5].sh_name = 1;
+  sections[5].sh_addr = hdrAddr; sections[5].sh_offset = 832;
+  sections[5].sh_size = 12 + 8 * fdes;
+  [image writeToFile: path atomically: YES];
+  const char *current = getenv("GSP_LIBC_SYMBOLS");
+  NSString *saved = current ? [NSString stringWithUTF8String: current] : nil;
+  const char *roots = getenv("GSP_DEBUG_ROOTS");
+  NSString *savedRoots = roots ? [NSString stringWithUTF8String: roots] : nil;
+  @try
+    {
+      setenv("GSP_DEBUG_ROOTS", "/nonexistent/pd-debug-root", 1);
+      setenv("GSP_LIBC_SYMBOLS", tables.UTF8String, 1);   /* no table for this build */
+      TraceBuilder *builder = [[TraceBuilder alloc] initWithPID: 4242];
+      [builder image: path.UTF8String base: 0x70000000 start: 0x70001000 end: 0x70002000 buildID: identifier];
+      [builder end: builder.start + MS];
+      NSString *bundle = [builder writeBundleNamed: @"multi-fde-export" instruments: nil];
+      GSPTrace *trace = [GSPTrace traceWithPath: bundle error: NULL];
+      GSPSymbolicator *symbols = trace.targetProcess.symbolicator;
+      GSPSymbol *symbol = [symbols symbolForAddress: 0x70001010];          /* the first FDE */
+      XCTAssertEqualObjects(symbol.name, @"exported");
+      symbol = [symbols symbolForAddress: 0x70001040];                     /* the second: clone's child entry */
+      XCTAssertEqualObjects(symbol.name, @"exported");
+      XCTAssertFalse(symbol.isUnknown);
+      XCTAssertEqual(symbol.start, (uint64_t)0x70001000);
+      XCTAssertEqualObjects([symbols symbolForAddress: 0x7000105a].name, @"exported");   /* last byte */
+      /* Past the export's size, in the same FDE or the next: the locator. */
+      symbol = [symbols symbolForAddress: 0x7000105b];
+      XCTAssertEqualObjects(symbol.name, @"~exported+0x4a");
+      XCTAssertTrue(symbol.isUnknown);
+      symbol = [symbols symbolForAddress: 0x70001090];
+      XCTAssertEqualObjects(symbol.name, @"~exported+0x80");
+      XCTAssertTrue(symbol.isUnknown);
+      [fm removeItemAtPath: bundle error: NULL];
+    }
+  @finally
+    {
+      if (saved) setenv("GSP_LIBC_SYMBOLS", saved.UTF8String, 1);
+      else unsetenv("GSP_LIBC_SYMBOLS");
+      if (savedRoots) setenv("GSP_DEBUG_ROOTS", savedRoots.UTF8String, 1);
+      else unsetenv("GSP_DEBUG_ROOTS");
+      [fm removeItemAtPath: root error: NULL];
+    }
+}
+
 - (void) testReusedMappingWithDifferentRecordedIdentityStaysUnknown
 {
   TraceBuilder *builder = [[TraceBuilder alloc] initWithPID: 4242];

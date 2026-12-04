@@ -29,6 +29,12 @@
   build ID 93f70d1a…f871). The glibc source files (20,854,088 bytes,
   already compressed) make the sources archive about 20.9 MB larger than
   v0.1.12's.
+- Symbols: an exported function split across several unwind entries is
+  named by its symbol's size wherever the address falls inside it. glibc's
+  clone gives its child entry unwind entries of its own, so where threads
+  start through `clone` rather than `clone3` (a container whose seccomp
+  policy has no `clone3`), the frame under every `start_thread` read
+  `~clone+0x3a`; it now reads `clone`.
 - Thread names recorded during one writer pass were applied in stream
   order, so a thread could keep its pre-rename name; the reader now orders
   names by record time. Traces from any version read correctly with this

@@ -1251,9 +1251,13 @@ packagedName(GSPSymbol *sym, GSPImage *image, uint64_t address)
               name = [_impNames objectAtIndex: impIndex];
               start = fabs_;
             }
+          /* A sized symbol that covers the address names it even when an
+             unwind entry starts inside that symbol: hand-written assembly
+             can give one function several FDEs (glibc's clone has one for
+             the child's entry, the bottom frame of every thread it starts).  */
           else if (es != NULL && (es->start + image.base == fabs_
-                                  || (es->size && address - image.base < es->start + es->size
-                                      && es->start + image.base > fabs_)))
+                                  || (es->size && address - image.base >= es->start
+                                      && address - image.base < es->start + es->size)))
             name = [GSPSymbolicator demangle: [elf nameOf: es]];
           else if (es != NULL && es->size == 0 && es->start + image.base >= fabs_)
             name = [GSPSymbolicator demangle: [elf nameOf: es]];
