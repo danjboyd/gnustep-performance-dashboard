@@ -12,7 +12,8 @@ payload-closure.json stands in for CI's record.
   c  one ELF only in CI's set   -> exit 1, its path in onlyInCI
   d  a tree without AppRun      -> exit 2
 
-Skips, with the reason, where the policy's tools (cc, readelf, ldd) are missing.
+Exits 77 with the reason (Tests/run.sh counts a skip, never a pass) where
+the policy's tools (cc, readelf, ldd) are missing.
 """
 import json
 from pathlib import Path
@@ -26,7 +27,7 @@ SCRIPT = ROOT / 'Tests/gate2-closure.py'
 missing = [tool for tool in ('cc', 'readelf', 'ldd') if not shutil.which(tool)]
 if sys.platform != 'linux' or missing:
     print('gate2-closure checks skipped: ' + ('not Linux' if sys.platform != 'linux' else 'missing ' + ', '.join(missing)))
-    sys.exit(0)
+    sys.exit(77)
 
 failures = 0
 

@@ -143,8 +143,13 @@ if [ "$(uname -s)" = Linux ]; then
     fail "combined CSD review identities"
   fi
   echo "== Gate 2 ELF closure (Tests/gate2-closure.py, synthetic tree)"
-  if python3 "$ROOT/Tests/gate2-closure-checks.py"; then
+  python3 "$ROOT/Tests/gate2-closure-checks.py" >"$OUT/gate2-closure.log" 2>&1
+  closure=$?
+  cat "$OUT/gate2-closure.log"
+  if [ $closure -eq 0 ]; then
     pass "gate 2 closure: match, extra here, missing here, not an AppImage"
+  elif [ $closure -eq 77 ]; then
+    skip "gate 2 closure: $(tail -1 "$OUT/gate2-closure.log")"
   else
     fail "gate 2 closure checks"
   fi
