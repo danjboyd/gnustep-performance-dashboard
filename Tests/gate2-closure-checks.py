@@ -10,6 +10,9 @@ payload-closure.json stands in for CI's record.
   a  the same ELF set as CI     -> exit 0, match true, JSON beside the receipts
   b  one ELF extra on this host -> exit 1, its path in onlyHere
   c  one ELF only in CI's set   -> exit 1, its path in onlyInCI
+  e  the libc symbol table and its metadata staged (package-stage.sh's
+     layout) -> still exit 0 with the same ELF set: the table is text and
+     needs no closure entry
   d  a tree without AppRun      -> exit 2
 
 Exits 77 with the reason (Tests/run.sh counts a skip, never a pass) where
@@ -108,6 +111,23 @@ with tempfile.TemporaryDirectory(prefix='pd-gate2-closure-') as temp:
           rc == 1 and data['match'] is False and data['onlyInCI'] == ['usr/runtime/lib/libpdgone.so.0']
           and data['onlyHere'] == [] and not (art / 'gate2-closure.json').exists(), f'rc={rc} {out.strip()} {data}')
 
+    # e: the packaged libc symbol table, as package-stage.sh stages it
+    recipe = json.loads((ROOT / 'packaging/linux/libc-symbols.json').read_text())
+    table = tree / 'usr/share/gsperformance/libc-symbols' / (recipe['buildId'] + '.tsv')
+    table.parent.mkdir(parents=True)
+    table.write_text('# build-id %s\n92620 48b start_thread\n' % recipe['buildId'])
+    for name in ('metadata/libc-symbols-recipe.json', 'metadata/libc-symbols-build-receipt.json',
+                 'metadata/licenses/libc-symbols/libc-symbols-NOTICE'):
+        (tree / 'usr' / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / 'usr' / name).write_text('{}\n')
+    art = temp / 'art-e'
+    receipts(art, paths)
+    rc, out = run(art, tree)
+    data = json.loads((art / 'gate2-closure.json').read_text()) if (art / 'gate2-closure.json').is_file() else {}
+    check('e libc symbol table staged: exit 0, the same 2 ELFs, nothing only here',
+          rc == 0 and data.get('match') is True and data.get('elfCount') == 2 and data.get('onlyHere') == [],
+          f'rc={rc} {out.strip()} {data}')
+
     # d: not an extracted AppImage
     (tree / 'AppRun').unlink()
     art = temp / 'art-d'
@@ -117,5 +137,5 @@ with tempfile.TemporaryDirectory(prefix='pd-gate2-closure-') as temp:
           rc == 2 and 'not an extracted AppImage' in out and not (art / 'gate2-closure.json').exists(),
           f'rc={rc} {out.strip()}')
 
-print(f'gate2-closure checks: {4 - failures} of 4 passed')
+print(f'gate2-closure checks: {5 - failures} of 5 passed')
 sys.exit(1 if failures else 0)

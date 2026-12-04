@@ -158,7 +158,7 @@ if [ "$(uname -s)" = Linux ]; then
   closure=$?
   cat "$OUT/gate2-closure.log"
   if [ $closure -eq 0 ]; then
-    pass "gate 2 closure: match, extra here, missing here, not an AppImage"
+    pass "gate 2 closure: match, extra here, missing here, libc table staged, not an AppImage"
   elif [ $closure -eq 77 ]; then
     skip "gate 2 closure: $(tail -1 "$OUT/gate2-closure.log")"
   else

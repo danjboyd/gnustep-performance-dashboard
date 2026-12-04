@@ -145,6 +145,9 @@ Gate 2 measures the ELF closure with `Tests/gate2-closure.py ARTIFACT_DIR TREE`.
 The script runs CI's own `payload_closure()` (`.github/scripts/csd-review-state.py`)
 on the extracted AppImage and writes `gate2-closure.json` beside the artifact's
 receipts. It passes only with CI's ELF set and notFound 0.
+The closure counts only dynamic ELF files, so the libc symbol table in
+`share/gsperformance/libc-symbols` (text) needs no entry and leaves CI's ELF
+set unchanged. The `libc-symbols` gate covers it instead.
 Results and provenance (source commit, pins, library build IDs and checks)
 are written to `dist/packages/`. A dirty-tree dry run is never release evidence
 for an exact committed candidate.
