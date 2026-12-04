@@ -8,8 +8,9 @@ NSString *GSPSyscallName(NSInteger number, NSString *machine);
 
 /* How a partial blocked leaf reports its syscall: "recvfrom, syscall 45",
    "syscall 999" when the number has no name, or, when the agent recorded no
-   syscall (-1), why: with a leaf PC the kernel listed the thread as blocked
-   outside any syscall (an in-kernel wait such as a page fault); without one
-   the thread had woken by the time its syscall file was read, so there was
-   no PC to record.  */
+   syscall (-1), what is known: with a leaf PC the kernel listed the thread
+   as blocked outside any syscall (an in-kernel wait such as a page fault);
+   without one the thread was waiting when its state was read (S or D) but
+   had woken by the time its syscall file was read, a separate read, so the
+   kernel gave "running" and no PC.  The sample's time is still a wait.  */
 NSString *GSPPartialLeafSyscallLabel(NSInteger number, BOOL hasPC, NSString *machine);

@@ -85,9 +85,26 @@ complete: 15 threads, 2.09 s CPU, 4244 request signposts.
 | 2 Stackless blocked time | 26.5 s of 42.6 s (62%) partial, 2559 skipped | 2.65 s of 42.71 s (6.2%) partial, 212 skipped; each thread's partial time listed (peak budget 14/pass, 24 ms walking, 1 time-capped pass) | 51f4427 | 6.2% still has no caller (5.8% when 51f4427 was measured; same within run-to-run noise) |
 | 3 Per-route latency | one `Request` row | `signposts --rollup --group-by message`: `/db` p95 14.8 ms, `/json` 1.7 ms, `/file` 143 µs | 9a9942e | none |
 | 4 Blocked time per request | not expressible | `top --kind wall-blocked --within Request --message /db`: 14.84 s, 82% `-[NSLock lock]` under `query_database` | ddcb17d | none |
-| 5 Raw syscall numbers | "syscall 45 / 202 / 230" | "recvfrom, syscall 45", "futex, syscall 202", "clock_nanosleep, syscall 230" | 794ce27 | 102 ms of leaves read "syscall -1" (no syscall known) |
+| 5 Raw syscall numbers | "syscall 45 / 202 / 230" | "recvfrom, syscall 45", "futex, syscall 202", "clock_nanosleep, syscall 230" | 794ce27 | none: see below (102 ms read "syscall -1" at 85a5730; labelled since 5c3ebd2) |
 | 6 Unnamed libc frames | `libc.so.6+0x9a700` | `~sem_trywait+0x30`: located, still unnamed | 2c6b72d | see below |
 | 7 Waits lumped together | R/S/D only | S/D split per thread: workers ~82% lock, ~18% sleep; load clients ~99% socket/poll | 118f044, cfc8aad | idle `accept` is not its own kind; it counts as socket/poll |
+
+**Gap 5's "syscall -1" leaves (v0.1.13 L4).** The agent reads a waiting
+thread's `/proc/self/task/TID/stat`, then its `/proc/self/task/TID/syscall`.
+These are two reads, and procfs has no way to make them one. When the
+thread wakes between them, stat says S but the syscall file says `running`:
+no syscall number and no PC. In the six v0.1.12 recordings of the v0.1.13
+baseline (httpish 3 6 8), every such leaf is this case: 20.5, 61.3, 61.3,
+72.2, 20.5 and 30.6 ms (median 46 ms), out of about 42.6 s of blocked time
+(about 0.1%). Each sample charges its own poll interval (about 10 ms), so
+these are 2 to 7 samples per run. None has a PC, so no in-kernel waits
+outside a syscall occurred. The time was still a wait, since the state read
+saw S. Re-reading after the wake would attach a later wait's syscall to the
+earlier interval. So the leaf states what is known, and since 5c3ebd2 the
+reader prints that rather than "-1". v0.1.13 words it as
+`in-kernel wait, syscall unknown: woke before its syscall was read`. The
+agent and the trace format are unchanged. In the S/D split by wait kind,
+these samples count as `other`.
 
 **What gap 6 still cannot do.** The assumption above, that the dynamic symbol
 table would name most of these frames, was wrong: the hot libc frames

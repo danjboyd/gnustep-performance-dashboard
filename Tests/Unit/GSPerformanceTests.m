@@ -740,9 +740,12 @@ top_rows(GSPCallTree *tree)
   XCTAssertNil(GSPSyscallName(202, nil));
   XCTAssertEqualObjects(GSPPartialLeafSyscallLabel(45, YES, @"x86_64"), @"recvfrom, syscall 45");
   XCTAssertEqualObjects(GSPPartialLeafSyscallLabel(100000, YES, @"x86_64"), @"syscall 100000");
-  XCTAssertEqualObjects(GSPPartialLeafSyscallLabel(-1, YES, @"x86_64"), @"no syscall: in-kernel wait, e.g. a page fault");
-  XCTAssertEqualObjects(GSPPartialLeafSyscallLabel(-1, NO, @"x86_64"), @"no syscall: thread had woken when read");
-  XCTAssertEqualObjects(GSPPartialLeafSyscallLabel(-1, NO, nil), @"no syscall: thread had woken when read");
+  XCTAssertEqualObjects(GSPPartialLeafSyscallLabel(-1, YES, @"x86_64"), @"in-kernel wait outside a syscall, e.g. a page fault");
+  XCTAssertEqualObjects(GSPPartialLeafSyscallLabel(-1, NO, @"x86_64"),
+                        @"in-kernel wait, syscall unknown: woke before its syscall was read");
+  XCTAssertEqualObjects(GSPPartialLeafSyscallLabel(-1, NO, nil),
+                        @"in-kernel wait, syscall unknown: woke before its syscall was read");
+  XCTAssertFalse([GSPPartialLeafSyscallLabel(-1, NO, @"x86_64") containsString: @"-1"]);
 }
 
 - (void) testComparisonClipsSignpostsAndBoundsLaterLeaks

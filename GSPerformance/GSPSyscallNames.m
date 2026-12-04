@@ -742,8 +742,8 @@ NSString *
 GSPPartialLeafSyscallLabel(NSInteger number, BOOL hasPC, NSString *machine)
 {
   if (number < 0)
-    return hasPC ? @"no syscall: in-kernel wait, e.g. a page fault"
-                 : @"no syscall: thread had woken when read";
+    return hasPC ? @"in-kernel wait outside a syscall, e.g. a page fault"
+                 : @"in-kernel wait, syscall unknown: woke before its syscall was read";
   NSString *name = GSPSyscallName(number, machine);
   return name ? [NSString stringWithFormat: @"%@, syscall %ld", name, (long)number]
               : [NSString stringWithFormat: @"syscall %ld", (long)number];

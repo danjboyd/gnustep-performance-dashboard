@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Reports: a partial blocked leaf with no syscall now reads `in-kernel wait,
+  syscall unknown: woke before its syscall was read` (the thread was waiting
+  when its state was read and had woken before the separate syscall read).
+  With a PC, it reads `in-kernel wait outside a syscall, e.g. a page fault`.
+  Reader only; traces are unchanged.
 - Symbols: frames in libc's unexported functions, such as
   `__syscall_cancel_arch` and `start_thread`, get plain names from a
   packaged table when the host's `libc.so.6` is the exact build the table
