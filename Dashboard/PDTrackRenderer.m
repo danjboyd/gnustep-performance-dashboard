@@ -491,7 +491,7 @@ accumulate(double *columns, NSUInteger width, double start, double perPixel,
       NSString *label = wait ? [@"sleeping: " stringByAppendingString: [PDTheme threadStateName: k]]
                                          : [PDTheme threadStateName: k];
       NSSize size = [label sizeWithAttributes: attrs];
-      if (x + 16 + size.width > NSMaxX(r))
+      if (x + 14 + size.width + 8 > NSMaxX(r))   /* swatch, label, 8 pt right margin */
         { x = r.origin.x + 8; y += 20; }
       [[PDTheme threadStateColor: k] set];
       NSRectFill(NSMakeRect(x, y + 3, 10, 10));
