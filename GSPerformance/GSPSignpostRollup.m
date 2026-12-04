@@ -143,7 +143,25 @@ in_windows(uint64_t time, NSData *data)
 NSArray *
 GSPWaitCategories(void)
 {
-  return @[@"lock", @"socket/poll", @"sleep", @"other"];
+  return @[@"lock", @"socket/poll", @"idle accept", @"sleep", @"other"];
+}
+
+NSDictionary *
+GSPBlockedTimeByWait(GSPTrace *trace, GSPProcess *process)
+{
+  NSMutableDictionary *byThread = [NSMutableDictionary dictionary];
+  for (NSUInteger i = 0; i < process.sampleCount; i++)
+    {
+      const GSPSample *sample = &process.samples[i];
+      if (sample->kind != GSP_SAMPLE_BLOCKED)
+        continue;
+      GSPSampleMetadata metadata = [process metadataForSample: sample];
+      NSString *category = GSPWaitCategory(metadata.waitKind, metadata.syscallNumber, trace.machine);
+      NSMutableDictionary *row = byThread[@(sample->tid)];
+      if (!row) { row = [NSMutableDictionary dictionary]; byThread[@(sample->tid)] = row; }
+      row[category] = @([row[category] unsignedLongLongValue] + metadata.durationNS);
+    }
+  return byThread;
 }
 
 NSString *
@@ -154,8 +172,10 @@ GSPWaitCategory(uint32_t waitKind, int32_t syscallNumber, NSString *machine)
     case GSP_WAIT_MUTEX: case GSP_WAIT_COND: case GSP_WAIT_SEM:
       return @"lock";
     case GSP_WAIT_POLL: case GSP_WAIT_SELECT: case GSP_WAIT_EPOLL:
-    case GSP_WAIT_RECV: case GSP_WAIT_ACCEPT: case GSP_WAIT_CONNECT:
+    case GSP_WAIT_RECV: case GSP_WAIT_CONNECT:
       return @"socket/poll";
+    case GSP_WAIT_ACCEPT:
+      return @"idle accept";   /* waiting for a connection, not serving one */
     case GSP_WAIT_SLEEP:
       return @"sleep";
     case GSP_WAIT_UNKNOWN:
@@ -168,8 +188,10 @@ GSPWaitCategory(uint32_t waitKind, int32_t syscallNumber, NSString *machine)
     return @"other";
   if ([name isEqual: @"futex"] || [name isEqual: @"futex_waitv"])
     return @"lock";
+  if ([name isEqual: @"accept"] || [name isEqual: @"accept4"])
+    return @"idle accept";
   if ([@[@"poll", @"ppoll", @"select", @"pselect6", @"epoll_wait", @"epoll_pwait", @"epoll_pwait2",
-         @"recvfrom", @"recvmsg", @"recvmmsg", @"accept", @"accept4", @"connect"] containsObject: name])
+         @"recvfrom", @"recvmsg", @"recvmmsg", @"connect"] containsObject: name])
     return @"socket/poll";
   if ([name isEqual: @"nanosleep"] || [name isEqual: @"clock_nanosleep"])
     return @"sleep";

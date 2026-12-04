@@ -356,7 +356,8 @@ compare_segments(const void *a, const void *b)
       const GSPThreadStateEvent *e = &_process.threadStates[i];
       if (!e->polls)
         continue;
-      uint32_t c = e->state == 'R' ? 0 : e->state == 'D' ? 1 : e->state == 'S' ? 6 : 7;
+      uint32_t c = e->state == 'R' ? PDStateRunning : e->state == 'D' ? PDStateDiskWait
+        : e->state == 'S' ? PDStateNotRecorded : PDStateOther;
       state_segment seg = { [_trace relativeTime: e->firstTime], [_trace relativeTime: e->time], c, -1 };
       NSMutableData *d = byThread[@(e->tid)];
       if (!d) { d = [NSMutableData data]; byThread[@(e->tid)] = d; }
@@ -377,6 +378,8 @@ compare_segments(const void *a, const void *b)
       _stateSegments[tid] = d;
     }
   NSArray *categories = GSPWaitCategories();
+  NSAssert([categories count] == PDStateWaitKinds, @"Thread States lane colours one category per wait kind");
+  NSUInteger otherWait = [categories indexOfObject: @"other"];
   for (NSUInteger i = 0; i < _process.sampleCount; i++)
     {
       const GSPSample *sm = &_process.samples[i];
@@ -385,7 +388,7 @@ compare_segments(const void *a, const void *b)
       GSPSampleMetadata m = [_process metadataForSample: sm];
       NSUInteger k = [categories indexOfObject: GSPWaitCategory(m.waitKind, m.syscallNumber, _trace.machine)];
       double end = [_trace relativeTime: sm->time];
-      state_segment span = { end - m.durationNS / 1e9, end, (uint32_t)(2 + (k == NSNotFound ? 3 : k)),
+      state_segment span = { end - m.durationNS / 1e9, end, (uint32_t)(PDStateFirstWait + (k == NSNotFound ? otherWait : k)),
                              m.syscallNumber };
       NSMutableData *d = _waitSpans[@(sm->tid)];
       if (!d) { d = [NSMutableData data]; _waitSpans[@(sm->tid)] = d; }
@@ -428,9 +431,9 @@ accumulate(double *columns, NSUInteger width, double start, double perPixel,
           double l = MAX(a, start + c * perPixel), r = MIN(b, start + (c + 1) * perPixel);
           if (r <= l)
             continue;
-          columns[c * 8 + seg[i].category] += sign * (r - l);
+          columns[c * PDStateCount + seg[i].category] += sign * (r - l);
           if (fromSleeping)
-            columns[c * 8 + 6] -= r - l;   /* refine "sleeping, kind not recorded" */
+            columns[c * PDStateCount + PDStateNotRecorded] -= r - l;   /* refine "sleeping, kind not recorded" */
         }
     }
 }
@@ -443,7 +446,7 @@ accumulate(double *columns, NSUInteger width, double start, double perPixel,
   NSData *segments = _stateSegments[@(tid)];
   NSUInteger width = (NSUInteger)MAX(1, r.size.width);
   double perPixel = (end - start) / width;
-  double *columns = calloc(width * 8, sizeof(double));
+  double *columns = calloc(width * PDStateCount, sizeof(double));
   accumulate(columns, width, start, perPixel, segments.bytes, segments.length / sizeof(state_segment), end, 1, NO);
   NSData *spans = _waitSpans[@(tid)];
   accumulate(columns, width, start, perPixel, spans.bytes, spans.length / sizeof(state_segment), end, 1, YES);
@@ -455,8 +458,8 @@ accumulate(double *columns, NSUInteger width, double start, double perPixel,
       if (c < width)
         {
           double top = 0;
-          for (NSUInteger k = 0; k < 8; k++)
-            if (columns[c * 8 + k] > top + 1e-12) { top = columns[c * 8 + k]; best = (NSInteger)k; }
+          for (NSUInteger k = 0; k < PDStateCount; k++)
+            if (columns[c * PDStateCount + k] > top + 1e-12) { top = columns[c * PDStateCount + k]; best = (NSInteger)k; }
         }
       if (best != runCategory)
         {
@@ -475,16 +478,17 @@ accumulate(double *columns, NSUInteger width, double start, double perPixel,
 - (void) drawStateLegend: (NSRect)r
 {
   [self buildStateSegments];
-  NSUInteger order[] = { 0, 2, 3, 4, 5, 6, 1, 7 };
+  NSUInteger order[PDStateCount] = { PDStateRunning, 2, 3, 4, 5, 6, PDStateNotRecorded, PDStateDiskWait, PDStateOther };
   CGFloat x = r.origin.x + 8, y = r.origin.y + 4;
   NSDictionary *attrs = @{ NSFontAttributeName: [PDTheme smallFont],
                            NSForegroundColorAttributeName: [PDTheme textColor] };
-  for (NSUInteger i = 0; i < 8; i++)
+  for (NSUInteger i = 0; i < PDStateCount; i++)
     {
       NSUInteger k = order[i];
-      if (!_waitKindsRecorded && k >= 2 && k <= 5)
+      BOOL wait = k >= PDStateFirstWait && k < PDStateNotRecorded;
+      if (!_waitKindsRecorded && wait)
         continue;
-      NSString *label = k >= 2 && k <= 5 ? [@"sleeping: " stringByAppendingString: [PDTheme threadStateName: k]]
+      NSString *label = wait ? [@"sleeping: " stringByAppendingString: [PDTheme threadStateName: k]]
                                          : [PDTheme threadStateName: k];
       NSSize size = [label sizeWithAttributes: attrs];
       if (x + 16 + size.width > NSMaxX(r))

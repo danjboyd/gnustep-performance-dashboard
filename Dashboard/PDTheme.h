@@ -26,9 +26,17 @@
 + (NSColor *) okColor;
 + (NSColor *) logColor;
 + (NSColor *) zombieColor;
-/* Thread States lane: 0 running, 1 disk wait, 2..5 sleeping by wait kind
-   (lock, socket/poll, sleep, other), 6 sleeping with no recorded kind,
-   7 other or unknown state. */
+/* Thread States lane: 0 running, 1 disk wait, PDStateFirstWait.. sleeping
+   by wait kind in GSPWaitCategories() order (lock, socket/poll, idle
+   accept, sleep, other), PDStateNotRecorded sleeping with no recorded kind,
+   PDStateOther other or unknown state. */
+enum
+{
+  PDStateRunning = 0, PDStateDiskWait = 1, PDStateFirstWait = 2,
+  PDStateWaitKinds = 5,
+  PDStateNotRecorded = PDStateFirstWait + PDStateWaitKinds,
+  PDStateOther, PDStateCount
+};
 + (NSColor *) threadStateColor: (NSUInteger)category;
 + (NSString *) threadStateName: (NSUInteger)category;
 

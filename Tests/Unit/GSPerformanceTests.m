@@ -1434,7 +1434,10 @@ top_rows(GSPCallTree *tree)
 {
   XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_MUTEX, -1, @"x86_64"), @"lock");
   XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_COND, -1, @"x86_64"), @"lock");
-  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_ACCEPT, -1, @"x86_64"), @"socket/poll");
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_ACCEPT, -1, @"x86_64"), @"idle accept");
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_RECV, -1, @"x86_64"), @"socket/poll");
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_CONNECT, -1, @"x86_64"), @"socket/poll");
+  XCTAssertEqualObjects(GSPWaitCategories(), (@[@"lock", @"socket/poll", @"idle accept", @"sleep", @"other"]));
   XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_EPOLL, -1, @"x86_64"), @"socket/poll");
   XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_SLEEP, -1, @"x86_64"), @"sleep");
   XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_READ, -1, @"x86_64"), @"other");   /* any fd */
@@ -1445,10 +1448,45 @@ top_rows(GSPCallTree *tree)
   XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_UNKNOWN, 230, @"x86_64"), @"sleep");         /* clock_nanosleep */
   XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_UNKNOWN, 0, @"x86_64"), @"other");           /* read */
   XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_UNKNOWN, 98, @"aarch64"), @"lock");          /* futex */
-  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_UNKNOWN, 202, @"aarch64"), @"socket/poll");  /* accept */
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_UNKNOWN, 202, @"aarch64"), @"idle accept");  /* accept */
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_UNKNOWN, 43, @"x86_64"), @"idle accept");    /* accept */
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_UNKNOWN, 288, @"x86_64"), @"idle accept");   /* accept4 */
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_UNKNOWN, 42, @"x86_64"), @"socket/poll");    /* connect */
   XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_UNKNOWN, -1, @"x86_64"), @"other");
   XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_UNKNOWN, 202, nil), @"other");               /* unknown arch */
   XCTAssertEqualObjects(GSPWaitCategory(999, -1, @"x86_64"), @"other");
+}
+
+- (void) testIdleAcceptIsItsOwnWaitKindInASyntheticTrace
+{
+  /* A server worker parked in accept (stack walked, then a partial
+     observation of accept4) next to a load client blocked in recv. */
+  TraceBuilder *b = [[TraceBuilder alloc] initWithPID: 50];
+  uint64_t t = b.start, frames[] = { 0x1000, 0x2000 };
+  [b thread: 50 name: "main" main: YES at: t];
+  [b thread: 51 name: "worker" main: NO at: t];
+  [b thread: 52 name: "client" main: NO at: t];
+  [b stack: 1 frames: frames count: 2];
+  [b stack: 2 frames: frames count: 1];   /* a partial observation's leaf */
+  [b blockedAt: t + 100 tid: 51 payload: (gsp_blocked_payload){ 30000000, 1, GSP_BLOCKED_FULL, GSP_WAIT_ACCEPT, -1 }];
+  [b blockedAt: t + 110 tid: 51 payload: (gsp_blocked_payload){ 10000000, 2, GSP_BLOCKED_PARTIAL, GSP_WAIT_UNKNOWN, 288 }];
+  [b blockedAt: t + 120 tid: 52 payload: (gsp_blocked_payload){ 20000000, 1, GSP_BLOCKED_FULL, GSP_WAIT_RECV, -1 }];
+  [b blockedAt: t + 130 tid: 52 payload: (gsp_blocked_payload){ 5000000, 2, GSP_BLOCKED_PARTIAL, GSP_WAIT_UNKNOWN, 45 }];
+  [b end: t + 200];
+  NSString *path = [b writeBundleNamed: @"idle-accept" instruments: @[]];
+  NSString *plist = [path stringByAppendingPathComponent: @"Info.plist"];
+  NSMutableDictionary *info = [NSMutableDictionary dictionaryWithContentsOfFile: plist];
+  [info setObject: @"x86_64" forKey: @"TargetArchitecture"];
+  [info writeToFile: plist atomically: NO];
+  NSError *error = nil;
+  GSPTrace *trace = [GSPTrace traceWithPath: path error: &error];
+  XCTAssertNotNil(trace, @"%@", error);
+  NSDictionary *byWait = GSPBlockedTimeByWait(trace, trace.targetProcess);
+  NSDictionary *worker = @{ @"idle accept": @40000000ULL };
+  NSDictionary *client = @{ @"socket/poll": @25000000ULL };
+  XCTAssertEqualObjects(byWait[@51], worker);
+  XCTAssertEqualObjects(byWait[@52], client);
+  XCTAssertNil(byWait[@50]);
 }
 
 - (void) testHodgesLehmannCancelsAlternatingDrift

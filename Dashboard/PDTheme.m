@@ -79,18 +79,19 @@ with_alpha(NSColor *c, CGFloat a)
     case 1: return rgb(0.93, 0.45, 0.13);   /* disk wait */
     case 2: return rgb(0.86, 0.22, 0.20);   /* lock */
     case 3: return rgb(0.20, 0.50, 0.90);   /* socket/poll */
-    case 4: return rgb(0.95, 0.75, 0.20);   /* sleep */
-    case 5: return rgb(0.60, 0.30, 0.75);   /* other wait */
-    case 6: return rgb(0.62, 0.62, 0.66);   /* sleeping, kind not recorded */
+    case 4: return rgb(0.55, 0.80, 0.95);   /* idle accept */
+    case 5: return rgb(0.95, 0.75, 0.20);   /* sleep */
+    case 6: return rgb(0.60, 0.30, 0.75);   /* other wait */
+    case PDStateNotRecorded: return rgb(0.62, 0.62, 0.66);   /* sleeping, kind not recorded */
     default: return rgb(0.40, 0.40, 0.42);  /* other or unknown state */
     }
 }
 
 + (NSString *) threadStateName: (NSUInteger)category
 {
-  static NSString *names[] = { @"running", @"disk wait", @"lock", @"socket/poll", @"sleep",
-                               @"other wait", @"sleeping (kind not recorded)", @"other state" };
-  return names[category < 8 ? category : 7];
+  static NSString *names[PDStateCount] = { @"running", @"disk wait", @"lock", @"socket/poll", @"idle accept",
+                               @"sleep", @"other wait", @"sleeping (kind not recorded)", @"other state" };
+  return names[category < PDStateCount ? category : PDStateOther];
 }
 
 + (NSColor *) hangColor: (NSInteger)severity

@@ -110,12 +110,16 @@ displays that evidence. The header still records the base budget.
 
 Blocked time is also split by what the thread waited for. A FULL
 observation uses the wait the agent interposed; a PARTIAL one uses the
-syscall at its leaf, looked up for the trace's architecture. There are four
+syscall at its leaf, looked up for the trace's architecture. There are five
 categories:
 
 - **lock**: futex, mutexes, conditions, semaphores;
-- **socket/poll**: recv, accept, connect, poll, select, epoll;
-  an idle server thread waiting in `accept` counts here, not as a kind of its own;
+- **socket/poll**: recv, connect, poll, select, epoll;
+- **idle accept**: accept and accept4. A server thread waiting here has no
+  connection to serve, so its time is kept apart from threads waiting on a
+  request they are serving (since v0.1.13; earlier readers count it as
+  socket/poll). Traces are unchanged: older traces read with this reader
+  show the new kind;
 - **sleep**: nanosleep, clock_nanosleep;
 - **other**: everything else, including read and write on any file
   descriptor and any unknown syscall. Nothing is guessed.

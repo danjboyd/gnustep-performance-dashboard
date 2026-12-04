@@ -87,7 +87,7 @@ complete: 15 threads, 2.09 s CPU, 4244 request signposts.
 | 4 Blocked time per request | not expressible | `top --kind wall-blocked --within Request --message /db`: 14.84 s, 82% `-[NSLock lock]` under `query_database` | ddcb17d | none |
 | 5 Raw syscall numbers | "syscall 45 / 202 / 230" | "recvfrom, syscall 45", "futex, syscall 202", "clock_nanosleep, syscall 230" | 794ce27 | none: see below (102 ms read "syscall -1" at 85a5730; labelled since 5c3ebd2) |
 | 6 Unnamed libc frames | `libc.so.6+0x9a700` | `~sem_trywait+0x30`: located, still unnamed | 2c6b72d | see below |
-| 7 Waits lumped together | R/S/D only | S/D split per thread: workers ~82% lock, ~18% sleep; load clients ~99% socket/poll | 118f044, cfc8aad | idle `accept` is not its own kind; it counts as socket/poll |
+| 7 Waits lumped together | R/S/D only | S/D split per thread: workers ~82% lock, ~18% sleep; load clients ~99% socket/poll | 118f044, cfc8aad | none: idle `accept` is its own kind since v0.1.13 L5 (see below) |
 
 **Gap 5's "syscall -1" leaves (v0.1.13 L4).** The agent reads a waiting
 thread's `/proc/self/task/TID/stat`, then its `/proc/self/task/TID/syscall`.
@@ -105,6 +105,22 @@ reader prints that rather than "-1". v0.1.13 words it as
 `in-kernel wait, syscall unknown: woke before its syscall was read`. The
 agent and the trace format are unchanged. In the S/D split by wait kind,
 these samples count as `other`.
+
+**Gap 7's idle accept (v0.1.13 L5).** A blocked observation in `accept` or
+`accept4`, whether the agent walked the stack (wait kind ACCEPT) or saw only
+the leaf syscall, now counts as `idle accept`, not socket/poll. Measured on
+this host on 2026-12-04 with the development gstrace:
+
+| httpish run | http-worker-N S/D by wait | load-client-N S/D by wait |
+|---|---|---|
+| 1.5 s, 8 workers, 2 clients (idle workers) | idle accept 80.0–83.7%, sleep 10.1–15.8%, lock 3.0–7.9%; socket/poll 0.0% | socket/poll 98.6–99.3%, other 0.7–1.4% |
+| 3 s, 6 workers, 8 clients (the baseline load) | lock 80.2–83.3%, sleep 16.7–19.8%; idle accept 0.0% | socket/poll 99.6–100.0% |
+
+With more workers than clients, most workers wait for a connection, and the
+split says so. Under the baseline load, workers never wait in accept long
+enough to be sampled, and the split is the same as before. The load clients'
+recv waits stay socket/poll. The reader classifies at read time, so v0.1.12
+traces read with v0.1.13 show the new kind too.
 
 **What gap 6 still cannot do.** The assumption above, that the dynamic symbol
 table would name most of these frames, was wrong: the hot libc frames

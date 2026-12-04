@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Thread states: a thread blocked in `accept` or `accept4` is reported as
+  **idle accept**, a wait kind of its own, in `info`'s "S/D by wait",
+  `report threads` and the app's Thread States lane (light blue), instead of
+  counting as socket/poll. A server's idle workers no longer look like
+  threads reading requests. Reader only; traces are unchanged.
 - Reports: a partial blocked leaf with no syscall now reads `in-kernel wait,
   syscall unknown: woke before its syscall was read` (the thread was waiting
   when its state was read and had woken before the separate syscall read).
