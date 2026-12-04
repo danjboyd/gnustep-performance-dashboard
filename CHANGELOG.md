@@ -56,6 +56,9 @@
   stages the libc symbol table with a review record that matches its recipe.
   Where `python3-yaml` is not installed, the checks that read workflow YAML
   count as skips.
+  The libc table e2e accepts an unresolved libc frame only when its unwind
+  entry overlaps no FUNC range of the table or `.dynsym` (a leaf sample in
+  `.plt`, which nothing can name); it used to require none at all.
 - Docs: the v0.1.11 vs v0.1.12 recorder baseline on httpish (no route
   slower beyond noise) is in `docs/v0112-server-dogfood.md`.
 

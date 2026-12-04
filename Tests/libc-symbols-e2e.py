@@ -10,7 +10,10 @@ development tree); without it, from its own walk-up lookup (the packaged
 gstrace in an extracted AppImage, with GSP_LIBC_SYMBOLS unset).
 
   table     gstrace info: libc.so.6 frames named from the packaged table
-            (glibc <recipe version>) and none of libc's left unresolved
+            (glibc <recipe version>), and every libc frame left unresolved
+            is one no symbol can name: its unwind entry (FDE) overlaps no
+            FUNC range of the table or of libc's .dynsym (a leaf sample in
+            .plt or .plt.got, say)
   names     the call tree shows __syscall_cancel_arch and start_thread and
             no ~sem_trywait+ or ~pthread_condattr_setpshared+ locator
   no table  with GSP_LIBC_SYMBOLS at an empty directory, the same trace
@@ -39,6 +42,69 @@ LIBC = Path('/lib/x86_64-linux-gnu/libc.so.6')
 def build_id(path):
     found = re.search(r'Build ID: ([0-9a-f]+)', subprocess.check_output(['readelf', '-n', str(path)], text=True))
     return found[1] if found else None
+
+
+def table_path(args, build):
+    """The table gstrace reads: --tables, or its own walk-up lookup."""
+    if args.tables:
+        directories = [Path(args.tables).resolve()]
+    else:
+        directory = Path(shutil.which(args.gstrace) or args.gstrace).resolve().parent
+        directories = []
+        for _ in range(3):
+            directory = directory.parent
+            directories.append(directory / 'share/gsperformance/libc-symbols')
+    for directory in directories:
+        if (directory / (build + '.tsv')).is_file():
+            return directory / (build + '.tsv')
+    return None
+
+
+def func_ranges(table):
+    """[start, end) of every sized FUNC the table or libc's .dynsym holds."""
+    ranges = []
+    for row in table.read_text().splitlines():
+        fields = row.split()
+        if row.startswith('#') or len(fields) < 3:
+            continue
+        start, size = int(fields[0], 16), int(fields[1], 16)
+        if size:
+            ranges.append((start, start + size))
+    exports = {}
+    for row in subprocess.check_output(['readelf', '--dyn-syms', '-W', str(LIBC)], text=True).splitlines():
+        fields = row.split()
+        if len(fields) >= 8 and fields[3] in ('FUNC', 'IFUNC') and fields[6] != 'UND':
+            start, size = int(fields[1], 16), int(fields[2], 0)
+            exports.setdefault(fields[7].split('@')[0], start)
+            if size:
+                ranges.append((start, start + size))
+    return ranges, exports
+
+
+def fde_ranges():
+    """pc_begin -> pc_end of every FDE in libc's .eh_frame."""
+    dump = subprocess.check_output(['readelf', '--debug-dump=frames', str(LIBC)], text=True)
+    return {int(b, 16): int(e, 16) for b, e in re.findall(r'FDE cie=\w+ pc=([0-9a-f]+)\.\.([0-9a-f]+)', dump)}
+
+
+def unnameable(labels, table):
+    """Each unresolved libc label (~export+0xN or libc.so.6+0xN, both naming
+    the start of the frame's FDE) mapped to its FDE, and whether that FDE
+    overlaps a FUNC range.  Returns (ok, detail)."""
+    ranges, exports = func_ranges(table)
+    fdes = fde_ranges()
+    rows, ok = [], bool(labels)
+    for label in sorted(labels):
+        tilde, name, offset = label
+        start = (exports.get(name, -1) + offset) if tilde else (offset if name == 'libc.so.6' else -1)
+        end = fdes.get(start)
+        covered = end is not None and any(s < end and start < e for s, e in ranges)
+        good = end is not None and not covered
+        ok = ok and good
+        rows.append('%s%s+0x%x: FDE %s, %s' % (tilde, name, offset,
+                    '%#x..%#x' % (start, end) if end is not None else 'not found',
+                    'outside every FUNC range' if good else 'NOT provably unnameable'))
+    return ok, '\n'.join(rows)
 
 
 def main():
@@ -89,11 +155,21 @@ def main():
         info = read('info', str(trace))
         line = re.search(r'^\s+libc\.so\.6: (\d+) of (\d+) named from the packaged table \(glibc (\S+)\)$', info, re.M)
         unresolved = re.search(r'^\s+libc\.so\.6: (\d+) of \d+ unresolved', info, re.M)
-        check('table: libc.so.6 frames named from the packaged table (glibc %s), none unresolved'
-              % recipe['source']['version'],
-              line is not None and int(line[1]) > 0 and line[3] == recipe['source']['version'] and unresolved is None,
-              info)
         tree = read('report', str(trace), 'calltree')
+        residue, detail = True, ''
+        if unresolved is not None:
+            labels = set()
+            for kind in ('cpu', 'wall'):
+                text = tree if kind == 'cpu' else read('report', str(trace), 'calltree', '--kind', kind)
+                for tilde, name, offset in re.findall(r'(~?)([\w.]+)\+0x([0-9a-f]+)  \(libc\.so\.6\)', text):
+                    labels.add((tilde, name, int(offset, 16)))
+            table = table_path(args, recipe['buildId'])
+            residue, detail = unnameable(labels, table) if table else (False, 'table file not found')
+            print('unresolved libc frames (%s), by FDE:\n%s' % (unresolved[1], detail))
+        check('table: libc.so.6 frames named from the packaged table (glibc %s), and any left unresolved '
+              'lie outside every FUNC range' % recipe['source']['version'],
+              line is not None and int(line[1]) > 0 and line[3] == recipe['source']['version'] and residue,
+              info + detail)
         check('names: __syscall_cancel_arch and start_thread, no sem_trywait/pthread_condattr_setpshared locator',
               '__syscall_cancel_arch' in tree and 'start_thread' in tree
               and not re.search(r'~(sem_trywait|pthread_condattr_setpshared)\+0x', tree),
