@@ -102,3 +102,62 @@ every thread is in fact `start_thread`. The `~` and docs/profiling.md say
 nothing is mislabelled. Still, the frames stay unnamed, offline,
 without the distribution's debug symbols (`libc6-dbg`, which the
 symbolicator already finds via build-id) or debuginfod (off by policy).
+
+## v0.1.13 baseline: v0.1.11 vs v0.1.12 packaged gstrace
+
+Date: 2026-12-04. Recorders: the published v0.1.11 and v0.1.12 x86_64
+AppImages, both verified against their release `SHA256SUMS` (v0.1.12:
+`00ccdb16…e0a9`, 31,742,456 B), run from `--appimage-extract` trees. Host:
+x86_64 Debian 13, 6 vCPU (Ryzen 9 9950X). Same fixture and command as above,
+`httpish 3 6 8`, built once per version against the CI SDK and linked to
+that version's packaged `libgsperf.so.0`. All traces were read with the
+v0.1.12 gstrace.
+
+`gstrace bench` drives a single recorder, so it cannot put two recorder
+versions on its two sides. The same protocol was run by hand instead: one
+warm-up block, discarded, then 5 blocks. Each block holds an unrecorded run
+(N), a v0.1.11 recording (A) and a v0.1.12 recording (B), in mirrored order
+(N A B, then B A N, ...), so a steady drift cancels pair by pair, as with
+`--order abba`. The change is the Hodges-Lehmann estimate of the per-block
+differences and the spread is their MAD, as in `diff --paired`. p50 and p95
+are nearest-rank values over each run's `Request` intervals, about 1415 per
+route. They match `signposts --rollup --group-by message`.
+
+Per-route latency while recorded (median of 5 runs):
+
+| Route | v0.1.11 p50 / p95 | v0.1.12 p50 / p95 | Paired change p50 / p95 | MAD p50 / p95 |
+|---|---|---|---|---|
+| `/json` | 1.00 / 1.68 ms | 1.04 / 1.74 ms | +0.9% / +0.5% | 3.7% / 8.3% |
+| `/db` | 11.32 / 18.80 ms | 11.26 / 18.69 ms | −0.1% / −11.3% | 0.7% / 7.6% |
+| `/file` | 105 / 175 µs | 108 / 187 µs | −0.5% / +0.6% | 2.9% / 2.9% |
+
+No route is slower under v0.1.12 beyond noise. `/db` p95 is bimodal from run
+to run (13.7 to 20.5 ms, set by lock-queue order), so its −11.3% is noise and
+does not show an improvement.
+
+Recording overhead uses httpish's own per-route mean latency, against the
+unrecorded run of the same block:
+
+| Route | Unrecorded | v0.1.11 | v0.1.12 | v0.1.12 − v0.1.11 |
+|---|---|---|---|---|
+| `/json` | 0.98 ms | +12.2% | +14.3% | +1.8% (MAD 0.08 ms ≈ 7%) |
+| `/db` | 11.55 ms | −1.0% | −0.9% | 0.0% |
+| `/file` | 0.10 ms | +10% | +15% | 0.0% (below the 10 µs print resolution) |
+
+Requests served in 3 s: unrecorded 4262, v0.1.11 4253, v0.1.12 4242 (medians).
+The paired v0.1.12 − v0.1.11 difference is −0.32%, with a MAD of 10 requests
+(0.24%). Recording makes `/db` slightly faster, not slower: perturbing the
+workers changes the order of the shared lock's queue. The CPU routes carry
+the overhead, about 0.1 ms per `/json` request.
+
+Unattributed blocked time (`wall-blocked-partial`, no caller stack), as a
+share of all blocked time:
+
+| | Median | Range | Blocked total |
+|---|---|---|---|
+| v0.1.11 | 61.7% | 61.6–62.0% | 42.8 s |
+| v0.1.12 | 6.7% | 6.0–6.9% | 42.6 s |
+
+The paired change is −55.2 points (MAD 0.4). v0.1.12 matches the 6.2% of the
+2026-12-03 re-run. This 6.7% is the baseline that v0.1.13 work on gap 2 is
+measured against.
