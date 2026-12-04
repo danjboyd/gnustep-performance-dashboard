@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.13
+
 - Thread states: a thread blocked in `accept` or `accept4` is reported as
   **idle accept**, a wait kind of its own, in `info`'s "S/D by wait",
   `report threads` and the app's Thread States lane (light blue), instead of
@@ -23,12 +25,28 @@
   `packaging/linux/build-libc-symbols.py` builds the table from its recipe
   `packaging/linux/libc-symbols.json`; `check-csd-package.py libc-symbols`
   gates it; the glibc source package goes into the corresponding-source
-  archive.
+  archive. The table covers Debian 13's libc6 2.41-12+deb13u5 (amd64,
+  build ID 93f70d1a…f871). The glibc source files (20,854,088 bytes,
+  already compressed) make the sources archive about 20.9 MB larger than
+  v0.1.12's.
 - Thread names recorded during one writer pass were applied in stream
   order, so a thread could keep its pre-rename name; the reader now orders
   names by record time. Traces from any version read correctly with this
   reader; v0.1.11 and v0.1.12 readers may still show the old name for such
   threads.
+- App: the Thread States legend keeps an 8-point right margin before
+  wrapping an entry.
+- Packaging checks: `Tests/gate2-closure.py` measures gate 2's ELF closure
+  with the review job's own function, runs end to end in the suite, and
+  counts a skipped run as a skip. With the libc table staged, the closure is
+  unchanged (76 ELF files).
+- Tests: the bench drift checks use 20 intervals per run. A run's signpost
+  value is the nearest-rank p95 of its intervals, which at 9 intervals is
+  the slowest one, so one descheduled interval could fail the abba check.
+  The generation-race check keeps running until the race happens, or
+  reports a skip.
+- Docs: the v0.1.11 vs v0.1.12 recorder baseline on httpish (no route
+  slower beyond noise) is in `docs/v0112-server-dogfood.md`.
 
 ## 0.1.12
 

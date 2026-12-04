@@ -204,6 +204,13 @@ With a real 3% slowdown on top, abba bench reports +3.0% (noise 6.1) and
 fails `--fail-above 2`. An unpaired diff of the same runs passes
 `--fail-above 5`.
 
+For `--kind signposts`, a run's value for each interval row is the
+nearest-rank p95 of that run's intervals (rank ⌈0.95 n⌉). With fewer than
+20 intervals per run, that is the run's slowest interval, so a single
+interval that was descheduled carries its whole delay into the run's value
+and its pair. With 20 or more, the single slowest interval drops out.
+Record at least 20 intervals per run when you want a steady per-run value.
+
 The test suite's own noise check (`Tests/repeat-noise-check.sh`) gates on
 bench for this reason. cburn against itself must pass `--fail-above 10`.
 cburn with a 25% busy-loop slowdown must fail and measure at least +15%. The
