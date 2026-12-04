@@ -147,9 +147,14 @@ if [ "$(uname -s)" = Linux ]; then
   # (its fixture's review record no longer matched the libc-symbols recipe
   # beside it) and nothing here ran it.
   echo "== Static checks the CI workflows run"
+  # The hosted runner installs python3-yaml; an image without it (the CSD
+  # build container) skips the checks that read workflow YAML.
+  python3 -c 'import yaml' >/dev/null 2>&1 && have_yaml=1 || have_yaml=0
   for static in robin-source-checks csd-ci-checks custom-source-checks release-producer-checks \
                 csd-source-checks csd-final-review-checks csd-postprepare-checks custom-signing-checks; do
-    if python3 "$ROOT/Tests/$static.py" >"$OUT/$static.log" 2>&1; then
+    if [ "$have_yaml" = 0 ] && grep -qE '^[[:space:]]*import yaml' "$ROOT/Tests/$static.py"; then
+      skip "CI static check: $static (python3-yaml not installed)"
+    elif python3 "$ROOT/Tests/$static.py" >"$OUT/$static.log" 2>&1; then
       pass "CI static check: $static"
     else
       cat "$OUT/$static.log"
