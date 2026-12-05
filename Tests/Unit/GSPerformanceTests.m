@@ -535,8 +535,12 @@ top_rows(GSPCallTree *tree)
   XCTAssertEqualWithAccuracy(row.beforeMAD, .002, 1e-9);
   XCTAssertEqualWithAccuracy(row.after, .011, 1e-9);
   XCTAssertEqualWithAccuracy(row.afterMAD, 0, 1e-9);
-  XCTAssertEqualWithAccuracy(row.noise, .5, 1e-9);
+  /* A CPU function row's floor counts its samples: 0.6745 sqrt(11) = 2.24
+     samples, above the 2-sample MAD, so the noise is 1 / 2.24. */
+  XCTAssertEqualWithAccuracy(row.noiseFloor, 0.6745 * sqrt(11) * 0.001, 1e-9);
+  XCTAssertEqualWithAccuracy(row.noise, 1 / (0.6745 * sqrt(11)), 1e-9);
   GSPComparisonRow *total = [GSPComparison totalForRuns: before with: after kind: GSPCompareCPU];
+  XCTAssertEqualWithAccuracy(total.noise, .5, 1e-9);   /* the total keeps the plain floor */
   XCTAssertEqualWithAccuracy(total.before, .010, 1e-9);
   XCTAssertEqualWithAccuracy(total.afterMAD, 0, 1e-9);
 }
@@ -1521,17 +1525,52 @@ top_rows(GSPCallTree *tree)
   NSArray *before = @[@0.041, @0.011, @0.026, @0.005, @0.011];
   NSArray *after = @[@0.004, @0.012, @0.003, @0.006, @0.013];
   GSPComparisonRow *row = [GSPComparison pairedRowNamed: @"GSFromUnicode" before: before
-                                                  after: after quantum: 0.001];
+                                                  after: after quantum: 0.001 kind: GSPCompareCPU];
   XCTAssertEqualWithAccuracy(row.delta, -0.011, 1e-9);
   XCTAssertEqualWithAccuracy(row.differenceMAD, 0.012, 1e-9);
   XCTAssertLessThan(row.noise, 1.0);
   XCTAssertEqualWithAccuracy([GSPComparison medianAbsoluteDeviationOf: row.pairedDifferences], 0.001, 1e-9);
-  /* A clear, consistent shift still gates: +5% in every pair. */
-  GSPComparisonRow *slow = [GSPComparison pairedRowNamed: @"hot" before: @[@0.100, @0.100, @0.101, @0.099, @0.100]
-    after: @[@0.105, @0.1052, @0.1059, @0.1041, @0.105] quantum: 0.001];
+  /* A clear, consistent shift still gates: +5% in every pair of a
+     540-sample row (cburn's size; the count floor stops at 3 samples). */
+  GSPComparisonRow *slow = [GSPComparison pairedRowNamed: @"hot" before: @[@0.540, @0.540, @0.541, @0.539, @0.540]
+    after: @[@0.567, @0.568, @0.568, @0.566, @0.567] quantum: 0.001 kind: GSPCompareCPU];
   XCTAssertEqualWithAccuracy(slow.percentChange, 5.0, 0.2);
   XCTAssertGreaterThan(slow.noise, 3.0);
   XCTAssertTrue([GSPComparison row: slow regressesAbove: 2 noiseK: 3]);
+}
+
+- (void) testCountFloorAppliesToSmallCPURowsOnly
+{
+  /* Run sets, 1 ms samples.  A small row: 8, 8, 8, 8, 8 samples before and
+     none after.  Every MAD is 0, so the old floor of one sample read this
+     as noise 8; the count floor (0.6745 sqrt(8) = 1.91 samples) reads 4.2. */
+  NSArray *eight = @[@0.008, @0.008, @0.008, @0.008, @0.008], *none = @[@0, @0, @0, @0, @0];
+  GSPComparisonRow *small = [GSPComparison runSetRowNamed: @"small" before: eight after: none
+                                                  quantum: 0.001 kind: GSPCompareCPU];
+  XCTAssertEqualWithAccuracy(small.noiseFloor, 0.6745 * sqrt(8) * 0.001, 1e-9);
+  XCTAssertEqualWithAccuracy(small.noise, 8 / (0.6745 * sqrt(8)), 1e-6);
+  /* Paired, the floor covers both sides' counts: 4 + 4 samples. */
+  XCTAssertEqualWithAccuracy([GSPComparison countFloorForBefore: 0.004 after: 0.004 quantum: 0.001 paired: YES],
+                             0.6745 * sqrt(8) * 0.001, 1e-9);
+  /* A non-CPU kind keeps the plain floor. */
+  GSPComparisonRow *bytes = [GSPComparison runSetRowNamed: @"bytes" before: @[@8, @8, @8] after: @[@0, @0, @0]
+                                                  quantum: 1 kind: GSPCompareAllocations];
+  XCTAssertEqualWithAccuracy(bytes.noiseFloor, 1.0, 1e-12);
+  /* A large deterministic row: the floor stops at the cap of 3 samples, so a
+     consistent +3% on a 540-sample row still gates. */
+  XCTAssertEqualWithAccuracy([GSPComparison countFloorForBefore: 0.540 after: 0.556 quantum: 0.001 paired: YES],
+                             GSPCountFloorCapSamples * 0.001, 1e-12);
+  GSPComparisonRow *big = [GSPComparison pairedRowNamed: @"hot_inner"
+    before: @[@0.540, @0.541, @0.539, @0.540, @0.542] after: @[@0.556, @0.557, @0.556, @0.555, @0.558]
+    quantum: 0.001 kind: GSPCompareCPU];
+  XCTAssertEqualWithAccuracy(big.noiseFloor, 0.003, 1e-12);
+  XCTAssertTrue([GSPComparison row: big regressesAbove: 2 noiseK: 3]);
+  /* The cost: a consistent +5% on a 100-sample row now reads 5 / 3 = 1.7
+     (was 5 against a 1-sample floor).  CPU diffs gate on the total only,
+     which keeps the plain floor. */
+  GSPComparisonRow *mid = [GSPComparison pairedRowNamed: @"mid" before: @[@0.100, @0.100, @0.100, @0.100, @0.100]
+    after: @[@0.105, @0.105, @0.105, @0.105, @0.105] quantum: 0.001 kind: GSPCompareCPU];
+  XCTAssertEqualWithAccuracy(mid.noise, 5.0 / 3.0, 1e-9);
 }
 
 - (void) testSignpostMatching

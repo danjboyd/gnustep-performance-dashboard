@@ -288,8 +288,48 @@ column(NSArray *runs, NSString *name)
   return out;
 }
 
+/* A CPU row's value is its sample count times the sampling interval, and a
+   small row (code hit now and then) varies from run to run about like a
+   Poisson count.  With a few runs its MAD is often 0, and the floor of one
+   quantum then reads sampling luck as noise 4-8 (rows of 4-8 samples
+   between two identical run sets in gnustep-cssbox's Trellis baseline).
+   The count-aware floor is about the MAD of such a count, 0.6745 sqrt(n)
+   samples.
+
+   It is capped because a large row of deterministic work does not vary like
+   a Poisson count: a 540-sample cburn row has a real MAD of 2-10 samples,
+   and in the v0.1.14 study's prototype, where the floor also applied to the
+   total, an uncapped floor (about 22 samples paired) hid real +3% and +5%
+   slowdowns (noise 0.7-1.4, exit 0).  The cap of 3 samples is a judgement,
+   not a fitted value.  With it, on a null httpish CPU bench, rows reading
+   as a regression (above 2% and noise 3) fell from 4 to 2, and rows at noise
+   3 or more from 8 to 6.  The cost is sensitivity on mid-sized rows: a
+   consistent +5% on a 100-sample row reads 1.7 instead of 5.  The (total)
+   row, which is what a CPU diff gates on, keeps the plain floor. */
+const double GSPCountFloorCapSamples = 3.0;
+
+static double
+count_floor(double before, double after, double quantum, BOOL paired)
+{
+  if (!(quantum > 0))
+    return 0;
+  double nb = fmax(before, 0) / quantum, na = fmax(after, 0) / quantum;
+  double samples = 0.6745 * sqrt(paired ? nb + na : fmax(nb, na));
+  return fmin(samples, GSPCountFloorCapSamples) * quantum;
+}
+
+static BOOL
+counts_samples(GSPComparisonKind kind)
+{
+  return kind == GSPCompareCPU || kind == GSPCompareCPUCallPaths;
+}
+
+/* countAware: a function row of a CPU kind.  The (total) row keeps the plain
+   floor, so the gate on the total is unchanged; the count floor only stops
+   small rows from reading sampling luck as noise. */
 static void
-fill_run_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double quantum)
+fill_run_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double quantum,
+             BOOL countAware)
 {
   row.beforeValues = before; row.afterValues = after;
   row.before = [GSPComparison medianOf: before];
@@ -297,10 +337,13 @@ fill_run_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double quan
   row.beforeMAD = [GSPComparison medianAbsoluteDeviationOf: before];
   row.afterMAD = [GSPComparison medianAbsoluteDeviationOf: after];
   row.noiseFloor = fmax(quantum, 0.005 * fabs(row.before));
+  if (countAware)
+    row.noiseFloor = fmax(row.noiseFloor, count_floor(row.before, row.after, quantum, NO));
 }
 
 static void
-fill_pair_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double quantum)
+fill_pair_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double quantum,
+              BOOL countAware)
 {
   NSMutableArray *d = [NSMutableArray arrayWithCapacity: before.count];
   for (NSUInteger i = 0; i < before.count && i < after.count; i++)
@@ -318,6 +361,9 @@ fill_pair_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double qua
      MAD of 1 ms, noise 11, for a row with no real change. */
   row.differenceMAD = [GSPComparison medianAbsoluteDeviationOf: d about: change];
   row.noiseFloor = fmax(quantum, 0.005 * fabs(row.before));
+  if (countAware)
+    row.noiseFloor = fmax(row.noiseFloor,
+                          count_floor(row.before, [GSPComparison medianOf: after], quantum, YES));
 }
 
 + (double) medianAbsoluteDeviationOf: (NSArray *)values about: (double)center
@@ -330,11 +376,28 @@ fill_pair_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double qua
 
 + (GSPComparisonRow *) pairedRowNamed: (NSString *)name before: (NSArray *)before
                                 after: (NSArray *)after quantum: (double)quantum
+                                 kind: (GSPComparisonKind)kind
 {
   GSPComparisonRow *row = [GSPComparisonRow new];
   row.name = name;
-  fill_pair_row(row, before, after, quantum);
+  fill_pair_row(row, before, after, quantum, counts_samples(kind));
   return row;
+}
+
++ (GSPComparisonRow *) runSetRowNamed: (NSString *)name before: (NSArray *)before
+                                after: (NSArray *)after quantum: (double)quantum
+                                 kind: (GSPComparisonKind)kind
+{
+  GSPComparisonRow *row = [GSPComparisonRow new];
+  row.name = name;
+  fill_run_row(row, before, after, quantum, counts_samples(kind));
+  return row;
+}
+
++ (double) countFloorForBefore: (double)before after: (double)after
+                       quantum: (double)quantum paired: (BOOL)paired
+{
+  return count_floor(before, after, quantum, paired);
 }
 
 + (double) hodgesLehmannOf: (NSArray *)values
@@ -388,9 +451,9 @@ fill_pair_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double qua
       GSPComparisonRow *row = [GSPComparisonRow new];
       row.name = name;
       if (paired)
-        fill_pair_row(row, column(a, name), column(b, name), quantum);
+        fill_pair_row(row, column(a, name), column(b, name), quantum, counts_samples(kind));
       else
-        fill_run_row(row, column(a, name), column(b, name), quantum);
+        fill_run_row(row, column(a, name), column(b, name), quantum, counts_samples(kind));
       if (kind == GSPCompareSignposts)
         {
           row.beforeCount = (uint64_t)llround([self medianOf: column(ac, name)]);
@@ -426,7 +489,7 @@ fill_pair_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double qua
     }
   GSPComparisonRow *total = [GSPComparisonRow new];
   total.name = row.name;
-  fill_pair_row(total, a, b, [self quantumForTrace: beforeRuns[0] kind: kind]);
+  fill_pair_row(total, a, b, [self quantumForTrace: beforeRuns[0] kind: kind], NO);
   return total;
 }
 
@@ -448,7 +511,7 @@ fill_pair_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double qua
     }
   GSPComparisonRow *total = [GSPComparisonRow new];
   total.name = row.name;
-  fill_run_row(total, a, b, [self quantumForTrace: beforeRuns[0] kind: kind]);
+  fill_run_row(total, a, b, [self quantumForTrace: beforeRuns[0] kind: kind], NO);
   return total;
 }
 

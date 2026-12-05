@@ -2313,12 +2313,14 @@ diff_run_sets(NSArray *before, NSArray *after, GSPComparisonKind kind, NSUIntege
     out([NSString stringWithFormat: @"Paired comparison (gstrace bench): %lu pairs of interleaved runs.\n"
          @"Change = Hodges-Lehmann estimate of the per-pair differences (after - before); After = Before median + change.\n"
          @"The second +-MAD is the raw MAD of the differences about the change; noise = |change| / max(that MAD, floor),\n"
-         @"floor = max(one sample quantum, 0.5%% of the before median). Drift shared within a pair cancels.\n",
+         @"floor = max(one sample quantum, 0.5%% of the before median; CPU rows, not the total: 0.6745 sqrt(samples), at most 3 samples).\n"
+         @"Drift shared within a pair cancels.\n",
          (unsigned long)before.count]);
   else
   out([NSString stringWithFormat: @"Run-set comparison: medians of %lu before and %lu after runs.\n"
        @"+-MAD is the raw median absolute deviation (3 x raw MAD is about 2 sigma for normal noise);\n"
-       @"noise = |change| / max(MAD before, MAD after, floor), floor = max(one sample quantum, 0.5%% of the before median).\n"
+       @"noise = |change| / max(MAD before, MAD after, floor), floor = max(one sample quantum, 0.5%% of the before median;\n"
+       @"CPU rows, not the total: 0.6745 sqrt(samples), at most 3 samples).\n"
        @"Sets recorded sequentially; between-set drift is not modelled, so keep --fail-above at or above it.\n",
        (unsigned long)before.count, (unsigned long)after.count]);
   if (gating)

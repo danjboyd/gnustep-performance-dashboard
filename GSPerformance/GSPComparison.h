@@ -38,6 +38,9 @@
 @property (nonatomic, readonly) BOOL isRunSetRow;
 @end
 
+/* The count-aware floor's cap, in samples (see countFloorForBefore:...). */
+extern const double GSPCountFloorCapSamples;
+
 typedef NS_ENUM(NSInteger, GSPComparisonKind)
 {
   GSPCompareCPU,          /* self CPU seconds per function */
@@ -84,10 +87,22 @@ typedef NS_ENUM(NSInteger, GSPComparisonKind)
 + (double) medianAbsoluteDeviationOf: (NSArray *)values;
 /* The median of |value - center|. */
 + (double) medianAbsoluteDeviationOf: (NSArray *)values about: (double)center;
-/* One paired row built from per-pair values, as comparePairs builds each row
-   (quantum as from quantumForTrace:kind:). */
+/* One function row built from per-run values, as comparePairs (paired) and
+   compareRuns (run sets) build each row; quantum as from
+   quantumForTrace:kind:.  CPU function rows get the count-aware floor; the
+   (total) row does not. */
 + (GSPComparisonRow *) pairedRowNamed: (NSString *)name before: (NSArray *)before
-                                after: (NSArray *)after quantum: (double)quantum;
+                                after: (NSArray *)after quantum: (double)quantum
+                                 kind: (GSPComparisonKind)kind;
++ (GSPComparisonRow *) runSetRowNamed: (NSString *)name before: (NSArray *)before
+                                after: (NSArray *)after quantum: (double)quantum
+                                 kind: (GSPComparisonKind)kind;
+/* The sampling floor of a CPU row whose before and after medians are given
+   in seconds of quantum-second samples: about the MAD of a Poisson count,
+   0.6745 sqrt(n) samples (n = the larger side, or both sides' sum for a
+   paired difference), at most GSPCountFloorCapSamples samples. */
++ (double) countFloorForBefore: (double)before after: (double)after
+                       quantum: (double)quantum paired: (BOOL)paired;
 /* The regression gate.  A row regresses when it grew by more than percent
    (a row new in after counts as over); for run-set rows it must also be
    outside noise: |delta| > noiseK x spread.  Plain rows ignore noiseK. */
