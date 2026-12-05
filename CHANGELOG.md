@@ -8,6 +8,17 @@
   fixture, blocked time with no caller stack falls from 6.2% to 1.3%, at no
   measurable cost to request latency, and the `cburn` bench passes its 1% gate.
   Set `GSP_BLOCKED_UNWIND_BUDGET=4` for the old behaviour.
+- Diff: a paired row's spread is the MAD of its per-pair differences about
+  the Hodges-Lehmann change, not about their median. Before, two outlying
+  pairs could pull the change while three pairs near zero kept the MAD
+  tiny: a row with no real change read noise 11 on a null bench.
+- Diff: CPU function rows get a noise floor that counts their samples,
+  0.6745 √n samples capped at 3, so a row of a few samples no longer reads
+  sampling luck as noise 4–8. The `(total)` row, which CPU diffs gate on,
+  keeps the plain floor. On a null CPU bench of the httpish fixture, rows
+  reading as a regression fell from 6 to 2 with both changes.
+- Docs: gate time-bounded or bimodal workloads on signposts or a paired
+  bench, not on unpaired CPU run sets.
 
 ## 0.1.13
 

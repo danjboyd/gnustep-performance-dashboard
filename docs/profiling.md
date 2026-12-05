@@ -192,9 +192,27 @@ before. The change is the Hodges-Lehmann estimate of the d values: the
 median of all pairwise averages (d_i + d_j) / 2, i <= j. It is as robust as a
 median, but it does not let the alternating +-d of abba blocks win just
 because one sign is in the majority. The spread is the raw MAD of the d
-values, floored as for run sets. A pair whose before or after run is
+values about that estimate (since v0.1.14; before, about their median,
+which let two outlying pairs read as noise 11 on a null row), floored as
+for run sets. A pair whose before or after run is
 unusable is left out. `--paired` on sets that do not come from one bench
 exits 2.
+
+The floor is one sample quantum or 0.5% of the before median, whichever is
+larger. Since v0.1.14 a CPU function row's floor also counts its samples:
+0.6745 √n samples, about the MAD of a count that varies by sampling luck,
+capped at 3 samples so large rows of steady work keep their sensitivity.
+The `(total)` row, which a CPU diff gates on, keeps the plain floor. A small
+row that reads noise 3 or more between two runs of the same build is still
+possible; read the row's samples before acting on it.
+
+Gate a workload that runs for a fixed time, or whose runs fall into two
+modes, on signposts or on a paired bench, not on unpaired CPU run sets:
+such a row's per-run values can be 1–6 ms in some runs and 12–23 ms in
+others, so two sets of five runs can draw different modes and differ
+beyond noise, and no floor fixes that. On two back-to-back `--repeat 5`
+sets of `Tests/fixtures/httpish.m`, the CPU total read +2.8% at noise 3.4
+and failed `--fail-above 2`.
 
 On a fixture that gets 1% slower every run, whichever side it is on
 (`Tests/fixtures/drift.c`, 5 pairs):
