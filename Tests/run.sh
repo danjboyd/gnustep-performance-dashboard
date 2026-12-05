@@ -32,6 +32,20 @@ first_row() { awk 'f && NF {print; exit} / Symbol$/ {f=1}' "$1"; }
 # leak_count: the number in a leaks report's "N leaked block(s)" line.
 leak_count() { grep -m1 'leaked block(s)' "$1" | cut -d' ' -f1; }
 quiet() { grep -v -E 'Configuration contains unknown keys|GNUSTEP_EXTRA=' ; }
+# capture_ok <name>: a recording made by record() completed and its target
+# exited 0.  Checks that read the trace follow it; when the target crashed,
+# this names the signal instead of leaving only their failures to explain it.
+capture_ok() {
+  local log="$OUT/$1.log" why
+  if grep -q 'capture complete' "$log" 2>/dev/null \
+     && ! grep -q -E 'target (terminated by signal|exited with status [1-9])' "$log"; then
+    pass "$1: capture complete, target exited 0"
+  else
+    why=$(grep -m1 -o -E 'target (terminated by signal [0-9]+|exited with status [0-9]+)' "$log" 2>/dev/null \
+      || grep -m1 -o 'capture incomplete' "$log" 2>/dev/null || echo 'no recording log')
+    fail "$1: capture complete, target exited 0 ($why)"
+  fi
+}
 
 echo "== build"
 make -s >"$OUT/build.log" 2>&1 || { cat "$OUT/build.log"; echo "build failed"; exit 1; }
@@ -394,6 +408,7 @@ check "bash's children are not traced by default" \
 # Server-shaped target: worker threads named after they start are reported
 # by name (rename records), and blocked partial leaves name their syscall.
 record httpish --wall-threads blocked --instrument time-profiler --launch "$OUT/httpish" 2 3 3
+capture_ok httpish
 "$GSTRACE" report "$OUT/httpish.gstrace" threads >"$OUT/httpish-threads.txt" 2>/dev/null
 check "threads named after they start show by name (http-worker-0..2, load-client-0..2)" \
   "[ \$(grep -c -E '^(http-worker|load-client)-[0-2] ' '$OUT/httpish-threads.txt') = 6 ]"
@@ -402,6 +417,7 @@ check "threads named after they start show by name (http-worker-0..2, load-clien
 # stream before the thread's own registration record.
 record httpish-short --wall-threads blocked --thread-states --instrument time-profiler \
   --launch "$OUT/httpish" 0.3 8 8
+capture_ok httpish-short
 "$GSTRACE" report "$OUT/httpish-short.gstrace" threads >"$OUT/httpish-short-threads.txt" 2>/dev/null
 check "a pool named at start and gone in under 1 s shows all 16 names, none as httpish" \
   "[ \$(grep -c -E '^(http-worker|load-client)-[0-7] ' '$OUT/httpish-short-threads.txt') = 16 ] && ! grep -q -E '^httpish [0-9]' '$OUT/httpish-short-threads.txt'"
@@ -590,6 +606,7 @@ check "diff --paired on sets from two different benches is a usage error" "[ $? 
 # query_database; /json requests never take that path.
 record httpish-within --wall-threads blocked --instrument time-profiler --instrument points-of-interest \
   --env HTTPISH_SIGNPOSTS=1 --launch "$OUT/httpish" 1.5 4 6
+capture_ok httpish-within
 "$GSTRACE" report "$OUT/httpish-within.gstrace" calltree --kind wall-blocked --thread all \
   --within Request --message /db --depth 30 >"$OUT/httpish-within-db.txt" 2>/dev/null
 # Full blocked stacks are Linux x86_64 only (aarch64 records partial leaves),
@@ -655,6 +672,7 @@ check "info splits the S/D thread state by wait kind" \
   "'$GSTRACE' info '$OUT/httpish-within.gstrace' 2>/dev/null | grep -E -q '^      S/D by wait: lock [0-9.]+%, socket/poll [0-9.]+%, idle accept [0-9.]+%, sleep [0-9.]+%, other [0-9.]+%'"
 if [ $full_blocked_stacks = 1 ]; then
   record httpish-idle --wall-threads blocked --thread-states --launch "$OUT/httpish" 1 8 2
+  capture_ok httpish-idle
   check "idle accept is its own wait kind: idle workers wait in accept, load clients on sockets" "'$GSTRACE' info '$OUT/httpish-idle.gstrace' 2>/dev/null | python3 -c '
 import re, sys
 rows, name = {}, None
@@ -670,6 +688,7 @@ sys.exit(0 if w[\"idle accept\"] > 50 and w[\"socket/poll\"] < 5 and c[\"socket/
 fi
 if [ $full_blocked_stacks = 1 ]; then
   record httpish-walkcap --wall-threads blocked --env GSP_BLOCKED_WALK_US=10 --launch "$OUT/httpish" 1 4 6
+  capture_ok httpish-walkcap
   check "GSP_BLOCKED_WALK_US caps walking per pass" \
     "'$GSTRACE' info '$OUT/httpish-walkcap.gstrace' 2>/dev/null | grep -q -E 'walk_us_cap=10 .*time_capped_passes=[1-9]'"
 else
