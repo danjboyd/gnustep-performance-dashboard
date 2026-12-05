@@ -44,6 +44,7 @@ capture_ok() {
     why=$(grep -m1 -o -E 'target (terminated by signal [0-9]+|exited with status [0-9]+)' "$log" 2>/dev/null \
       || grep -m1 -o 'capture incomplete' "$log" 2>/dev/null || echo 'no recording log')
     fail "$1: capture complete, target exited 0 ($why)"
+    echo "$1" >>"$OUT/capture-failures.txt"   # CI keeps these traces (crash-evidence.sh)
   fi
 }
 

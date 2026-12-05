@@ -169,7 +169,7 @@ jobs:
             libcurl4-gnutls-dev libjpeg-dev libtiff-dev libpng-dev \
             libcairo2-dev libfreetype-dev libfontconfig-dev \
             libx11-dev libxext-dev libxft-dev libxrender-dev libxt-dev libxmu-dev \
-            libunwind8 python3 python3-yaml libglib2.0-dev
+            libunwind8 python3 python3-yaml libglib2.0-dev gdb
       - name: Cache native ARM GNUstep
         id: cache
         uses: actions/cache@v4
@@ -188,14 +188,25 @@ jobs:
         run: |
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          # A crashing target leaves a core here for crash-evidence.sh. Set
+          # the pattern explicitly: the image's default may pipe cores to a
+          # crash reporter that keeps none for unpackaged binaries.
+          mkdir -p "$RUNNER_TEMP/cores"
+          sudo sysctl -q -w kernel.core_pattern="$RUNNER_TEMP/cores/core.%e.%p"
+          ulimit -c unlimited
           python3 scripts/with-private-home.py "$RUNNER_TEMP/pd-arm-check-home" -- \
             make HEADLESS=1 CC=clang check
+      - name: Collect crash evidence
+        if: always()
+        run: .github/scripts/crash-evidence.sh "$RUNNER_TEMP/cores" Tests/out Tests/out/crash-evidence
       - name: Keep headless diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: native-arm64-checks
-          path: Tests/out/*.log
+          path: |
+            Tests/out/*.log
+            Tests/out/crash-evidence/
           if-no-files-found: ignore
           retention-days: 7
 
