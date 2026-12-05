@@ -28,7 +28,8 @@
    then the median of the before values, after = before + the Hodges-Lehmann
    estimate of the differences (the median of all pairwise averages, which
    cancels the alternating +-drift of abba blocks), and the spread is the raw
-   MAD of the differences instead of the two sides' MADs. */
+   MAD of the differences about that estimate (the centre the change is
+   measured from) instead of the two sides' MADs. */
 @property (nonatomic, copy) NSArray *pairedDifferences;
 @property (nonatomic) double differenceMAD;
 @property (nonatomic, readonly) BOOL isPaired;
@@ -81,6 +82,12 @@ typedef NS_ENUM(NSInteger, GSPComparisonKind)
 + (GSPComparisonRow *) totalForPairs: (NSArray *)beforeRuns with: (NSArray *)afterRuns
                                 kind: (GSPComparisonKind)kind;
 + (double) medianAbsoluteDeviationOf: (NSArray *)values;
+/* The median of |value - center|. */
++ (double) medianAbsoluteDeviationOf: (NSArray *)values about: (double)center;
+/* One paired row built from per-pair values, as comparePairs builds each row
+   (quantum as from quantumForTrace:kind:). */
++ (GSPComparisonRow *) pairedRowNamed: (NSString *)name before: (NSArray *)before
+                                after: (NSArray *)after quantum: (double)quantum;
 /* The regression gate.  A row regresses when it grew by more than percent
    (a row new in after counts as over); for run-set rows it must also be
    outside noise: |delta| > noiseK x spread.  Plain rows ignore noiseK. */

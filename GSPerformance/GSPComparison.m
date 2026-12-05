@@ -307,12 +307,34 @@ fill_pair_row(GSPComparisonRow *row, NSArray *before, NSArray *after, double qua
     [d addObject: @([after[i] doubleValue] - [before[i] doubleValue])];
   row.beforeValues = before; row.afterValues = after;
   row.pairedDifferences = d;
+  double change = [GSPComparison hodgesLehmannOf: d];
   row.before = [GSPComparison medianOf: before];
-  row.after = row.before + [GSPComparison hodgesLehmannOf: d];
+  row.after = row.before + change;
   row.beforeMAD = [GSPComparison medianAbsoluteDeviationOf: before];
   row.afterMAD = [GSPComparison medianAbsoluteDeviationOf: after];
-  row.differenceMAD = [GSPComparison medianAbsoluteDeviationOf: d];
+  /* Spread about the change itself.  About the median instead, two outlying
+     pairs pull the change while three pairs near zero keep the MAD tiny:
+     differences of -37, +1, -23, +1, +2 ms gave a change of -11 ms with a
+     MAD of 1 ms, noise 11, for a row with no real change. */
+  row.differenceMAD = [GSPComparison medianAbsoluteDeviationOf: d about: change];
   row.noiseFloor = fmax(quantum, 0.005 * fabs(row.before));
+}
+
++ (double) medianAbsoluteDeviationOf: (NSArray *)values about: (double)center
+{
+  NSMutableArray *dev = [NSMutableArray arrayWithCapacity: values.count];
+  for (NSNumber *v in values)
+    [dev addObject: @(fabs([v doubleValue] - center))];
+  return [self medianOf: dev];
+}
+
++ (GSPComparisonRow *) pairedRowNamed: (NSString *)name before: (NSArray *)before
+                                after: (NSArray *)after quantum: (double)quantum
+{
+  GSPComparisonRow *row = [GSPComparisonRow new];
+  row.name = name;
+  fill_pair_row(row, before, after, quantum);
+  return row;
 }
 
 + (double) hodgesLehmannOf: (NSArray *)values

@@ -2312,7 +2312,7 @@ diff_run_sets(NSArray *before, NSArray *after, GSPComparisonKind kind, NSUIntege
   if (paired)
     out([NSString stringWithFormat: @"Paired comparison (gstrace bench): %lu pairs of interleaved runs.\n"
          @"Change = Hodges-Lehmann estimate of the per-pair differences (after - before); After = Before median + change.\n"
-         @"The second +-MAD is the raw MAD of the differences; noise = |change| / max(that MAD, floor),\n"
+         @"The second +-MAD is the raw MAD of the differences about the change; noise = |change| / max(that MAD, floor),\n"
          @"floor = max(one sample quantum, 0.5%% of the before median). Drift shared within a pair cancels.\n",
          (unsigned long)before.count]);
   else

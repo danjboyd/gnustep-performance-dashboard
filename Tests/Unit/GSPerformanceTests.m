@@ -1512,6 +1512,28 @@ top_rows(GSPCallTree *tree)
   XCTAssertTrue([GSPComparison row: row regressesAbove: 2 noiseK: 3]);
 }
 
+- (void) testPairedSpreadIsMeasuredAboutTheChange
+{
+  /* A null bench row (same binary both sides): per-pair differences of
+     -37, +1, -23, +1, +2 ms.  The Hodges-Lehmann change is -11 ms; about the
+     median (+1 ms) their MAD was 1 ms, which read as noise 11.  About the
+     change it is 12 ms, so the row reads as the noise it is. */
+  NSArray *before = @[@0.041, @0.011, @0.026, @0.005, @0.011];
+  NSArray *after = @[@0.004, @0.012, @0.003, @0.006, @0.013];
+  GSPComparisonRow *row = [GSPComparison pairedRowNamed: @"GSFromUnicode" before: before
+                                                  after: after quantum: 0.001];
+  XCTAssertEqualWithAccuracy(row.delta, -0.011, 1e-9);
+  XCTAssertEqualWithAccuracy(row.differenceMAD, 0.012, 1e-9);
+  XCTAssertLessThan(row.noise, 1.0);
+  XCTAssertEqualWithAccuracy([GSPComparison medianAbsoluteDeviationOf: row.pairedDifferences], 0.001, 1e-9);
+  /* A clear, consistent shift still gates: +5% in every pair. */
+  GSPComparisonRow *slow = [GSPComparison pairedRowNamed: @"hot" before: @[@0.100, @0.100, @0.101, @0.099, @0.100]
+    after: @[@0.105, @0.1052, @0.1059, @0.1041, @0.105] quantum: 0.001];
+  XCTAssertEqualWithAccuracy(slow.percentChange, 5.0, 0.2);
+  XCTAssertGreaterThan(slow.noise, 3.0);
+  XCTAssertTrue([GSPComparison row: slow regressesAbove: 2 noiseK: 3]);
+}
+
 - (void) testSignpostMatching
 {
   TraceBuilder *b = named_builder();
