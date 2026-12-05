@@ -2211,10 +2211,19 @@ format_run_row(GSPComparisonKind kind, GSPComparisonRow *r)
 {
   NSString *pct = isnan(r.percentChange) ? (r.after != 0 ? @"new" : @"-")
     : [NSString stringWithFormat: @"%.1f%%", r.percentChange];
+  /* A paired After is Before + the change, which outlying pairs can pull to
+     zero or below for a row that every after run has: name the after
+     median too, so "-100%" is not read as the row having gone. */
+  NSString *name = r.name;
+  double afterMedian = r.isPaired ? [GSPComparison medianOf: r.afterValues] : NAN;
+  if (r.isPaired && r.before > 0 && r.after <= 0 && afterMedian > 0)
+    name = [NSString stringWithFormat: @"%@ (after median %@)", r.name,
+            [format_value(kind, afterMedian) stringByTrimmingCharactersInSet:
+              [NSCharacterSet whitespaceCharacterSet]]];
   return [NSString stringWithFormat: @"%11@ %10@ %11@ %10@ %@%11@ %8@ %6.1f  %@\n",
     format_value(kind, r.before), format_value(kind, r.beforeMAD),
     format_value(kind, r.after), format_value(kind, r.isPaired ? r.differenceMAD : r.afterMAD),
-    r.delta < 0 ? @"-" : @"+", format_value(kind, r.delta), pct, r.noise, r.name];
+    r.delta < 0 ? @"-" : @"+", format_value(kind, r.delta), pct, r.noise, name];
 }
 
 /* gstrace bench sets: YES when both paths are run sets from one bench (the
