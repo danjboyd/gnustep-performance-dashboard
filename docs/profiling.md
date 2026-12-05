@@ -182,6 +182,9 @@ gstrace bench --pairs 5 --kind signposts --fail-above 2 \
   the same directory.
 - bench ends with `diff --paired`, so its exit code is the diff's: 0 pass, 1
   regression, 3 too few usable pairs.
+- When the bench program itself changed between two builds, compare them
+  with one bench binary: `--vs` measures the libraries only if the driver is
+  held constant (see [the Trellis baseline](v0114-trellis-baseline.md)).
 
 `gstrace diff` compares two sets from one bench pair by pair by default
 (`--unpaired` gives the ordinary run-set view). For each pair, d = after -
