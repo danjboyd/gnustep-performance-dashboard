@@ -621,7 +621,7 @@ check "--within Request --message /json excludes the /db path" \
 check "CPU calltree --within /json requests shows render_json, not read_file" \
   "grep -q render_json '$OUT/httpish-within-json-cpu.txt' && ! grep -q read_file '$OUT/httpish-within-json-cpu.txt'"
 # Blocked-walk budget: new walks per pass follow the previous pass's demand
-# (base 4, max 64), so a server with many short waits keeps its stacks.
+# (base 16, max 64), so a server with many short waits keeps its stacks.
 if [ $full_blocked_stacks = 1 ]; then
   check "adaptive blocked budget: under 25% of a server's blocked time lacks a caller stack" "'$GSTRACE' export '$OUT/httpish-within.gstrace' --format csv --table samples 2>/dev/null | python3 -c '
 import csv, sys

@@ -235,7 +235,7 @@ read_config(void)
   snprintf(gsp_cfg.output, sizeof(gsp_cfg.output), "%s", out ? out : "");
   gsp_cfg.wall_threads_blocked = gsp_getenv("GSP_WALL_THREADS")
     && strcmp(gsp_getenv("GSP_WALL_THREADS"), "blocked") == 0;
-  gsp_cfg.blocked_unwind_budget = env_uint("GSP_BLOCKED_UNWIND_BUDGET", 4);
+  gsp_cfg.blocked_unwind_budget = env_uint("GSP_BLOCKED_UNWIND_BUDGET", 16);
   if (gsp_cfg.blocked_unwind_budget > 64) gsp_cfg.blocked_unwind_budget = 64;
   gsp_cfg.blocked_unwind_max = env_uint("GSP_BLOCKED_UNWIND_MAX", 64);
   if (gsp_cfg.blocked_unwind_max > 1024) gsp_cfg.blocked_unwind_max = 1024;

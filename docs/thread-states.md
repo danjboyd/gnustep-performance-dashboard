@@ -97,7 +97,7 @@ The nominal observation interval remains 10 ms. Cached contexts do not
 consume the new-walk budget. The number of new remote walks per writer pass
 adapts to demand: a pass may start as many walks as the previous pass needed
 (blocked threads without a cached stack), at least the base
-`GSP_BLOCKED_UNWIND_BUDGET` (default 4, `0..64`) and at most
+`GSP_BLOCKED_UNWIND_BUDGET` (default 16, `0..64`; 4 before v0.1.14) and at most
 `GSP_BLOCKED_UNWIND_MAX` (default 64, up to 1024). A pass also stops starting
 walks once it has spent `GSP_BLOCKED_WALK_US` walking (default 1000 µs of the
 10 ms pass). A base of zero still requests partial-only observations. The
@@ -107,6 +107,12 @@ an earlier generation. Diagnostic 5 records the base limit, walks attempted,
 observations skipped and, after "Adaptive:", the maximum, the peak per-pass
 budget, the time cap, total walking time, passes and time-capped passes; `info`
 displays that evidence. The header still records the base budget.
+
+v0.1.14 raised the base from 4 to 16. On `httpish 3 6 8` (x86_64, five
+interleaved blocks), blocked time with no caller stack fell from a median
+6.2% (5.8–6.9%) to 1.3% (0.8–1.5%) of 42.4 s, with no request-latency or
+throughput change beyond noise; the CPU-bound `cburn` bench passes its
+1% gate (−0.7%, +0.2%, +0.7% in three runs).
 
 Blocked time is also split by what the thread waited for. A FULL
 observation uses the wait the agent interposed; a PARTIAL one uses the

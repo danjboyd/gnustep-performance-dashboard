@@ -82,7 +82,7 @@ complete: 15 threads, 2.09 s CPU, 4244 request signposts.
 | Gap | Before (2026-12-02) | After (85a5730) | Commit | Left |
 |---|---|---|---|---|
 | 1 Thread names | every thread "httpish <tid>" | `http-worker-N`, `load-client-N` in info, thread states and partial-by-thread | 794ce27 | none |
-| 2 Stackless blocked time | 26.5 s of 42.6 s (62%) partial, 2559 skipped | 2.65 s of 42.71 s (6.2%) partial, 212 skipped; each thread's partial time listed (peak budget 14/pass, 24 ms walking, 1 time-capped pass) | 51f4427 | 6.2% still has no caller (5.8% when 51f4427 was measured; same within run-to-run noise) |
+| 2 Stackless blocked time | 26.5 s of 42.6 s (62%) partial, 2559 skipped | 2.65 s of 42.71 s (6.2%) partial, 212 skipped; each thread's partial time listed (peak budget 14/pass, 24 ms walking, 1 time-capped pass) | 51f4427 | 6.2% still has no caller (5.8% when 51f4427 was measured; same within run-to-run noise); v0.1.14's base budget 16 (was 4) brings it to 1.3% (0.8–1.5%, five blocks), `cburn` bench passes at 1% |
 | 3 Per-route latency | one `Request` row | `signposts --rollup --group-by message`: `/db` p95 14.8 ms, `/json` 1.7 ms, `/file` 143 µs | 9a9942e | none |
 | 4 Blocked time per request | not expressible | `top --kind wall-blocked --within Request --message /db`: 14.84 s, 82% `-[NSLock lock]` under `query_database` | ddcb17d | none |
 | 5 Raw syscall numbers | "syscall 45 / 202 / 230" | "recvfrom, syscall 45", "futex, syscall 202", "clock_nanosleep, syscall 230" | 794ce27 | none: see below (102 ms read "syscall -1" at 85a5730; labelled since 5c3ebd2) |

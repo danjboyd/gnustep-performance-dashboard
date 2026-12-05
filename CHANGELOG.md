@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Thread states: the base blocked-unwind budget (`GSP_BLOCKED_UNWIND_BUDGET`)
+  now defaults to 16 new caller walks per writer pass instead of 4; the range
+  `0..64` and the adaptive maximum are unchanged. On the `httpish` server
+  fixture, blocked time with no caller stack falls from 6.2% to 1.3%, at no
+  measurable cost to request latency, and the `cburn` bench passes its 1% gate.
+  Set `GSP_BLOCKED_UNWIND_BUDGET=4` for the old behaviour.
+
 ## 0.1.13
 
 - Thread states: a thread blocked in `accept` or `accept4` is reported as

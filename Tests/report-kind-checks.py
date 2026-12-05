@@ -108,7 +108,7 @@ with tempfile.TemporaryDirectory(prefix='pd-report-kind-') as tmp:
         report = run('report', recorded, 'calltree', '--kind', 'wall-blocked', '--depth', '24')
         assert 'Full blocked caller stacks' in report and 'frame9' in report, report
         assert 'blocked wall:' in run('info', recorded)
-        assert 'blocked unwind budget: 4 new walks/pass' in run('info', recorded)
+        assert 'blocked unwind budget: 16 new walks/pass' in run('info', recorded)
     else:
         print('Real blocked CLI capture skipped (requires Linux x86_64)')
 print('Report kind/thread checks passed (legacy, exact weights and partial labels)')

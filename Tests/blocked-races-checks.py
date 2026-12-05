@@ -79,7 +79,7 @@ def main():
                 path = next(out.glob('events-*.bin'))
                 header = path.read_bytes()[:320]
                 assert struct.unpack_from('<I', header, 44)[0] & 16
-                assert struct.unpack_from('<I', header, 316)[0] == (0 if mode == 8 else 4)
+                assert struct.unpack_from('<I', header, 316)[0] == (0 if mode == 8 else 16)
                 rows = stream(path)
                 stacks = {0: ()}
                 for kind, _, _, aux, payload in rows:
