@@ -42,7 +42,47 @@
    GSPSignpostRollupAnalysis); nil groups by name. */
 static NSString *signpost_grouping;
 
+/* Whether CPU rows fold "~export+0xN" locator names to "~export". */
+static BOOL fold_locators = YES;
+
 @implementation GSPComparison
+
++ (void) setFoldsLocators: (BOOL)fold
+{
+  fold_locators = fold;
+}
+
++ (BOOL) foldsLocators
+{
+  return fold_locators;
+}
+
++ (NSString *) foldedLocatorName: (NSString *)name
+{
+  /* The symbolicator's "~export+0xN" (an unexported function located from
+     the nearest export; no demangled name starts with "~").  N is the
+     function's offset, or the address's when function boundaries are
+     unknown, so one function can read as several rows and a side can
+     have offsets the other lacks.  The folded row is every unnamed
+     function after that export. */
+  if (![name hasPrefix: @"~"])
+    return name;
+  NSRange plus = [name rangeOfString: @"+0x" options: NSBackwardsSearch];
+  if (plus.location == NSNotFound || plus.location < 2 || NSMaxRange(plus) >= [name length])
+    return name;
+  NSString *tail = [name substringFromIndex: NSMaxRange(plus)];
+  if ([tail rangeOfCharacterFromSet: [[NSCharacterSet characterSetWithCharactersInString:
+        @"0123456789abcdefABCDEF"] invertedSet]].location != NSNotFound)
+    return name;
+  return [name substringToIndex: plus.location];
+}
+
+static NSString *
+row_symbol(GSPCallTreeNode *node)
+{
+  NSString *name = fold_locators ? [GSPComparison foldedLocatorName: node.name] : node.name;
+  return node.imageName.length ? [NSString stringWithFormat: @"%@ [%@]", name, node.imageName] : name;
+}
 
 + (void) setSignpostGrouping: (NSString *)grouping
 {
@@ -97,11 +137,10 @@ collect_paths(GSPCallTreeNode *node, NSString *prefix, double interval, NSMutabl
 {
   for (GSPCallTreeNode *child in node.children)
     {
-      NSString *symbol = child.imageName.length
-        ? [NSString stringWithFormat: @"%@ [%@]", child.name, child.imageName] : child.name;
       NSString *name = [NSString stringWithFormat: @"%@%@%@", prefix,
-        prefix.length ? @" → " : @"", symbol];
-      values[name] = @(child.totalWeight * interval);
+        prefix.length ? @" → " : @"", row_symbol(child)];
+      /* Folded locators can make two sibling paths one: add them. */
+      values[name] = @([values[name] doubleValue] + child.totalWeight * interval);
       collect_paths(child, name, interval, values);
     }
 }
@@ -126,8 +165,7 @@ collect_paths(GSPCallTreeNode *node, NSString *prefix, double interval, NSMutabl
           for (GSPCallTreeNode *n in tree.root.children)
             if (n.selfWeight)
               {
-                NSString *key = n.imageName.length
-                  ? [NSString stringWithFormat: @"%@ [%@]", n.name, n.imageName] : n.name;
+                NSString *key = row_symbol(n);
                 v[key] = @([v[key] doubleValue] + n.selfWeight * interval);
               }
         break;

@@ -1554,6 +1554,67 @@ top_rows(GSPCallTree *tree)
   XCTAssertEqualObjects([GSPComparison formatValue: -0.3 kind: GSPCompareAllocations], @"0 Bytes");
 }
 
+/* One run whose samples land in functions named by `names`, each name
+   taking `counts` 1 ms samples, called from main. */
+- (GSPTrace *) locatorRun: (NSArray *)names counts: (NSArray *)counts tag: (NSString *)tag
+{
+  TraceBuilder *b = [[TraceBuilder alloc] initWithPID: 4242];
+  [b name: A_MAIN as: @"main"];
+  uint64_t addresses[] = { A_HELPER, A_POLL, A_RECURSE };
+  for (NSUInteger k = 0; k < names.count; k++)
+    [b name: addresses[k] as: names[k]];
+  [b thread: 4242 name: "synthetic" main: YES at: b.start];
+  uint64_t t = b.start;
+  for (NSUInteger k = 0; k < names.count; k++)
+    for (int i = 0; i < [counts[k] intValue]; i++)
+      {
+        uint64_t frames[] = { addresses[k] + 0x10, A_MAIN + 0x10 };
+        t += MS;
+        [b sampleAt: t tid: 4242 kind: GSP_SAMPLE_CPU weight: 1 frames: frames count: 2];
+      }
+  [b end: t + 2 * MS];
+  return [self traceFrom: b name: tag instruments: nil];
+}
+
+- (void) testDiffFoldsLocatorsOfOneSymbol
+{
+  XCTAssertEqualObjects([GSPComparison foldedLocatorName: @"~sem_trywait+0x30"], @"~sem_trywait");
+  XCTAssertEqualObjects([GSPComparison foldedLocatorName: @"~pthread_condattr_setpshared+0x2D0"],
+                        @"~pthread_condattr_setpshared");
+  for (NSString *kept in @[@"A::~A()", @"~+0x10", @"~sym+0x", @"~sym+0x1g", @"memcpy", @"lib.so+0x40"])
+    XCTAssertEqualObjects([GSPComparison foldedLocatorName: kept], kept);
+
+  /* Before: two locators of one unexported function (2 + 3 samples);
+     after: a third offset of it (6 samples). */
+  GSPTrace *before = [self locatorRun: @[@"~sem_trywait+0x30", @"~sem_trywait+0x50"]
+                               counts: @[@2, @3] tag: @"locator-before"];
+  GSPTrace *after = [self locatorRun: @[@"~sem_trywait+0x40"] counts: @[@6] tag: @"locator-after"];
+  XCTAssertTrue([GSPComparison foldsLocators]);
+  NSArray *rows = [GSPComparison compare: before with: after kind: GSPCompareCPU];
+  XCTAssertEqual(rows.count, (NSUInteger)1);
+  GSPComparisonRow *row = rows.firstObject;
+  XCTAssertEqualObjects(row.name, @"~sem_trywait");
+  XCTAssertEqualWithAccuracy(row.before, .005, 1e-9);
+  XCTAssertEqualWithAccuracy(row.after, .006, 1e-9);
+  BOOL foundPath = NO;
+  for (GSPComparisonRow *path in [GSPComparison compare: before with: after kind: GSPCompareCPUCallPaths])
+    if ([path.name isEqual: @"main → ~sem_trywait"])
+      {
+        foundPath = YES;
+        XCTAssertEqualWithAccuracy(path.before, .005, 1e-9);
+        XCTAssertEqualWithAccuracy(path.after, .006, 1e-9);
+      }
+  XCTAssertTrue(foundPath);
+
+  /* --keep-locators: three rows, each gone or new. */
+  [GSPComparison setFoldsLocators: NO];
+  NSArray *kept = [GSPComparison compare: before with: after kind: GSPCompareCPU];
+  [GSPComparison setFoldsLocators: YES];
+  XCTAssertEqual(kept.count, (NSUInteger)3);
+  for (GSPComparisonRow *r in kept)
+    XCTAssertTrue([r.name hasPrefix: @"~sem_trywait+0x"]);
+}
+
 - (void) testCountFloorAppliesToSmallCPURowsOnly
 {
   /* Run sets, 1 ms samples.  A small row: 8, 8, 8, 8, 8 samples before and

@@ -19,6 +19,10 @@
   reading as a regression fell from 6 to 2 with both changes.
 - Docs: gate time-bounded or bimodal workloads on signposts or a paired
   bench, not on unpaired CPU run sets.
+- Diff: CPU and call-path rows fold `~export+0xN` locators to `~export`,
+  so offsets that differ between the two sides no longer split one row into
+  a "gone" row and a "new" row. `--keep-locators` keeps them apart. On a
+  null httpish bench, locator rows fell from 15 to 9.
 - Diff: a value below zero keeps its minus sign. A paired After of -1.5 ms
   printed as `1.50 ms` before; a value that rounds to zero prints unsigned.
 

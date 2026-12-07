@@ -343,6 +343,12 @@ somewhere after `export`, and it still counts as unresolved in
 fetched over the network (no debuginfod); installing the distribution's debug
 symbols gives exact names.
 
+`gstrace diff --kind cpu` folds locator rows to `~export [image]`, adding
+their time, because offsets split one row differently on each side (an
+address offset where function boundaries are unknown, or a function present
+in only one build). The folded row covers every unnamed function located from
+that export. `--keep-locators` keeps each `~export+0xN` row apart.
+
 A function in a native image is named from the first of these that has it:
 
 1. the host's debug file for the image's build ID (under `/usr/lib/debug`

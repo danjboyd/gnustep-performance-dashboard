@@ -114,6 +114,7 @@ usage(void)
       @"  diff <before> <after> [--kind cpu|allocations|leaks|signposts|files|network]\n"
       @"       [--limit n] [--fail-above percent]   compare two traces (exit 1 above the limit)\n"
       @"       [--group-by name|message|message-prefix:<sep>]   signposts: rows per interval message\n"
+      @"       [--keep-locators]   cpu: keep ~export+0xN rows apart (default: one ~export row)\n"
       @"       [--fail-above-abs <value><unit>]   also require the change to exceed this (0.5ms, 64KiB)\n"
       @"       [--noise-k k] [--run n]   run sets: medians, gate also needs |change| > k x noise\n"
       @"                            (default k 3; exit 3 with fewer than 3 usable runs a side)\n"
@@ -2387,7 +2388,7 @@ cmd_diff(NSArray *args)
   double threshold = NAN, noiseK = 3, absolute = NAN;
   NSUInteger runIndex = 0;
   NSString *groupBy = nil, *absoluteText = nil;
-  BOOL wantPaired = NO, wantUnpaired = NO;
+  BOOL wantPaired = NO, wantUnpaired = NO, keepLocators = NO;
   NSMutableArray *paths = [NSMutableArray array];
 
   for (NSUInteger i = 0; i < [args count]; i++)
@@ -2399,6 +2400,7 @@ cmd_diff(NSArray *args)
       else if ([a isEqual: @"--fail-above-abs"] && v) { absoluteText = v; i++; }
       else if ([a isEqual: @"--paired"]) wantPaired = YES;
       else if ([a isEqual: @"--unpaired"]) wantUnpaired = YES;
+      else if ([a isEqual: @"--keep-locators"]) keepLocators = YES;
       else if ([a isEqual: @"--limit"] && v) { limit = (NSUInteger)[v intValue]; i++; }
       else if ([a isEqual: @"--fail-above"] && v) { threshold = [v doubleValue]; i++; }
       else if ([a isEqual: @"--noise-k"] && v)
@@ -2418,9 +2420,12 @@ cmd_diff(NSArray *args)
   GSPComparisonKind kind;
   if ([paths count] != 2 || ![GSPComparison kindFromString: kindName kind: &kind])
     {
-      err(@"diff <before.gstrace> <after.gstrace> [--kind cpu|allocations|leaks|signposts|files|network] [--limit n] [--fail-above percent [--fail-above-abs 0.5ms|64KiB]] [--noise-k k] [--run n] [--group-by name|message|message-prefix:<sep>] [--paired|--unpaired]");
+      err(@"diff <before.gstrace> <after.gstrace> [--kind cpu|allocations|leaks|signposts|files|network] [--limit n] [--fail-above percent [--fail-above-abs 0.5ms|64KiB]] [--noise-k k] [--run n] [--group-by name|message|message-prefix:<sep>] [--paired|--unpaired] [--keep-locators]");
       return 2;
     }
+  if (keepLocators && kind != GSPCompareCPU && kind != GSPCompareCPUCallPaths)
+    { err(@"--keep-locators applies to diff --kind cpu"); return 2; }
+  [GSPComparison setFoldsLocators: !keepLocators];
   if (groupBy && kind != GSPCompareSignposts)
     { err(@"--group-by applies to diff --kind signposts"); return 2; }
   if (groupBy && !GSPSignpostGroupingIsValid(groupBy))

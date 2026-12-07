@@ -118,6 +118,14 @@ typedef NS_ENUM(NSInteger, GSPComparisonKind)
 + (void) setSignpostGrouping: (NSString *)grouping;
 + (NSString *) signpostGrouping;
 + (BOOL) kindIsTime: (GSPComparisonKind)kind;
+/* CPU and call-path rows fold locator names, "~export+0xN" (an unexported
+   function the symbolicator located from the nearest export), to
+   "~export": one row per export on each side, holding every unnamed
+   function located from it.  On by default; gstrace diff --keep-locators turns
+   it off.  foldedLocatorName: returns other names unchanged. */
++ (void) setFoldsLocators: (BOOL)fold;
++ (BOOL) foldsLocators;
++ (NSString *) foldedLocatorName: (NSString *)name;
 /* One value of a row in its kind's unit (a duration for time kinds, bytes
    otherwise), with a leading "-" when it is below zero: a paired After or a
    change can be negative.  Zero, and values that round to zero, print
