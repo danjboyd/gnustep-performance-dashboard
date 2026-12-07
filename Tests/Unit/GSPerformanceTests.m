@@ -1539,6 +1539,21 @@ top_rows(GSPCallTree *tree)
   XCTAssertTrue([GSPComparison row: slow regressesAbove: 2 noiseK: 3]);
 }
 
+- (void) testFormatValueKeepsTheSignOfNegativeValues
+{
+  /* A paired After of -1.5 ms printed as "1.50 ms", the same as +1.5 ms. */
+  XCTAssertEqualObjects([GSPComparison formatValue: -0.0015 kind: GSPCompareCPU], @"-1.50 ms");
+  XCTAssertEqualObjects([GSPComparison formatValue: 0.0015 kind: GSPCompareCPU], @"1.50 ms");
+  XCTAssertEqualObjects([GSPComparison formatValue: -2.5 kind: GSPCompareSignposts], @"-2.50 s");
+  XCTAssertEqualObjects([GSPComparison formatValue: -2048 kind: GSPCompareAllocations], @"-2.00 KiB");
+  /* Zero, negative zero and values that round to zero print unsigned. */
+  XCTAssertEqualObjects([GSPComparison formatValue: 0 kind: GSPCompareCPU], @"0.00 µs");
+  XCTAssertEqualObjects([GSPComparison formatValue: -0.0 kind: GSPCompareCPU], @"0.00 µs");
+  XCTAssertEqualObjects([GSPComparison formatValue: -1e-12 kind: GSPCompareCPU], @"0.00 µs");
+  XCTAssertEqualObjects([GSPComparison formatValue: 0 kind: GSPCompareAllocations], @"0 Bytes");
+  XCTAssertEqualObjects([GSPComparison formatValue: -0.3 kind: GSPCompareAllocations], @"0 Bytes");
+}
+
 - (void) testCountFloorAppliesToSmallCPURowsOnly
 {
   /* Run sets, 1 ms samples.  A small row: 8, 8, 8, 8, 8 samples before and

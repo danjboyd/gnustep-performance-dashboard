@@ -2198,12 +2198,11 @@ diff_side(NSString *path, NSUInteger runIndex, NSString *label, BOOL *isSet)
   return t ? @[t] : nil;
 }
 
+/* Signed: a paired After can be below zero (see format_run_row). */
 static NSString *
 format_value(GSPComparisonKind kind, double v)
 {
-  if ([GSPComparison kindIsTime: kind])
-    return GSPFormatDuration(fabs(v));
-  return [GSPAllocationAnalysis formatBytes: (uint64_t)llround(fabs(v))];
+  return [GSPComparison formatValue: v kind: kind];
 }
 
 static NSString *
@@ -2223,7 +2222,7 @@ format_run_row(GSPComparisonKind kind, GSPComparisonRow *r)
   return [NSString stringWithFormat: @"%11@ %10@ %11@ %10@ %@%11@ %8@ %6.1f  %@\n",
     format_value(kind, r.before), format_value(kind, r.beforeMAD),
     format_value(kind, r.after), format_value(kind, r.isPaired ? r.differenceMAD : r.afterMAD),
-    r.delta < 0 ? @"-" : @"+", format_value(kind, r.delta), pct, r.noise, name];
+    r.delta < 0 ? @"-" : @"+", format_value(kind, fabs(r.delta)), pct, r.noise, name];
 }
 
 /* gstrace bench sets: YES when both paths are run sets from one bench (the

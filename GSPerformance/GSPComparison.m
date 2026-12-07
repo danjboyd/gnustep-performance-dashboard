@@ -77,6 +77,16 @@ static NSString *signpost_grouping;
   return kind == GSPCompareCPU || kind == GSPCompareCPUCallPaths || kind == GSPCompareSignposts;
 }
 
++ (NSString *) formatValue: (double)value kind: (GSPComparisonKind)kind
+{
+  NSString *magnitude = [self kindIsTime: kind] ? GSPFormatDuration(fabs(value))
+    : [GSPAllocationAnalysis formatBytes: (uint64_t)llround(fabs(value))];
+  /* No sign for a value that prints as zero: "-0.00 µs" or "-0 B" would
+     read as a change where there is none. */
+  BOOL printsZero = [self kindIsTime: kind] ? fabs(value) < 0.005e-6 : llround(fabs(value)) == 0;
+  return (value < 0 && !printsZero) ? [@"-" stringByAppendingString: magnitude] : magnitude;
+}
+
 + (NSDictionary *) valuesFor: (GSPTrace *)trace kind: (GSPComparisonKind)kind
 {
   return [self valuesFor: trace start: 0 end: 0 kind: kind];

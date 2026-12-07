@@ -19,6 +19,8 @@
   reading as a regression fell from 6 to 2 with both changes.
 - Docs: gate time-bounded or bimodal workloads on signposts or a paired
   bench, not on unpaired CPU run sets.
+- Diff: a value below zero keeps its minus sign. A paired After of -1.5 ms
+  printed as `1.50 ms` before; a value that rounds to zero prints unsigned.
 
 ## 0.1.13
 

@@ -118,4 +118,9 @@ typedef NS_ENUM(NSInteger, GSPComparisonKind)
 + (void) setSignpostGrouping: (NSString *)grouping;
 + (NSString *) signpostGrouping;
 + (BOOL) kindIsTime: (GSPComparisonKind)kind;
+/* One value of a row in its kind's unit (a duration for time kinds, bytes
+   otherwise), with a leading "-" when it is below zero: a paired After or a
+   change can be negative.  Zero, and values that round to zero, print
+   unsigned. */
++ (NSString *) formatValue: (double)value kind: (GSPComparisonKind)kind;
 @end
