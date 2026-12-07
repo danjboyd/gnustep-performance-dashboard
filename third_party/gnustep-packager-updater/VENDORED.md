@@ -14,7 +14,7 @@ pin in `packaging/release-inputs.json`), with these local build changes:
   pass reproducible source-prefix maps while keeping SDK flags and caller
   `OBJCFLAGS`. The parent passes its explicit `GNUSTEP_CONFIG` too.
 
-- Source commit: `a5c384b1fb6b252dc414b5420f4301cd32a181da` (v0.1.10).
+- Source commit: `c51eb94974cdc7a523029afb1eb0dcd1f7684a83` (local U1 commit; not pushed).
 - The **whole** `objc/` source tree has been compared byte for byte with
   `updater/objc` at that commit. Every file matches after removing exactly
   `OBJCFLAGS += -DHAVE_MODE_T` and the documented `$(GP_EXTRA_OBJCFLAGS)`
@@ -40,3 +40,8 @@ git -C <gnustep-packager> archive <revision> updater/objc |
   tar -x -C third_party/gnustep-packager-updater --strip-components=1
 # then re-apply the local build changes above and update the source commit here
 ```
+
+This sync adds the Linux startup argv capture API and validated argument replay.
+Dashboard calls it before its recording-argument/defaults initialization. Runtime
+checks cover capture, empty/malformed/oversized vectors, quoting and replacement.
+Windows relaunch argument behavior is unchanged and separately qualified.

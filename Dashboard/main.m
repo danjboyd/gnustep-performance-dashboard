@@ -3,6 +3,7 @@
 #import "PDAppController.h"
 #import <GSPerformance/GSPerformance.h>
 #import "PDWelcomeArguments.h"
+#import "GPUpdater.h"
 
 /* Built without ARC (GNUmakefile) so that the outermost pool is an
    NSAutoreleasePool. With @autoreleasepool it is only libobjc2's, and
@@ -13,6 +14,14 @@
 int
 main(int argc, const char **argv)
 {
+  @autoreleasepool
+    {
+      if (!GPUpdaterCaptureLaunchArguments(argc, argv))
+        {
+          fprintf(stderr, "Performance Dashboard: invalid or oversized launch arguments.\n");
+          return 2;
+        }
+    }
   PDPrepareWelcomeProcessArguments(argc, argv);
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
   PDAppController *controller;

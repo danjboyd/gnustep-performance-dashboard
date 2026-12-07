@@ -108,6 +108,12 @@ else
 fi
 
 echo "== Effective application version"
+if python3 "$ROOT/Tests/updater-relaunch-checks.py" >"$OUT/updater-relaunch.log" 2>&1; then
+  pass "updater startup argv and replacement relaunch"
+else
+  fail "updater startup argv and replacement relaunch (see updater-relaunch.log)"
+fi
+
 if python3 "$ROOT/Tests/app-version-checks.py"; then
   pass "application bundle version matches effective manifest; stale versions refused"
 else
