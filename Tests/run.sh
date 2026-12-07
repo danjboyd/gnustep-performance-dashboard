@@ -68,6 +68,8 @@ clang $OBJCFLAGS -g -O0 -Wno-unused-but-set-variable -I"$ROOT/Runtime/include" \
   -L"$ROOT/Runtime/obj" -lgsperf -Wl,-rpath,"$ROOT/Runtime/obj" || exit 1
 clang $OBJCFLAGS -g -O0 "$ROOT/Tests/fixtures/method-race.m" -o "$OUT/method-race" \
   $(gnustep-config --base-libs) || exit 1
+clang $OBJCFLAGS -g -O1 -fno-omit-frame-pointer "$ROOT/Tests/fixtures/condpool.m" -o "$OUT/condpool" \
+  $(gnustep-config --base-libs) || exit 1
 clang $OBJCFLAGS -O0 "$ROOT/docs/upstream-issues/jpeg_probe_leak.m" \
   -o "$OUT/jpeg_probe_leak" $(gnustep-config --gui-libs) || exit 1
 clang $OBJCFLAGS -O0 "$ROOT/Tests/fixtures/jpeg-gate.m" \
@@ -710,6 +712,23 @@ w, c = rows[\"http-worker-0\"], rows[\"load-client-0\"]
 print(\"worker\", w, \"client\", c)
 sys.exit(0 if w[\"idle accept\"] > 50 and w[\"socket/poll\"] < 5 and c[\"socket/poll\"] > 90 and c[\"idle accept\"] == 0 else 1)
 '"
+fi
+if [ $full_blocked_stacks = 1 ]; then
+  record condpool --wall-threads blocked --launch "$OUT/condpool" 2
+  capture_ok condpool
+  "$GSTRACE" report "$OUT/condpool.gstrace" threads >"$OUT/condpool-threads.txt" 2>/dev/null
+  check "condition waits are their own kind: an idle pool waits on its condition, the contender on the lock" "python3 -c '
+import re, sys
+units = {\"s\": 1, \"ms\": 1e-3, \"\\u00b5s\": 1e-6, \"ns\": 1e-9}
+def waits(line):
+    return {k: float(v) * units[u] for k, v, u in re.findall(r\"(lock|condition wait|socket/poll|idle accept|sleep|other) ([0-9.]+) (s|ms|\\u00b5s|ns)\", line.split(\"by wait:\")[1])}
+rows = {l.split()[0]: waits(l) for l in open(sys.argv[1]) if \"by wait:\" in l}
+workers = [rows[\"pool-worker-%d\" % k] for k in range(4)]
+c = rows[\"lock-contender\"]
+print(\"workers\", workers, \"contender\", c)
+ok = all(w[\"condition wait\"] > 1.0 and w[\"lock\"] < 0.05 * w[\"condition wait\"] for w in workers)
+sys.exit(0 if ok and c[\"lock\"] > 0.5 and c[\"lock\"] > 10 * c[\"condition wait\"] else 1)
+' '$OUT/condpool-threads.txt'"
 fi
 if [ $full_blocked_stacks = 1 ]; then
   record httpish-walkcap --wall-threads blocked --env GSP_BLOCKED_WALK_US=10 --launch "$OUT/httpish" 1 4 6
