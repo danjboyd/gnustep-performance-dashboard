@@ -66,6 +66,8 @@ cc -shared -fPIC "$ROOT/Tests/fixtures/deniedread.c" -o "$OUT/libdeniedread.so" 
 clang $OBJCFLAGS -g -O0 -Wno-unused-but-set-variable -I"$ROOT/Runtime/include" \
   "$ROOT/Tests/fixtures/objcwork.m" -o "$OUT/objcwork" $(gnustep-config --base-libs) \
   -L"$ROOT/Runtime/obj" -lgsperf -Wl,-rpath,"$ROOT/Runtime/obj" || exit 1
+clang $OBJCFLAGS -g -O0 "$ROOT/Tests/fixtures/method-race.m" -o "$OUT/method-race" \
+  $(gnustep-config --base-libs) || exit 1
 clang $OBJCFLAGS -O0 "$ROOT/docs/upstream-issues/jpeg_probe_leak.m" \
   -o "$OUT/jpeg_probe_leak" $(gnustep-config --gui-libs) || exit 1
 clang $OBJCFLAGS -O0 "$ROOT/Tests/fixtures/jpeg-gate.m" \
@@ -814,6 +816,20 @@ check "objcwork: os_log message with arguments" "grep -q 'objcwork starting with
 check "objcwork: 10000 GSCInlineString allocations classified" "[ \$(grep -c ',GSCInlineString,' '$OUT/objcwork-allocs.csv') -ge 10000 ]"
 "$GSTRACE" report "$OUT/objcwork.gstrace" top --limit 3 >"$OUT/objcwork-top.txt" 2>/dev/null
 check "objcwork: -[Worker crunch:] is the top function" "first_row '$OUT/objcwork-top.txt' | grep -q 'Worker crunch:'"
+
+# The method dump meets a list class_addMethod has linked in but not filled
+# in (stale IMP and selector), and one whose next pointer is stale.
+echo "== Method dump while a method list changes"
+for mode in stale badnext; do
+  record method-race-$mode --instrument time-profiler --launch "$OUT/method-race" $mode
+  "$GSTRACE" info "$OUT/method-race-$mode.gstrace" >"$OUT/method-race-$mode.txt" 2>&1
+  check "method dump survives a half-built method list ($mode)" \
+    "grep -q 'method-race $mode done' '$OUT/method-race-$mode.log' && grep -q 'finished cleanly: yes' '$OUT/method-race-$mode.txt'"
+done
+check "method dump still names compiled methods" \
+  "[ \$(sed -n 's/.*ObjC methods: \\([0-9]*\\).*/\\1/p' '$OUT/method-race-stale.txt') -gt 1000 ]"
+check "a stale next pointer skips the class and says so" \
+  "grep -E -q 'Method names: [1-9][0-9]* class method tables changed while they were read' '$OUT/method-race-badnext.txt'"
 
 echo "== File Activity and Network"
 record io --template "File Activity" --instrument file-activity --instrument network \

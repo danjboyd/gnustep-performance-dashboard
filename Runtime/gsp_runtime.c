@@ -1000,7 +1000,10 @@ finish_recording(void)
     {
       gsp_images_emit_new_writer();
       if (!output_state.error)
-        gsp_objc_dump_methods();
+        {
+          gsp_objc_dump_methods();
+          gsp_objc_emit_stats();
+        }
       if (!output_state.error && gsp_cfg.leaks)
         gsp_leaks_snapshot();
     }

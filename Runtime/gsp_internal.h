@@ -268,6 +268,7 @@ GSP_HIDDEN void gsp_alloc_tag(void *address, uint32_t class_name);
 GSP_HIDDEN void gsp_alloc_stop_live(void);
 GSP_HIDDEN void gsp_objc_poll(void);         /* writer: install hooks once */
 GSP_HIDDEN void gsp_objc_dump_methods(void); /* writer: method table */
+GSP_HIDDEN void gsp_objc_emit_stats(void);   /* writer: skipped tables */
 GSP_HIDDEN void gsp_leaks_init(void);
 GSP_HIDDEN void gsp_leaks_snapshot(void);    /* writer thread */
 GSP_HIDDEN void gsp_signpost_init(void);

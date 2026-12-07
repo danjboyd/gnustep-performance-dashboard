@@ -375,6 +375,24 @@ gstrace (`usr/runtime/bin`) reaches the AppImage's table through the first,
 the app (`usr/app/PerformanceDashboard.app`) through the second. A trace's embedded `~` names are replaced from a
 matching table as well.
 
+### Objective-C method names
+
+GNUstep's libraries are stripped, so `-[Class selector]` names come from the
+recorder's dump of the method tables. It names the methods the compiler
+emitted. Methods added at run time with `class_addMethod` are not named
+under their own entry. GNUstep's behaviours copy implementations that the
+source class already names, so on the test fixtures and the Dashboard app
+no names are lost. If a class's method table changes while it is being
+read, that class is skipped, and `gstrace info` warns: "Method names: N class
+method tables changed while they were read and were skipped".
+
+**Known limitation.** libobjc2 2.3's `sel_getName` uses its selector table
+after releasing the table's lock. The table is reallocated when the process
+registers more than about 65,000 selectors of its own, on top of the 65,536
+reserved slots. A method dump that runs at that moment can crash the target.
+A small Foundation tool registers about 9,000. The agent cannot take that
+lock from outside the runtime.
+
 ## Blocked Linux wall attribution (development)
 
 Opt-in x86_64 cooperative caller stacks and explicit partial syscall leaves

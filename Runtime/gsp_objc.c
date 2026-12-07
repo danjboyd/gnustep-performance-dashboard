@@ -8,9 +8,10 @@
      are interposed when GSP_REFCOUNTS is set.
    - Zombies: GNUstep's GSLogZombie is interposed to record the message
      sent to a deallocated object (NSZombieEnabled=YES must be set too).
-   - Symbolication: GNUstep libraries are usually stripped, so at the end of
-     a recording the writer dumps every method implementation address with
-     its "-[Class selector]" name (METHOD records).
+   - Symbolication: GNUstep libraries are usually stripped, so the writer
+     dumps compiled method implementation addresses with their
+     "-[Class selector]" names (METHOD records): when the class list grows,
+     and at the end of a recording.
 
    Every runtime function is looked up with dlsym, so processes that do not
    use Objective-C are unaffected and the agent has no libobjc dependency.  */
@@ -18,6 +19,10 @@
 #include "gsp_internal.h"
 
 #include <dlfcn.h>
+#include <errno.h>
+#include <link.h>
+#include <unistd.h>
+#include <sys/uio.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -271,13 +276,193 @@ GSLogZombie(id obj, SEL sel)
 /* ------------------------------------------------------------------ */
 /* method table dump (writer thread)                                   */
 
+/* The writer reads method tables while the app runs, and libobjc2 gives
+   readers no lock.  Its class_addMethod (GNUstep's behaviours call it from
+   +initialize on any thread) links a malloc'd list into cls->methods before
+   it fills in count, selector and IMP, and class_copyMethodList counts and
+   then copies in two unlocked passes.  Reading such a list through the
+   runtime gave stale heap words as a method, and sel_getName then crashed.
+
+   So on libobjc2 the agent walks cls->methods itself and names only methods
+   in lists that live inside a loaded image (what the compiler emitted; the
+   loader registers their selectors and links them under its lock before the
+   class is visible).  Heap lists are only stepped over: their header is
+   copied with process_vm_readv, which fails with EFAULT instead of faulting,
+   and their methods are not named.  On a weakly ordered CPU (aarch64) the
+   writer can see a new head list before that list's `next` store, so every
+   `next` is checked before it is followed: NULL, inside an image, or a heap
+   header that copies cleanly and passes the bounds.  Anything else ends the
+   walk of that class and is counted, never guessed past.  Classes outside
+   images (objc_allocateClassPair, which can also be disposed) are skipped.
+
+   Other runtimes (GCC's libobjc takes its runtime lock in class_addMethod
+   and class_copyMethodList) keep the runtime-function path.  */
+
+/* The gnustep-2.x ABI (libobjc2 class.h, method.h): the compiler emits these
+   structures, so their layout is fixed for the ABI.  */
+struct objc2_method { void *imp; void *selector; const char *types; };
+struct objc2_method_list
+{
+  struct objc2_method_list *next;
+  int count;
+  size_t size;
+  /* struct objc2_method methods[count], each `size` bytes */
+};
+#define OBJC2_CLASS_METHODS_OFFSET 0x38
+#define OBJC2_MAX_METHODS 65536
+#define OBJC2_MAX_LISTS 4096
+_Static_assert(sizeof(void *) == 8, "the libobjc2 walk assumes LP64");
+_Static_assert(sizeof(struct objc2_method) == 24, "objc_method layout");
+_Static_assert(sizeof(struct objc2_method_list) == 24, "objc_method_list layout");
+
+typedef struct { uintptr_t lo, hi; bool exec; } image_range;
+static image_range *ranges;
+static size_t ranges_used, ranges_cap, range_hint;
+static uint64_t classes_skipped, classes_outside_images;
+static bool readv_unavailable;
+
+static int
+collect_ranges(struct dl_phdr_info *info, size_t size, void *opaque)
+{
+  (void)size; (void)opaque;
+  for (int i = 0; i < info->dlpi_phnum; i++)
+    {
+      const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+      if (ph->p_type != PT_LOAD || ph->p_memsz == 0)
+        continue;
+      if (ranges_used == ranges_cap)
+        {
+          size_t ncap = ranges_cap ? ranges_cap * 2 : 256;
+          image_range *n = gsp_map(ncap * sizeof(*n));
+          if (n == NULL)
+            return 1;
+          if (ranges)
+            {
+              memcpy(n, ranges, ranges_used * sizeof(*n));
+              gsp_unmap(ranges, ranges_cap * sizeof(*n));
+            }
+          ranges = n;
+          ranges_cap = ncap;
+        }
+      uintptr_t lo = info->dlpi_addr + ph->p_vaddr;
+      ranges[ranges_used++] = (image_range){ lo, lo + ph->p_memsz,
+                                             (ph->p_flags & PF_X) != 0 };
+    }
+  return 0;
+}
+
+/* The image segment holding [p, p + size), or NULL.  */
+static const image_range *
+image_range_of(uintptr_t p, size_t size)
+{
+  if (ranges_used == 0)
+    return NULL;
+  for (size_t k = 0; k < ranges_used; k++)
+    {
+      const image_range *r = &ranges[(range_hint + k) % ranges_used];
+      if (p >= r->lo && p < r->hi && size <= r->hi - p)
+        {
+          range_hint = (size_t)(r - ranges);
+          return r;
+        }
+    }
+  return NULL;
+}
+
+static bool
+in_image(const void *p, size_t size)
+{
+  return image_range_of((uintptr_t)p, size) != NULL;
+}
+
+static bool
+copy_self(void *dest, const void *source, size_t size)
+{
+  struct iovec to = { dest, size }, from = { (void *)source, size };
+  ssize_t got = process_vm_readv(getpid(), &to, 1, &from, 1, 0);
+  if (got < 0 && (errno == EPERM || errno == EACCES || errno == ENOSYS))
+    readv_unavailable = true;
+  return got == (ssize_t)size;
+}
+
+static bool
+list_header_ok(const struct objc2_method_list *h)
+{
+  return h->size == sizeof(struct objc2_method)
+    && h->count >= 0 && h->count <= OBJC2_MAX_METHODS;
+}
+
+static void
+emit_method(char prefix, const char *cname, void *imp, void *sel)
+{
+  char name[1024];
+
+  if (!mark_dumped((uint64_t)(uintptr_t)imp))
+    return;
+  int n = snprintf(name, sizeof(name), "%c[%s %s]", prefix,
+                   cname ? cname : "?", p_sel_getName(sel));
+  if (n < 0)
+    return;
+  if ((size_t)n >= sizeof(name))
+    n = sizeof(name) - 1;
+  gsp_method_payload p = { (uint64_t)(uintptr_t)imp };
+  gsp_writer_emit(GSP_REC_METHOD, 0, gsp_now(), 0, &p, sizeof(p),
+                  name, (size_t)n + 1);
+}
+
+static void
+dump_class_objc2(Class cls, char prefix)
+{
+  if (!in_image(cls, OBJC2_CLASS_METHODS_OFFSET + sizeof(void *)))
+    {
+      classes_outside_images++;
+      return;
+    }
+  const char *cname = p_class_getName(cls);
+  struct objc2_method_list *list = __atomic_load_n(
+    (struct objc2_method_list **)((char *)cls + OBJC2_CLASS_METHODS_OFFSET),
+    __ATOMIC_ACQUIRE);
+
+  for (int lists = 0; list != NULL; lists++)
+    {
+      struct objc2_method_list h;
+      if (lists == OBJC2_MAX_LISTS)
+        goto skip;
+      if (!in_image(list, sizeof(h)))
+        {
+          /* Added at run time (class_addMethod): follow `next` only.  */
+          if (!copy_self(&h, list, sizeof(h)) || !list_header_ok(&h))
+            goto skip;
+          list = h.next;
+          continue;
+        }
+      h = *list;
+      if (!list_header_ok(&h)
+          || !in_image(list, sizeof(h) + (size_t)h.count * h.size))
+        goto skip;
+      const struct objc2_method *m = (const void *)(list + 1);
+      for (int i = 0; i < h.count; i++)
+        {
+          const image_range *code = image_range_of((uintptr_t)m[i].imp, 1);
+          /* A compiled method's IMP is code and its selector was
+             registered when the image loaded.  */
+          if (code == NULL || !code->exec || !in_image(m[i].selector, 8))
+            continue;
+          emit_method(prefix, cname, m[i].imp, m[i].selector);
+        }
+      list = h.next;
+    }
+  return;
+skip:
+  classes_skipped++;
+}
+
 static void
 dump_class(Class cls, char prefix)
 {
   unsigned count = 0;
   Method *list = p_class_copyMethodList(cls, &count);
   const char *cname = p_class_getName(cls);
-  char name[1024];
 
   if (list == NULL)
     return;
@@ -285,17 +470,9 @@ dump_class(Class cls, char prefix)
     {
       IMP imp = p_method_getImplementation(list[i]);
       SEL sel = p_method_getName(list[i]);
-      if (imp == NULL || sel == NULL || !mark_dumped((uint64_t)(uintptr_t)imp))
+      if (imp == NULL || sel == NULL)
         continue;
-      int n = snprintf(name, sizeof(name), "%c[%s %s]", prefix,
-                       cname ? cname : "?", p_sel_getName(sel));
-      if (n < 0)
-        continue;
-      if ((size_t)n >= sizeof(name))
-        n = sizeof(name) - 1;
-      gsp_method_payload p = { (uint64_t)(uintptr_t)imp };
-      gsp_writer_emit(GSP_REC_METHOD, 0, gsp_now(), 0, &p, sizeof(p),
-                      name, (size_t)n + 1);
+      emit_method(prefix, cname, imp, sel);
     }
   free(list);
 }
@@ -309,6 +486,13 @@ gsp_objc_dump_methods(void)
 
   if (dlsym(RTLD_DEFAULT, "objc_getClassList") == NULL || !resolve_runtime())
     return;
+  /* __objc_load is libobjc2's loader for the gnustep-2.x ABI.  */
+  bool objc2 = dlsym(RTLD_DEFAULT, "__objc_load") != NULL;
+  if (objc2)
+    {
+      ranges_used = 0;
+      dl_iterate_phdr(collect_ranges, NULL);
+    }
   count = p_objc_getClassList(NULL, 0);
   if (count <= 0)
     return;
@@ -321,10 +505,39 @@ gsp_objc_dump_methods(void)
   count = p_objc_getClassList(classes, count);
   for (int i = 0; i < count; i++)
     {
+      if (objc2)
+        {
+          if (!in_image(classes[i], OBJC2_CLASS_METHODS_OFFSET + sizeof(void *)))
+            {
+              classes_outside_images++;
+              continue;
+            }
+          dump_class_objc2(classes[i], '-');
+          Class meta = p_object_getClass(classes[i]);
+          if (meta)
+            dump_class_objc2(meta, '+');
+          continue;
+        }
       dump_class(classes[i], '-');
       Class meta = p_object_getClass(classes[i]);
       if (meta)
         dump_class(meta, '+');
     }
   gsp_unmap(classes, bytes);
+}
+
+/* Writer, once at the end: say when method names may be missing.  */
+void
+gsp_objc_emit_stats(void)
+{
+  if (classes_skipped == 0)
+    return;
+  char message[256];
+  snprintf(message, sizeof(message),
+           "Method names: %llu class method tables changed while they were "
+           "read and were skipped%s; their methods may show as addresses.",
+           (unsigned long long)classes_skipped,
+           readv_unavailable ? " (process_vm_readv is not permitted)" : "");
+  gsp_writer_emit(GSP_REC_DIAGNOSTIC, GSP_DIAGNOSTIC_METHOD_DUMP_PARTIAL,
+                  gsp_now(), 0, message, strlen(message) + 1, NULL, 0);
 }

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Recording: any GNUstep app recorded with v0.1.13 or earlier could, rarely,
+  crash with SIGSEGV soon after start. The agent's Objective-C method dump
+  read a method list that libobjc2's `class_addMethod` had linked in but not
+  yet filled in. GNUstep's behaviours do this from `+initialize`, for example
+  for NSMutableArray. The dump now names only the methods the compiler
+  emitted. It checks every list link before following it, and skips, and
+  reports, a class whose table is changing. Measured locally on x86_64:
+  1 crash in 500 recordings of the `httpish` fixture and 1 in 300 of
+  `objcwork` (with the CPU pinned and loaded) before this change. Method
+  names are unchanged on those fixtures and on the Dashboard app.
 - Tests: the bundled sample trace is re-recorded with a build tree outside
   any home directory, so no symbol, image or source path in it names a
   user's home folder. The viewer checks that pin its content still pass.

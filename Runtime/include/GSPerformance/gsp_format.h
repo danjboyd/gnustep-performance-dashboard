@@ -108,7 +108,8 @@ enum
   GSP_DIAGNOSTIC_THREAD_STATES_UNAVAILABLE = 3,
   GSP_DIAGNOSTIC_BLOCKED_STACKS_UNAVAILABLE = 4,
   GSP_DIAGNOSTIC_BLOCKED_BUDGET = 5,
-  GSP_DIAGNOSTIC_SANITIZER_RUNTIME = 6  /* allocation instruments disabled */
+  GSP_DIAGNOSTIC_SANITIZER_RUNTIME = 6, /* allocation instruments disabled */
+  GSP_DIAGNOSTIC_METHOD_DUMP_PARTIAL = 7 /* method tables skipped while changing */
 };
 
 /* State observations are batches of actual polls, never elapsed-time weights.

@@ -99,6 +99,25 @@ leak scan, writes `END` and creates `events-<pid>.done`; the recorder then
 ends the target. `SIGINT`/`SIGTERM`/`SIGHUP` with default dispositions
 finish the recording before the process dies.
 
+**Method names.** GNUstep's libraries are stripped, so the writer names
+Objective-C methods from the runtime: once a second when the class list has
+grown, and on stop. libobjc2 gives readers of method tables no lock, and its
+`class_addMethod` links a new list into a class before filling it in. On
+libobjc2 the writer therefore walks `cls->methods` itself, using the
+gnustep-2.x ABI layout, and names only methods in lists inside a loaded
+image: what the compiler emitted, linked by the loader under its lock.
+- **Heap lists** (methods added at run time) are stepped over, never named.
+  Their headers are copied with `process_vm_readv`, which fails cleanly on a
+  bad address.
+- **`next` pointers.** Each one must be NULL, inside an image, or a heap
+  header that copies and passes bounds checks before it is followed. A
+  weakly ordered CPU can show a new head before its `next`, so a class
+  whose walk meets anything else is skipped, and the trace says how many
+  were.
+- **Runtime-made classes** (`objc_allocateClassPair`) are skipped.
+- **Other runtimes**, such as GCC's libobjc, which takes its runtime lock in
+  these calls, use `class_copyMethodList`.
+
 **Children.** GNUstep caches the environment before the agent can scrub it, so
 helper processes (gdnc, gpbs) inherit `LD_PRELOAD`. The agent records only when
 its parent is the recorder (`GSP_RECORDER_PID`) unless children are followed.
