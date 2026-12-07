@@ -180,13 +180,19 @@ gsp_signpost_emit(gsp_log_t log, int kind, gsp_signpost_id_t spid,
 }
 
 void
+gsp_log_emitv(gsp_log_t log, int level, const char *format, va_list ap)
+{
+  if (log == NULL || !active())
+    return;
+  emit(log, GSP_REC_LOG, level, 0, "", format, ap);
+}
+
+void
 gsp_log_emit(gsp_log_t log, int level, const char *format, ...)
 {
   va_list ap;
 
-  if (log == NULL || !active())
-    return;
   va_start(ap, format);
-  emit(log, GSP_REC_LOG, level, 0, "", format, ap);
+  gsp_log_emitv(log, level, format, ap);
   va_end(ap);
 }

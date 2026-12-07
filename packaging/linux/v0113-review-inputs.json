@@ -104,7 +104,7 @@
       "sha256": "a12bb0538a044d45e9b359a11f542e0048de6d0a4e4f938e93ef26bd0a2d7f09",
       "appliedSource": {
         "path": "scripts/package-stage.sh",
-        "sha256": "18c3987a9f90371c723eeaf39847cf093c3ce301d27051f5467f9354708fb897"
+        "sha256": "5f682be5a3a424cf94b1294ae682352bae7d33e75ce8d5042bfe8fec61c5e2ef"
       },
       "scope": "applied in application source, not passed to SDK builder"
     }

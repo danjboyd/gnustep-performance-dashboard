@@ -495,12 +495,13 @@ copy_library_atomically(NSString *src, NSString *dest)
 }
 #endif
 
-/* Libraries the agent loads from its own directory once it is in the
-   target (gsp_display.c resolves the display companion beside the loaded
-   agent).  Each must travel with the agent when it is copied.  */
+/* Libraries loaded from the agent's own directory once it is in the
+   target: gsp_display.c resolves the display companion beside the loaded
+   agent, and a target built with GSP_SIGNPOST_DYNAMIC loads libgsperf.so.0
+   from there.  Each must travel with the agent when it is copied.  */
 + (NSArray *) agentCompanionLibraries
 {
-  return @[@"libgsperf-display.so"];
+  return @[@"libgsperf-display.so", @"libgsperf.so.0"];
 }
 
 /* When running from an AppImage, copy the agent out of the mount: the

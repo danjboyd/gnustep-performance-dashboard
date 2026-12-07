@@ -586,6 +586,89 @@ percentiles. Phase rollups do not change the trace format or the recording
 agent. The optional in-app rollup table is deferred; existing Points of
 Interest views remain available.
 
+### Build a target with libgsperf
+
+Signposts come from `libgsperf`, which needs only libc. `gstrace env` prints
+where its headers and library are, found from gstrace's own path: in the
+AppImage, `usr/runtime/libgsperf`, which holds `libgsperf` and nothing else.
+Do not put `usr/runtime/lib` on a target's `LD_LIBRARY_PATH`: it also holds
+the AppImage's GNUstep libraries, and a target that loads them instead of its
+own can fail to load its backend ("Unable to find backend back").
+
+```sh
+eval "$(gstrace env)"   # GSPERF_CFLAGS, GSPERF_LIBS, GSPERF_LIBRARY_PATH, GSPERF_DYNAMIC_CFLAGS
+gstrace env --library-path
+```
+
+A running AppImage is mounted at a new path every time it starts, so those
+paths last only while it runs. For a lasting setup, extract it once
+(`./PerformanceDashboard-*.AppImage --appimage-extract`) and use
+`squashfs-root/usr/runtime/bin/gstrace env`, or install `Runtime/` from a
+source build (`make -C Runtime install`).
+
+There are two ways to build:
+
+- **Linked.** `cc $GSPERF_CFLAGS app.c $GSPERF_LIBS`. The program then needs
+  `libgsperf.so.0` to start: put `$GSPERF_LIBRARY_PATH` on its
+  `LD_LIBRARY_PATH`. gstrace removes the AppImage's own paths from a
+  target's environment, so pass it when recording:
+  `gstrace record --env LD_LIBRARY_PATH=$GSPERF_LIBRARY_PATH --launch ./app`.
+  (`--env` sets the whole variable: add the target's other entries to it.)
+- **No link dependency** (Linux). `cc $GSPERF_DYNAMIC_CFLAGS app.c`, with no
+  `-lgsperf`: defining `GSP_SIGNPOST_DYNAMIC` to 1 before including
+  `<os/signpost.h>` makes the API resolve at run time, once per executable
+  or shared library. The program has no `libgsperf` entry in its `DT_NEEDED`
+  and runs unchanged where `libgsperf` is absent; its signpost calls then do
+  nothing. Resolution uses `libgsperf` if something in the process already
+  loaded it; otherwise, if gstrace's recording agent is in the process,
+  `libgsperf.so.0` from the agent's own directory, by full path (gstrace
+  copies it with the agent); otherwise nothing. `LD_LIBRARY_PATH` is never
+  searched. After that, a call costs one load and one branch. Call
+  `gsp_signpost_prepare()` early: without it, the first signpost call loads
+  the library, possibly inside your first request and while your program
+  holds its own locks. Record with `--env GSP_SIGNPOST_DEBUG=1` to have a
+  failed load print one line to stderr. On glibc older than 2.34, add `-ldl`.
+  Windows targets link the `gsperf.dll` import library as before.
+
+`gsp_signpost_prepare()` also exists in the linked build, where it does
+nothing, so the call can stay in both builds.
+
+An Arlen-style server prepares at startup, emits one interval per request
+with the route as the message, and names its worker threads so
+`--thread` and the thread lanes read by pool:
+
+```objc
+#define GSP_SIGNPOST_DYNAMIC 1
+#include <os/signpost.h>
+#include <pthread.h>
+
+static os_log_t requests;
+
+void ServerStart(void)
+{
+  gsp_signpost_prepare();               /* load now, not in the first request */
+  requests = os_log_create("com.example.server", "Requests");
+}
+
+void WorkerMain(void *pool)             /* each worker thread, once */
+{
+  pthread_setname_np(pthread_self(), "http-worker");   /* at most 15 bytes */
+}
+
+void HandleRequest(Request *r)
+{
+  os_signpost_id_t spid = os_signpost_id_generate(requests);
+  os_signpost_interval_begin(requests, spid, "Request", "%s", r.route);
+  Dispatch(r);
+  os_signpost_interval_end(requests, spid, "Request");
+}
+```
+
+```sh
+gstrace record --thread-states --launch ./server
+gstrace report server.gstrace signposts --rollup --group-by message
+```
+
 ### Inspect event-to-paint latency and redraw storms
 
 On 64-bit GNUstep/Linux, launch with the **Display Cycle** template or add

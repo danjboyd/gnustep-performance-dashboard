@@ -214,6 +214,23 @@ class CSDCIChecks(unittest.TestCase):
         self.assertIn("cached build is for another recipe", consume)
         self.assertLess(consume.index('export PD_LLVM_SYMBOLIZER_DIR'), consume.index('package-linux.sh --version'))
 
+    def test_libgsperf_layout_is_gated_and_used_on_the_final_appimage(self):
+        consume = (ROOT / '.github/scripts/csd-review-container.sh').read_text().split('  review)')[1].split('\n    ;;')[0]
+        order = ['package-linux.sh --version', '"$pd_final" extract',
+                 'check-csd-package.py libgsperf "$pd_final_usr"',
+                 'Tests/libgsperf-link-checks.py --require --usr "$pd_final_usr"', '"$pd_final" prepare']
+        positions = [consume.index(marker) for marker in order]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn('--gstrace "$pd_final_usr/runtime/bin/gstrace"', consume)
+        # Every stage builds and gates the directory, CSD or not.
+        stage = (ROOT / 'scripts/package-stage.sh').read_text()
+        runtime = stage.index('scripts/stage-linux-runtime.py" "$stage_root"')
+        staged = stage.index('scripts/stage-libgsperf.sh" "$stage_root" "$repo_root"')
+        gated = stage.index('check-csd-package.py" libgsperf "$stage_root"')
+        self.assertLess(runtime, staged)
+        self.assertLess(staged, gated)
+        self.assertNotIn('PD_CSD_TOOLCHAIN_LOCK', stage[staged - 200:gated])
+
     def test_libc_symbol_table_is_built_bound_gated_and_read_in_the_review(self):
         consume = (ROOT / '.github/scripts/csd-review-container.sh').read_text().split('  review)')[1].split('\n    ;;')[0]
         order = ['build-libc-symbols.py', "libc-symbols: built %s", 'export PD_LIBC_SYMBOLS_DIR',

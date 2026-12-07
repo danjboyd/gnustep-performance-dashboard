@@ -236,7 +236,12 @@ os_log(OS_LOG_DEFAULT, "loaded %d items", n);
 ```
 
 Link with `-lgsperf`. When the program is not being recorded these calls do
-nothing, so they can stay in release builds.
+nothing, so they can stay in release builds. On Linux, defining
+`GSP_SIGNPOST_DYNAMIC` to 1 before the include drops the link dependency:
+the program finds `libgsperf` beside gstrace's recording agent when it is
+recorded, and runs unchanged without it. `gstrace env` prints the compiler
+and loader settings for both ways; see
+[Build a target with libgsperf](docs/profiling.md#build-a-target-with-libgsperf).
 
 ## Privileges
 

@@ -120,6 +120,7 @@ usage(void)
       @"                            (default k 3; exit 3 with fewer than 3 usable runs a side)\n"
       @"\n"
       @"Other\n"
+      @"  env [--library-path]         compiler and loader settings for libgsperf (signposts)\n"
       @"  list <templates|instruments>\n"
       @"  install-helper               install the privileged sampling helper (asks for a password)\n"
       @"  uninstall-helper             remove it again\n"
@@ -2888,6 +2889,93 @@ cmd_install_helper(NSArray *args)
   return [task terminationStatus];
 }
 
+/* gstrace env: where the libgsperf headers and library are, found from
+   gstrace's own path: <ancestor>/libgsperf or <ancestor>/runtime/libgsperf
+   (the AppImage's usr/runtime/libgsperf, which holds libgsperf and nothing
+   else), or a build tree's Runtime/obj and Runtime/include. */
+static BOOL
+find_libgsperf(NSString **libDir, NSString **includeDir)
+{
+  NSFileManager *fm = [NSFileManager defaultManager];
+  char buffer[PATH_MAX];
+  ssize_t length = readlink("/proc/self/exe", buffer, sizeof buffer - 1);
+  if (length <= 0)
+    return NO;
+  NSString *dir = [[fm stringWithFileSystemRepresentation: buffer length: (NSUInteger)length]
+                    stringByDeletingLastPathComponent];
+  for (int up = 0; up < 3 && [dir length] > 1; up++)
+    {
+      dir = [dir stringByDeletingLastPathComponent];
+      NSArray *layouts = @[
+        @[[dir stringByAppendingPathComponent: @"libgsperf/lib"], [dir stringByAppendingPathComponent: @"libgsperf/include"]],
+        @[[dir stringByAppendingPathComponent: @"runtime/libgsperf/lib"],
+          [dir stringByAppendingPathComponent: @"runtime/libgsperf/include"]],
+        @[[dir stringByAppendingPathComponent: @"Runtime/obj"], [dir stringByAppendingPathComponent: @"Runtime/include"]]];
+      for (NSArray *layout in layouts)
+        if ([fm fileExistsAtPath: [layout[0] stringByAppendingPathComponent: @"libgsperf.so.0"]]
+            && [fm fileExistsAtPath: [layout[1] stringByAppendingPathComponent: @"os/signpost.h"]])
+          {
+            *libDir = layout[0];
+            *includeDir = layout[1];
+            return YES;
+          }
+    }
+  return NO;
+}
+
+static NSString *
+shell_quote(NSString *s)
+{
+  return [NSString stringWithFormat: @"'%@'",
+    [s stringByReplacingOccurrencesOfString: @"'" withString: @"'\\''"]];
+}
+
+static int
+cmd_env(NSArray *args)
+{
+  BOOL libraryPathOnly = NO;
+  for (NSString *a in args)
+    if ([a isEqual: @"--library-path"])
+      libraryPathOnly = YES;
+    else
+      {
+        err(@"env [--library-path]");
+        return 2;
+      }
+  NSString *lib = nil, *include = nil;
+  if (!find_libgsperf(&lib, &include))
+    {
+      err(@"no libgsperf beside this gstrace (expected runtime/libgsperf in the AppImage, "
+          @"or Runtime/obj in a build tree)");
+      return 1;
+    }
+  const char *appimage = getenv("APPIMAGE");
+  if (appimage != NULL && *appimage != '\0')
+    err([NSString stringWithFormat: @"note: %@ is inside the running AppImage's mount, which changes "
+         @"on every run; for a lasting setup, extract it with --appimage-extract", lib]);
+  if (libraryPathOnly)
+    {
+      out([lib stringByAppendingString: @"\n"]);
+      return 0;
+    }
+  out([NSString stringWithFormat:
+    @"# libgsperf (gstrace " GSTRACE_VERSION @"). eval \"$(gstrace env)\", then either\n"
+    @"#   link:    cc $GSPERF_CFLAGS app.c $GSPERF_LIBS, and run with $GSPERF_LIBRARY_PATH on\n"
+    @"#            LD_LIBRARY_PATH (under gstrace: --env LD_LIBRARY_PATH=$GSPERF_LIBRARY_PATH);\n"
+    @"#   or no link dependency (Linux): cc $GSPERF_DYNAMIC_CFLAGS app.c, which finds\n"
+    @"#            libgsperf beside the recording agent when gstrace records it.\n"
+    @"GSPERF_CFLAGS=%@\n"
+    @"GSPERF_LIBS=%@\n"
+    @"GSPERF_LIBRARY_PATH=%@\n"
+    @"GSPERF_DYNAMIC_CFLAGS=%@\n"
+    @"export GSPERF_CFLAGS GSPERF_LIBS GSPERF_LIBRARY_PATH GSPERF_DYNAMIC_CFLAGS\n",
+    shell_quote([@"-I" stringByAppendingString: include]),
+    shell_quote([NSString stringWithFormat: @"-L%@ -lgsperf", lib]),
+    shell_quote(lib),
+    shell_quote([NSString stringWithFormat: @"-I%@ -DGSP_SIGNPOST_DYNAMIC=1", include])]);
+  return 0;
+}
+
 int
 main(int argc, const char **argv)
 {
@@ -2924,6 +3012,8 @@ main(int argc, const char **argv)
         return cmd_symbolicate(args);
       if ([cmd isEqual: @"list"])
         return cmd_list(args);
+      if ([cmd isEqual: @"env"])
+        return cmd_env(args);
       if ([cmd isEqual: @"diff"])
         return cmd_diff(args);
       if ([cmd isEqual: @"install-helper"])

@@ -153,6 +153,11 @@ python3 "$repo_root/scripts/stage-linux-runtime.py" "$stage_root" \
   "$TRELLIS_ROOT/obj" \
   "$gnustep_library/Libraries" "$gnustep_root/lib"
 
+# libgsperf on its own (runtime/libgsperf) for targets that emit signposts,
+# and beside the app's recording agent; gstrace env prints the paths.
+"$repo_root/scripts/stage-libgsperf.sh" "$stage_root" "$repo_root"
+python3 "$repo_root/scripts/check-csd-package.py" libgsperf "$stage_root" >/dev/null
+
 # GNUstep.conf with paths relative to itself (gnustep-base resolves './' and
 # '../' against the config file's directory), so the AppImage mount point can
 # move. AppRun points GNUSTEP_CONFIG_FILE here. The user domain stays in the

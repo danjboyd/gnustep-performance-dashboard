@@ -198,6 +198,62 @@ def check_symbolizer(stage):
             "scope": "static identity/linkage/notice gate; runtime source-line lookup is checked separately"}
 
 
+# libgsperf for targets (scripts/stage-libgsperf.sh): runtime/libgsperf/lib
+# holds only the two links to runtime/lib/libgsperf.so.0, include/ the
+# repository's public headers verbatim, and the app's Resources a link
+# beside its copy of the recording agent.
+STAGED_LIBGSPERF = "runtime/lib/libgsperf.so.0"
+STAGED_LIBGSPERF_LINKS = {
+    "runtime/libgsperf/lib/libgsperf.so.0": "../../lib/libgsperf.so.0",
+    "runtime/libgsperf/lib/libgsperf.so": "libgsperf.so.0",
+    "app/PerformanceDashboard.app/Resources/libgsperf.so.0": "../../../runtime/lib/libgsperf.so.0",
+}
+STAGED_LIBGSPERF_INCLUDE = "runtime/libgsperf/include"
+LIBGSPERF_ALLOWED_NEEDED = {"libc.so.6", "libdl.so.2", "libpthread.so.0"}
+
+
+def check_libgsperf(stage):
+    """Static gate for the libgsperf-only directory; never executes anything."""
+    stage = Path(stage).resolve(strict=True)
+    root = Path(__file__).resolve().parents[1]
+    library = stage / STAGED_LIBGSPERF
+    require(library.is_file() and not library.is_symlink(), STAGED_LIBGSPERF + " missing or a link")
+    with library.open("rb") as source:
+        require(source.read(4) == b"\x7fELF", STAGED_LIBGSPERF + " is not ELF")
+    dynamic = subprocess.run(["readelf", "-d", "-W", str(library)], check=True, text=True,
+                             capture_output=True, timeout=20).stdout
+    require(re.search(r"\(SONAME\).*\[libgsperf\.so\.0\]", dynamic) is not None,
+            STAGED_LIBGSPERF + " SONAME is not libgsperf.so.0")
+    needed = sorted(re.findall(r"\(NEEDED\).*?\[([^]]+)\]", dynamic))
+    require(set(needed) <= LIBGSPERF_ALLOWED_NEEDED,
+            STAGED_LIBGSPERF + " needs %s; only libc libraries may come with it" % needed)
+    for relative, target in STAGED_LIBGSPERF_LINKS.items():
+        link = stage / relative
+        require(link.is_symlink() and os.readlink(link) == target,
+                relative + " must be a relative link to " + target)
+        require(inside(stage, link) == library.resolve(), relative + " does not reach " + STAGED_LIBGSPERF)
+    lib_dir = stage / "runtime/libgsperf/lib"
+    require(sorted(p.name for p in lib_dir.iterdir()) == ["libgsperf.so", "libgsperf.so.0"],
+            "runtime/libgsperf/lib must hold libgsperf and nothing else")
+    agent = stage / "app/PerformanceDashboard.app/Resources/libgsperf-agent.so"
+    require(agent.is_file(), "app Resources lacks the recording agent the libgsperf link sits beside")
+    include = stage / STAGED_LIBGSPERF_INCLUDE
+    headers = {}
+    for sub in ("os", "GSPerformance"):
+        expected = sorted(p.name for p in (root / "Runtime/include" / sub).glob("*.h"))
+        staged = sorted(p.name for p in (include / sub).iterdir()) if (include / sub).is_dir() else []
+        require(expected and staged == expected, "staged %s headers differ from Runtime/include/%s" % (sub, sub))
+        for name in expected:
+            path = inside(stage, include / sub / name)
+            require(not (include / sub / name).is_symlink() and path.read_bytes()
+                    == (root / "Runtime/include" / sub / name).read_bytes(),
+                    "staged header %s/%s differs from the repository's" % (sub, name))
+            headers[sub + "/" + name] = digest(path)
+    return {"librarySHA256": digest(library), "needed": needed, "links": STAGED_LIBGSPERF_LINKS,
+            "headers": headers,
+            "scope": "static layout/linkage gate; signposts through it are checked by Tests/libgsperf-link-checks.py"}
+
+
 def review_inputs_for_lock(lock_path, application_root=None):
     lock_path = Path(lock_path).resolve(strict=True)
     lock = json.loads(lock_path.read_text())
@@ -537,6 +593,8 @@ def main():
     libc_symbols.add_argument("stage")
     libc_symbols.add_argument("--container-inputs")
     libc_symbols.add_argument("--libc")
+    libgsperf = commands.add_parser("libgsperf")
+    libgsperf.add_argument("stage")
     inputs = commands.add_parser("inputs")
     for name in ("lock", "sdk", "backend", "backend-sha256", "theme", "theme-sha256", "theme-receipt"):
         inputs.add_argument("--" + name, required=True)
@@ -554,6 +612,8 @@ def main():
             result = check_symbolizer(args.stage)
         elif args.command == "libc-symbols":
             result = check_libc_symbols(args.stage, args.container_inputs, args.libc)
+        elif args.command == "libgsperf":
+            result = check_libgsperf(args.stage)
         elif args.command == "inputs":
             result = check_inputs(args)
         elif args.command == "review-inputs":

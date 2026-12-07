@@ -19,6 +19,8 @@
   reading as a regression fell from 6 to 2 with both changes.
 - Docs: gate time-bounded or bimodal workloads on signposts or a paired
   bench, not on unpaired CPU run sets.
+- `<os/signpost.h>`: a signpost call with no format no longer warns under
+  GCC's `-Wall` (zero-length format).
 - Diff: CPU and call-path rows fold `~export+0xN` locators to `~export`,
   so offsets that differ between the two sides no longer split one row into
   a "gone" row and a "new" row. `--keep-locators` keeps them apart. On a

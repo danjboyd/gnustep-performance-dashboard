@@ -457,6 +457,21 @@ if [ -n "${PD_LIBC_SYMBOLS_DIR:-}" ]; then
 else
   skip "libc symbol table e2e: PD_LIBC_SYMBOLS_DIR is not set"
 fi
+
+# libgsperf for targets: the AppImage's libgsperf-only directory (staged here
+# by scripts/stage-libgsperf.sh), gstrace env, and signposts from a target
+# linked with -lgsperf and from one built with GSP_SIGNPOST_DYNAMIC.  The
+# AppKit half runs with the Xvfb fixtures below.
+python3 "$ROOT/Tests/libgsperf-link-checks.py" >"$OUT/libgsperf-link.log" 2>&1
+rc=$?
+if [ $rc -eq 0 ]; then
+  pass "libgsperf for targets: layout gate, gstrace env, linked and dynamic signposts ($(tail -1 "$OUT/libgsperf-link.log"))"
+elif [ $rc -eq 77 ]; then
+  skip "libgsperf for targets: $(tail -1 "$OUT/libgsperf-link.log")"
+else
+  cat "$OUT/libgsperf-link.log"
+  fail "libgsperf for targets"
+fi
 check "report --thread selects a renamed thread by its new name" \
   "'$GSTRACE' report '$OUT/httpish.gstrace' top --thread http-worker-1 --limit 1 2>/dev/null | grep -q 'of CPU time'"
 check "trace records the target architecture" \
@@ -1002,6 +1017,13 @@ if [ "${SKIP_GUI:-0}" != 1 ] && command -v Xvfb >/dev/null 2>&1; then
       cat "$OUT/display-cycle.log"
       fail "Display Cycle checks"
     fi
+  fi
+  if DISPLAY="$DISP" XAUTHORITY= timeout --signal=TERM --kill-after=5s 300s \
+      python3 "$ROOT/Tests/libgsperf-link-checks.py" --appkit >"$OUT/libgsperf-appkit.log" 2>&1; then
+    pass "libgsperf for targets: AppKit fixture loads its backend and records signposts, linked and dynamic"
+  else
+    cat "$OUT/libgsperf-appkit.log"
+    fail "libgsperf for targets (AppKit)"
   fi
   # Opening traces in the app, including renamed threads in the thread menu
   # (the harness starts its own private Xvfb).

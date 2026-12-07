@@ -186,6 +186,13 @@ PDEOF
     pd_run_logged "$pd_work/logs/libc-symbols-e2e.log" env -u GSP_LIBC_SYMBOLS \
       python3 Tests/libc-symbols-e2e.py --require --gstrace "$pd_final_usr/runtime/bin/gstrace" \
       --httpish Tests/out/httpish
+    # libgsperf for targets: the libgsperf-only directory and the app's
+    # Resources link as shipped (the packager must carry the links), then
+    # linked and GSP_SIGNPOST_DYNAMIC targets recorded by the packaged gstrace.
+    python3 scripts/check-csd-package.py libgsperf "$pd_final_usr" >"$pd_work/logs/libgsperf-gate.json"
+    pd_run_logged "$pd_work/logs/libgsperf-link.log" \
+      python3 Tests/libgsperf-link-checks.py --require --usr "$pd_final_usr" \
+      --gstrace "$pd_final_usr/runtime/bin/gstrace"
     python3 "$pd_final" prepare --root "$pd_repo" --version "$CSD_VERSION" \
       --packages dist/packages --directory dist/ci/csd-review
     python3 scripts/collect-csd-sources.py --version "$CSD_VERSION" --output dist/ci/csd-review \
