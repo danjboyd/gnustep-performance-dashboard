@@ -28,7 +28,7 @@
     StopTrigger = exited;
     TargetArchitecture = "x86_64";
     TargetPID = <*I2770526>;
-    TargetPath = "/srv/build/PerformanceDashboard/Tests/out/objcwork";
+    TargetPath = "Tests/out/objcwork";
     Template = Custom;
     TimeLimitSeconds = <*R0>;
     TraceBundleKind = "org.gnustep.performance-dashboard.trace";
