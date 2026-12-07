@@ -19,6 +19,20 @@
   reading as a regression fell from 6 to 2 with both changes.
 - Docs: gate time-bounded or bimodal workloads on signposts or a paired
   bench, not on unpaired CPU run sets.
+- Signposts without a link dependency (Linux): define `GSP_SIGNPOST_DYNAMIC`
+  to 1 before including `<os/signpost.h>` and do not link `-lgsperf`. The
+  program has no `libgsperf` in its `DT_NEEDED`, runs unchanged without it,
+  and under gstrace loads `libgsperf.so.0` from beside the recording agent
+  (by full path, never through `LD_LIBRARY_PATH`), which gstrace now copies
+  along with the agent. `gsp_signpost_prepare()` loads it at startup.
+  libgsperf adds `gsp_log_emitv`.
+- AppImage: `usr/runtime/libgsperf` holds `libgsperf` and its headers and
+  nothing else, so a target can use it without the AppImage's GNUstep
+  libraries in `usr/runtime/lib`, which broke a target's backend load.
+  `gstrace env` prints the compiler flags, the link flags and the one
+  `LD_LIBRARY_PATH` entry. The app's Resources carry a link to
+  `libgsperf.so.0` beside its copy of the agent. A gate checks the layout on
+  every stage and on the final AppImage in the CSD review.
 - `<os/signpost.h>`: a signpost call with no format no longer warns under
   GCC's `-Wall` (zero-length format).
 - Diff: CPU and call-path rows fold `~export+0xN` locators to `~export`,
