@@ -2,10 +2,14 @@
     Arguments = (
     );
     Attached = <*BN>;
-    EndDate = <*D2026-10-16 01:00:49 +0000>;
+    AutomaticMinimumFreeSpace = <*BY>;
+    CaptureStatus = complete;
+    EndDate = <*D2026-12-07 14:17:41 +0000>;
     ExitStatus = <*I0>;
+    ExitStatusCoreDumpKnown = <*I1>;
+    ExitStatusSource = waitpid;
     FormatVersion = <*I1>;
-    Host = "sample-host Linux 6.12.111+deb13-amd64 x86_64";
+    Host = "sample-host Linux 6.12.113+deb13-amd64 x86_64";
     Instruments = (
 	"time-profiler",
 	allocations,
@@ -13,10 +17,19 @@
 	"points-of-interest",
 	"os-log"
     );
-    RecorderVersion = "0.1.0";
+    MaximumTraceBytes = <*I0>;
+    MinimumFreeBytes = <*I10557895065>;
+    ObservedAvailableBytes = <*I44734631936>;
+    ObservedTraceBytes = <*I2597311>;
+    RecorderVersion = "0.1.13";
     SampleIntervalMicroseconds = <*I1000>;
-    StartDate = <*D2026-10-16 01:00:49 +0000>;
-    TargetPID = <*I1806974>;
-    TargetPath = "Tests/out/objcwork";
+    StartDate = <*D2026-12-07 14:17:41 +0000>;
+    StopReason = exited;
+    StopTrigger = exited;
+    TargetArchitecture = "x86_64";
+    TargetPID = <*I2770526>;
+    TargetPath = "/srv/build/PerformanceDashboard/Tests/out/objcwork";
     Template = Custom;
+    TimeLimitSeconds = <*R0>;
+    TraceBundleKind = "org.gnustep.performance-dashboard.trace";
 }

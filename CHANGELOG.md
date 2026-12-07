@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tests: the bundled sample trace is re-recorded with a build tree outside
+  any home directory, so no symbol, image or source path in it names a
+  user's home folder. The viewer checks that pin its content still pass.
 - Thread states: the base blocked-unwind budget (`GSP_BLOCKED_UNWIND_BUDGET`)
   now defaults to 16 new caller walks per writer pass instead of 4; the range
   `0..64` and the adaptive maximum are unchanged. On the `httpish` server
