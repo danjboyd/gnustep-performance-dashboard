@@ -255,8 +255,8 @@ int main(int argc, const char **argv)
               }
             return hits;
           };
-          NSUInteger lockPixels = countColour(worker, [PDTheme threadStateColor: PDStateFirstWait]);
-          NSUInteger socketPixels = countColour(client, [PDTheme threadStateColor: PDStateFirstWait + 1]);
+          NSUInteger lockPixels = countColour(worker, [PDTheme threadStateColor: PDStateFirstWait + [GSPWaitCategories() indexOfObject: @"lock"]]);
+          NSUInteger socketPixels = countColour(client, [PDTheme threadStateColor: PDStateFirstWait + [GSPWaitCategories() indexOfObject: @"socket/poll"]]);
           check(lockPixels > 50 && socketPixels > 50,
             [NSString stringWithFormat: @"rows are coloured by wait kind (%lu lock px on a worker, %lu socket px on a client)",
               (unsigned long)lockPixels, (unsigned long)socketPixels]);

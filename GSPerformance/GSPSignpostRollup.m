@@ -143,7 +143,7 @@ in_windows(uint64_t time, NSData *data)
 NSArray *
 GSPWaitCategories(void)
 {
-  return @[@"lock", @"socket/poll", @"idle accept", @"sleep", @"other"];
+  return @[@"lock", @"condition wait", @"socket/poll", @"idle accept", @"sleep", @"other"];
 }
 
 NSDictionary *
@@ -169,8 +169,10 @@ GSPWaitCategory(uint32_t waitKind, int32_t syscallNumber, NSString *machine)
 {
   switch (waitKind)
     {
-    case GSP_WAIT_MUTEX: case GSP_WAIT_COND: case GSP_WAIT_SEM:
-      return @"lock";
+    case GSP_WAIT_MUTEX:
+      return @"lock";   /* mutual exclusion: someone else holds it */
+    case GSP_WAIT_COND: case GSP_WAIT_SEM:
+      return @"condition wait";   /* waiting for a signal: work, a state, a slot */
     case GSP_WAIT_POLL: case GSP_WAIT_SELECT: case GSP_WAIT_EPOLL:
     case GSP_WAIT_RECV: case GSP_WAIT_CONNECT:
       return @"socket/poll";
@@ -186,6 +188,8 @@ GSPWaitCategory(uint32_t waitKind, int32_t syscallNumber, NSString *machine)
   NSString *name = syscallNumber >= 0 ? GSPSyscallName(syscallNumber, machine) : nil;
   if (!name)
     return @"other";
+  /* Without the interposed frame a futex wait could be a mutex or a
+     condition variable; it stays "lock" (documented as including them). */
   if ([name isEqual: @"futex"] || [name isEqual: @"futex_waitv"])
     return @"lock";
   if ([name isEqual: @"accept"] || [name isEqual: @"accept4"])

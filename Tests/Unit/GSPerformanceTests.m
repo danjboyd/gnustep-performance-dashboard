@@ -1437,11 +1437,12 @@ top_rows(GSPCallTree *tree)
 - (void) testWaitCategoriesNeverGuess
 {
   XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_MUTEX, -1, @"x86_64"), @"lock");
-  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_COND, -1, @"x86_64"), @"lock");
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_COND, -1, @"x86_64"), @"condition wait");
+  XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_SEM, -1, @"x86_64"), @"condition wait");
   XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_ACCEPT, -1, @"x86_64"), @"idle accept");
   XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_RECV, -1, @"x86_64"), @"socket/poll");
   XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_CONNECT, -1, @"x86_64"), @"socket/poll");
-  XCTAssertEqualObjects(GSPWaitCategories(), (@[@"lock", @"socket/poll", @"idle accept", @"sleep", @"other"]));
+  XCTAssertEqualObjects(GSPWaitCategories(), (@[@"lock", @"condition wait", @"socket/poll", @"idle accept", @"sleep", @"other"]));
   XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_EPOLL, -1, @"x86_64"), @"socket/poll");
   XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_SLEEP, -1, @"x86_64"), @"sleep");
   XCTAssertEqualObjects(GSPWaitCategory(GSP_WAIT_READ, -1, @"x86_64"), @"other");   /* any fd */

@@ -191,8 +191,10 @@ typedef struct GSPAllocationRecord
    An interval without a message is grouped as "(no message)". */
 /* What a blocked thread was waiting for, from a blocked observation: the
    interposed wait's kind when its stack was walked (FULL), else the syscall
-   at the leaf (PARTIAL).  One of GSPWaitCategories(): "lock" (futex,
-   mutexes, conditions, semaphores), "socket/poll" (recv, connect, poll,
+   at the leaf (PARTIAL).  One of GSPWaitCategories(): "lock" (mutexes,
+   and futex waits seen without a stack, which may also be conditions),
+   "condition wait" (condition variables and semaphores: waiting for a
+   signal, which may be idle or starved), "socket/poll" (recv, connect, poll,
    select, epoll), "idle accept" (accept/accept4: a server thread waiting
    for its next connection, not serving one), "sleep" (nanosleep), or
    "other", which includes read/write on any file descriptor and anything

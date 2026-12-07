@@ -478,7 +478,7 @@ accumulate(double *columns, NSUInteger width, double start, double perPixel,
 - (void) drawStateLegend: (NSRect)r
 {
   [self buildStateSegments];
-  NSUInteger order[PDStateCount] = { PDStateRunning, 2, 3, 4, 5, 6, PDStateNotRecorded, PDStateDiskWait, PDStateOther };
+  NSUInteger order[PDStateCount] = { PDStateRunning, 2, 3, 4, 5, 6, 7, PDStateNotRecorded, PDStateDiskWait, PDStateOther };
   CGFloat x = r.origin.x + 8, y = r.origin.y + 4;
   NSDictionary *attrs = @{ NSFontAttributeName: [PDTheme smallFont],
                            NSForegroundColorAttributeName: [PDTheme textColor] };
