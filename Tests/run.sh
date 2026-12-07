@@ -1056,7 +1056,9 @@ if [ "${SKIP_GUI:-0}" != 1 ] && command -v Xvfb >/dev/null 2>&1; then
     # Without a UTF-8 locale libs-back sets WM_NAME as STRING holding UTF-8
     # bytes, so xdotool reads "—" as three Latin-1 characters and an exact
     # title never matches: the dash matches anything.
+    # Local n: callers count their own retries in n.
     window_id() {
+      local pattern n w
       pattern=$(printf '%s' "$1" | sed 's/ — / .* /g')
       n=0
       while [ $n -lt "${2:-20}" ]; do
@@ -1069,6 +1071,7 @@ if [ "${SKIP_GUI:-0}" != 1 ] && command -v Xvfb >/dev/null 2>&1; then
     # wait_app <pid> [seconds]: sets STATUS to the app's exit status, or
     # "running" (and kills it).  Not in $(...): a subshell can't wait.
     wait_app() {
+      local n
       n=0
       while [ $n -lt "${2:-10}" ] && kill -0 "$1" 2>/dev/null; do sleep 1; n=$((n + 1)); done
       if kill -0 "$1" 2>/dev/null; then kill -9 "$1"; wait "$1" 2>/dev/null; STATUS=running
