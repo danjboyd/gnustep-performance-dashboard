@@ -14,7 +14,7 @@ pin in `packaging/release-inputs.json`), with these local build changes:
   pass reproducible source-prefix maps while keeping SDK flags and caller
   `OBJCFLAGS`. The parent passes its explicit `GNUSTEP_CONFIG` too.
 
-- Source commit: `c51eb94974cdc7a523029afb1eb0dcd1f7684a83` (local U1 commit; not pushed).
+- Source commit: `c74947f18e1566a1a5a385f1c73bc4e9e40e4b62` (local U1 commit; not pushed).
 - The **whole** `objc/` source tree has been compared byte for byte with
   `updater/objc` at that commit. Every file matches after removing exactly
   `OBJCFLAGS += -DHAVE_MODE_T` and the documented `$(GP_EXTRA_OBJCFLAGS)`
@@ -45,3 +45,9 @@ This sync adds the Linux startup argv capture API and validated argument replay.
 Dashboard calls it before its recording-argument/defaults initialization. Runtime
 checks cover capture, empty/malformed/oversized vectors, quoting and replacement.
 Windows relaunch argument behavior is unchanged and separately qualified.
+
+On Linux, relaunch arguments reside in the mode-0600 UI plan and apply script
+until replacement succeeds. The script removes itself and the UI plan before
+launching the replacement; failed or cancelled updates retain private state
+for the normal cleanup path. Capture failure warns without argument values
+and leaves an empty relaunch vector while normal Dashboard startup continues.

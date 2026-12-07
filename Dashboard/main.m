@@ -18,8 +18,7 @@ main(int argc, const char **argv)
     {
       if (!GPUpdaterCaptureLaunchArguments(argc, argv))
         {
-          fprintf(stderr, "Performance Dashboard: invalid or oversized launch arguments.\n");
-          return 2;
+          fprintf(stderr, "Performance Dashboard: launch arguments could not be captured; update relaunch will use no arguments.\n");
         }
     }
   PDPrepareWelcomeProcessArguments(argc, argv);
