@@ -115,6 +115,11 @@ image: what the compiler emitted, linked by the loader under its lock.
   whose walk meets anything else is skipped, and the trace says how many
   were.
 - **Runtime-made classes** (`objc_allocateClassPair`) are skipped.
+- **Residual: an image unloaded mid-walk.** The image ranges are taken with
+  `dl_iterate_phdr` at the start of each walk. A `dlclose` between that and
+  the walk could leave a stale range, and a read through it could fault.
+  This is theoretical: the walk is short and unloading an Objective-C image
+  is rare, so it is not guarded.
 - **Other runtimes**, such as GCC's libobjc, which takes its runtime lock in
   these calls, use `class_copyMethodList`.
 
