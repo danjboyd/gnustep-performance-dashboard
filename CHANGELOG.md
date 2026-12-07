@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Thread States: waits on a condition variable or semaphore are now their
+  own kind, "condition wait", instead of "lock". A worker pool waiting for
+  its next request (Arlen's boomhauer: all of its 229 s of "lock" was
+  `-[NSCondition waitUntilDate:]`) no longer looks lock-bound. "lock" keeps
+  mutexes (NSLock) and futex waits seen without a stack. A condition wait is
+  not automatically idle: a consumer on a starved queue waits the same way.
+  Traces are unchanged; older traces show the new kind when opened.
 - Recording: any GNUstep app recorded with v0.1.13 or earlier could, rarely,
   crash with SIGSEGV soon after start. The agent's Objective-C method dump
   read a method list that libobjc2's `class_addMethod` had linked in but not

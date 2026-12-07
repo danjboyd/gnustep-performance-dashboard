@@ -116,10 +116,20 @@ throughput change beyond noise; the CPU-bound `cburn` bench passes its
 
 Blocked time is also split by what the thread waited for. A FULL
 observation uses the wait the agent interposed; a PARTIAL one uses the
-syscall at its leaf, looked up for the trace's architecture. There are five
+syscall at its leaf, looked up for the trace's architecture. There are six
 categories:
 
-- **lock**: futex, mutexes, conditions, semaphores;
+- **lock**: mutual exclusion. Mutexes (so NSLock and NSRecursiveLock), and
+  futex waits seen without a stack, which may also be condition variables;
+- **condition wait**: condition variables and semaphores (NSCondition,
+  NSConditionLock, `pthread_cond_wait`, `sem_wait`). The thread waits for a
+  signal: work to arrive, a state to change, a slot to free up. That is not
+  the same as being idle. A worker pool waiting for its next request is a
+  condition wait, but so is a consumer waiting on a starved queue or a
+  thread waiting for a result that comes late, and those can be the
+  bottleneck. Look at what the thread waits for, and on whom (since
+  v0.1.14; earlier readers count it as lock). Traces are unchanged: older
+  traces read with this reader show the new kind;
 - **socket/poll**: recv, connect, poll, select, epoll;
 - **idle accept**: accept and accept4. A server thread waiting here has no
   connection to serve, so its time is kept apart from threads waiting on a
