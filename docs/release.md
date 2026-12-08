@@ -36,10 +36,10 @@ cleanup. The release inventory remains the seven-file Linux x86_64 set. Linux
 aarch64 is CLI/agent-only and does not imply an aarch64 AppImage. See the
 [v0.1.12 release notes](releases/v0.1.12.md) for feature scope and limitations.
 
-The v0.1.13 integration derives its product identity (0.1.13) from the package
-manifest and selects `packaging/linux/v0113-review-inputs.json` in both release
+The v0.1.13 integration derived its product identity (0.1.13) from the package
+manifest and selected `packaging/linux/v0113-review-inputs.json` in both release
 selection, which derives the record's name from the package version, and
-`csd-ci-inputs.json`. v0.1.13 adds one packaging input, the table of glibc's unexported functions staged
+`csd-ci-inputs.json`. v0.1.13 added one packaging input, the table of glibc's unexported functions staged
 as `runtime/share/gsperformance/libc-symbols/<build-id>.tsv` (not under
 `share/`: the packager writes `usr/share` itself, and the gate refuses a
 `share/gsperformance` directory). The table is built by
@@ -70,6 +70,18 @@ table, with `__syscall_cancel_arch` and `start_thread` present. Without
 the table, it requires the locator (`~sem_trywait+0x30`,
 `~pthread_condattr_setpshared+0x2d0`). The corresponding-source verifier
 requires the glibc source whenever the record has `libcSymbols`.
+
+The v0.1.14 integration derives its product identity (0.1.14) from the package
+manifest and selects `packaging/linux/v0114-review-inputs.json` in both release
+selection and `csd-ci-inputs.json`. v0.1.14 adds no packaging input to the
+record: it keeps v0.1.13's SDK lock, patches, symbolizer and libc symbol table.
+`package-stage.sh` now also stages libgsperf on its own at `runtime/libgsperf`
+(`scripts/stage-libgsperf.sh`), for targets that emit signposts, and gates it
+with `check-csd-package.py libgsperf`; that is why the bound `package-stage.sh`
+digest changes. `gstrace env` prints the staged paths, on Linux only. The
+v0.1.13 record is restored to the bytes released at the v0.1.13 tag, and a test
+pins it by SHA-256 with v0.1.7 through v0.1.12's. See the
+[v0.1.14 release notes](releases/v0.1.14.md) for feature scope and limitations.
 
 The v0.1.8 welcome-window work adds the pinned `gnustep-trellis` checkout from
 `packaging/release-inputs.json`. `package-build.sh` builds it separately with

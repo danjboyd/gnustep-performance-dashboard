@@ -58,7 +58,7 @@ class ProducerChecks(unittest.TestCase):
     def test_versioned_review_inputs_and_missing_manifest_refusal(self):
         inputs = self.manifest.parent / 'linux'
         inputs.mkdir()
-        for version in ('0.1.7', '0.1.8', '0.1.9', '0.1.10', '0.1.11', '0.1.12', '0.1.13'):
+        for version in ('0.1.7', '0.1.8', '0.1.9', '0.1.10', '0.1.11', '0.1.12', '0.1.13', '0.1.14'):
             if version == '0.1.8':
                 (inputs / 'v017-review-inputs.json').write_text('{}')
             manifest = json.loads(self.manifest.read_text())

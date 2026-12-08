@@ -36,6 +36,8 @@ class ReviewChecks(unittest.TestCase):
                          'ef61f2fac8fac00e0485976ad5389724bb9e6f96b98b1b3b521106d2b6d34d5b')
         self.assertEqual(hashlib.sha256((ROOT / 'packaging/linux/v0112-review-inputs.json').read_bytes()).hexdigest(),
                          'd6b9ff9ba442a01b41412ad4863782667d51310f7955f1a16645f015426f4291')
+        self.assertEqual(hashlib.sha256((ROOT / 'packaging/linux/v0113-review-inputs.json').read_bytes()).hexdigest(),
+                         '4ed50ef6301c7147f3103b75f6e550d2ae8e950a152e8dd42c819b5d5e31583d')
 
     def test_v018_record_is_unchanged_and_v019_retains_its_inputs(self):
         previous = ROOT / 'packaging/linux/v018-review-inputs.json'
@@ -69,13 +71,10 @@ class ReviewChecks(unittest.TestCase):
         self.assertEqual(current, old)
 
     def test_v0113_retains_the_v0112_inputs_apart_from_the_libc_symbols(self):
-        self.assertEqual(ACTIVE_REVIEW, 'packaging/linux/v0113-review-inputs.json')
         old = json.loads((ROOT / 'packaging/linux/v0112-review-inputs.json').read_text())
-        current = json.loads((ROOT / ACTIVE_REVIEW).read_text())
-        # package-stage.sh changes only to stage the libc symbol table, so its
-        # bound digest is the one that may differ, and must be the current file's.
-        self.assertEqual(current['applicationPatches'][0]['appliedSource']['sha256'],
-                         hashlib.sha256((ROOT / 'scripts/package-stage.sh').read_bytes()).hexdigest())
+        current = json.loads((ROOT / 'packaging/linux/v0113-review-inputs.json').read_text())
+        # package-stage.sh changed only to stage the libc symbol table, so its
+        # bound digest is the one that may differ.
         self.assertEqual(current['reviewedPatchCount'], 17)
         self.assertIn('libcSymbols', current)
         for record in (old, current):
@@ -83,6 +82,20 @@ class ReviewChecks(unittest.TestCase):
             record.pop('applicationReview')
             record['applicationPatches'][0]['appliedSource'].pop('sha256')
         current.pop('libcSymbols')
+        self.assertEqual(current, old)
+
+    def test_v0114_retains_the_v0113_inputs(self):
+        self.assertEqual(ACTIVE_REVIEW, 'packaging/linux/v0114-review-inputs.json')
+        old = json.loads((ROOT / 'packaging/linux/v0113-review-inputs.json').read_text())
+        current = json.loads((ROOT / ACTIVE_REVIEW).read_text())
+        # package-stage.sh changes only to stage and check libgsperf, so its
+        # bound digest is the one that may differ, and must be the current file's.
+        self.assertEqual(current['applicationPatches'][0]['appliedSource']['sha256'],
+                         hashlib.sha256((ROOT / 'scripts/package-stage.sh').read_bytes()).hexdigest())
+        for record in (old, current):
+            record.pop('note')
+            record.pop('applicationReview')
+            record['applicationPatches'][0]['appliedSource'].pop('sha256')
         self.assertEqual(current, old)
 
     def setUp(self):
