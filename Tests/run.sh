@@ -123,6 +123,14 @@ else
   fail "application bundle version"
 fi
 
+echo "== Linux-only calls in gstrace's shared source"
+# No mingw cross-compiler here: a pattern list stands in for CI's Windows compile.
+if python3 "$ROOT/Tests/linux-only-call-checks.py"; then
+  pass "gstrace: Linux-only calls are kept from the Windows build"
+else
+  fail "gstrace: a Linux-only call compiles on Windows (see above)"
+fi
+
 echo "== Symbol coverage CLI scenarios"
 if python3 "$ROOT/Tests/symbol-summary-checks.py" >"$OUT/symbol-summary.log" 2>&1; then
   pass "symbol coverage: allocation-only, CPU-weighted, embedding and CSV scenarios"

@@ -2889,6 +2889,7 @@ cmd_install_helper(NSArray *args)
   return [task terminationStatus];
 }
 
+#if defined(__linux__)
 /* gstrace env: where the libgsperf headers and library are, found from
    gstrace's own path: <ancestor>/libgsperf or <ancestor>/runtime/libgsperf
    (the AppImage's usr/runtime/libgsperf, which holds libgsperf and nothing
@@ -2930,9 +2931,16 @@ shell_quote(NSString *s)
     [s stringByReplacingOccurrencesOfString: @"'" withString: @"'\\''"]];
 }
 
+#endif /* __linux__ */
+
 static int
 cmd_env(NSArray *args)
 {
+#if !defined(__linux__)
+  (void)args;
+  err(@"gstrace env is not available on this platform");
+  return 2;
+#else
   BOOL libraryPathOnly = NO;
   for (NSString *a in args)
     if ([a isEqual: @"--library-path"])
@@ -2974,6 +2982,7 @@ cmd_env(NSArray *args)
     shell_quote(lib),
     shell_quote([NSString stringWithFormat: @"-I%@ -DGSP_SIGNPOST_DYNAMIC=1", include])]);
   return 0;
+#endif
 }
 
 int
