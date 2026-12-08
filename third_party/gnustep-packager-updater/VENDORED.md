@@ -14,7 +14,8 @@ pin in `packaging/release-inputs.json`), with these local build changes:
   pass reproducible source-prefix maps while keeping SDK flags and caller
   `OBJCFLAGS`. The parent passes its explicit `GNUSTEP_CONFIG` too.
 
-- Source commit: `c74947f18e1566a1a5a385f1c73bc4e9e40e4b62` (local U1 commit; not pushed).
+- Source commit: `c74947f18e1566a1a5a385f1c73bc4e9e40e4b62`, published on
+  danjboyd/gnustep-packager branch `fix/relaunch-argv`.
 - The **whole** `objc/` source tree has been compared byte for byte with
   `updater/objc` at that commit. Every file matches after removing exactly
   `OBJCFLAGS += -DHAVE_MODE_T` and the documented `$(GP_EXTRA_OBJCFLAGS)`
