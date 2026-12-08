@@ -413,7 +413,7 @@ class CSDSourceChecks(unittest.TestCase):
     def test_glibc_source_for_the_libc_symbol_table_is_included_as_pinned(self):
         recipe = self.libc_recipe
         self.verify()
-        self.assertIn(dict(name='glibc', revision='2.41-12+deb13u5'), self.manifest['distributionSources'])
+        self.assertIn(dict(name='glibc', revision=recipe['source']['version']), self.manifest['distributionSources'])
         dsc = self.tree / 'debian' / recipe['source']['files'][0]['file']
         original = dsc.read_text()
         dsc.write_text(original + '\n')

@@ -84,7 +84,7 @@ class ReviewChecks(unittest.TestCase):
         current.pop('libcSymbols')
         self.assertEqual(current, old)
 
-    def test_v0114_retains_the_v0113_inputs(self):
+    def test_v0114_retains_the_v0113_inputs_but_the_libc_table(self):
         self.assertEqual(ACTIVE_REVIEW, 'packaging/linux/v0114-review-inputs.json')
         old = json.loads((ROOT / 'packaging/linux/v0113-review-inputs.json').read_text())
         current = json.loads((ROOT / ACTIVE_REVIEW).read_text())
@@ -92,9 +92,19 @@ class ReviewChecks(unittest.TestCase):
         # bound digest is the one that may differ, and must be the current file's.
         self.assertEqual(current['applicationPatches'][0]['appliedSource']['sha256'],
                          hashlib.sha256((ROOT / 'scripts/package-stage.sh').read_bytes()).hexdigest())
+        # The libc table is rebuilt for the builder image's glibc security
+        # update; it binds the current recipe, and the notice is unchanged.
+        libc = current['libcSymbols']
+        self.assertEqual((libc['libc6Version'], libc['buildId'], libc['table']['sha256'], libc['table']['rows']),
+                         ('2.41-12+deb13u6', 'e907bd205d03af51e2d0b55c81ba97353bd2e3f5',
+                          '556c981011c452d6e35ce75ff608489e0e62c3a7c0d646b27a07235edc86f8a2', 1590))
+        self.assertEqual(libc['recipe']['sha256'],
+                         hashlib.sha256((ROOT / 'packaging/linux/libc-symbols.json').read_bytes()).hexdigest())
+        self.assertEqual(libc['notice'], old['libcSymbols']['notice'])
         for record in (old, current):
             record.pop('note')
             record.pop('applicationReview')
+            record.pop('libcSymbols')
             record['applicationPatches'][0]['appliedSource'].pop('sha256')
         self.assertEqual(current, old)
 
@@ -205,7 +215,7 @@ class ReviewChecks(unittest.TestCase):
             ("recipe SHA-256 mismatch", lambda r: r["recipe"].update(sha256="0" * 64)),
             ("not the application's", lambda r: r["recipe"].update(path="llvm-symbolizer.json")),
             ("notice differs", lambda r: r["notice"].update(sha256="0" * 64)),
-            ("libc build differs", lambda r: r.update(libc6Version="2.41-12+deb13u6")),
+            ("libc build differs", lambda r: r.update(libc6Version=r["libc6Version"] + ".1")),
             (".deb differs", lambda r: r["package"].update(size=1)),
             ("source files differ", lambda r: r["sourceFiles"].pop()),
             ("needs its SHA-256", lambda r: r["table"].update(rows=0)),

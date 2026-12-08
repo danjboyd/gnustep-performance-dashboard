@@ -55,6 +55,10 @@
   `LD_LIBRARY_PATH` entry. The app's Resources carry a link to
   `libgsperf.so.0` beside its copy of the agent. A gate checks the layout on
   every stage and on the final AppImage in the CSD review.
+- AppImage: the libc symbol table is rebuilt for Debian 13's glibc security
+  update 2.41-12+deb13u6 (amd64, build ID e907bd20…e3f5), which the
+  builder image now installs; v0.1.13's table was for deb13u5. Its recipe
+  pins the new `libc6-dbg` and glibc source files.
 - `gstrace env` is Linux only. On other platforms it prints "gstrace env is
   not available on this platform" and exits 2; the Windows build compiled
   the Linux-only lookup before and failed. A suite check flags known

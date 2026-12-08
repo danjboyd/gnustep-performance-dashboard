@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "pd-csd-review-inputs",
-  "note": "v0.1.14 adds no new packaging input. It keeps the v0.1.13 record's SDK lock, patches, CSD defaults patch, symbolizer and libc symbol table; the applied package-stage.sh digest changes because package-stage.sh now stages libgsperf on its own at runtime/libgsperf (scripts/stage-libgsperf.sh) and checks it with check-csd-package.py libgsperf.",
+  "note": "v0.1.14's one new packaging input is the libc symbol table for glibc 2.41-12+deb13u6 (build-id e907bd20\u2026), the Debian security update the CSD builder image now installs; the v0.1.13 table was for 2.41-12+deb13u5. It keeps the v0.1.13 record's SDK lock, patches, CSD defaults patch and symbolizer; the applied package-stage.sh digest changes because package-stage.sh now stages libgsperf on its own at runtime/libgsperf (scripts/stage-libgsperf.sh) and checks it with check-csd-package.py libgsperf.",
   "toolchainLock": {
     "path": "v017-custom-toolchain.lock.proposed.json",
     "sha256": "a41f17bb116de08e904acb4ee2186c899ced69002d5f73ae06e844e4b4c7a943"
@@ -176,23 +176,23 @@
   "libcSymbols": {
     "recipe": {
       "path": "libc-symbols.json",
-      "sha256": "2c824a51eaa8df66b1396324c18308e7470dd1803b6a63673a9ddd1a49f52cfc"
+      "sha256": "578bde300f5b327aad23b93bd94357b7388d146222f4f2a8009fecd8b38d566d"
     },
     "notice": {
       "path": "licenses/libc-symbols-NOTICE",
       "sha256": "69803dcb1b232c5e3ba990e323a9fb7713be39445c2a3e2f8698a3f4be00ee8d"
     },
-    "buildId": "93f70d1a8ae34f8e63c223f1500327fbd717f871",
-    "libc6Version": "2.41-12+deb13u5",
+    "buildId": "e907bd205d03af51e2d0b55c81ba97353bd2e3f5",
+    "libc6Version": "2.41-12+deb13u6",
     "package": {
-      "file": "libc6-dbg_2.41-12+deb13u5_amd64.deb",
-      "sha256": "d382b1f72fc0089aeeea8efe7db4719a436ce65cb6ce7f096e9c799d32ead275",
-      "size": 7364872
+      "file": "libc6-dbg_2.41-12+deb13u6_amd64.deb",
+      "sha256": "72164382f8dd9b662abf2152474330e84c84914f0e301123b81716ea4deba71a",
+      "size": 7304096
     },
     "sourceFiles": [
       {
-        "file": "glibc_2.41-12+deb13u5.dsc",
-        "sha256": "eba607a62d96947f8b7dbef8606d2e0c87f115393105bcf0f5bc1cee882a1e63",
+        "file": "glibc_2.41-12+deb13u6.dsc",
+        "sha256": "9d517f8d3de5e02723cae4a72cecb6716c12124650a1a5b64512cea6b5193bb3",
         "size": 7576
       },
       {
@@ -201,23 +201,23 @@
         "size": 20323540
       },
       {
-        "file": "glibc_2.41-12+deb13u5.debian.tar.xz",
-        "sha256": "9f2cc9eaafec40954c7120e593376d6c964f531d596005529409dbaffdba16a6",
-        "size": 522972
+        "file": "glibc_2.41-12+deb13u6.debian.tar.xz",
+        "sha256": "04dbed3792de0b90cef921e4c52720f62b1706703943dc3883d8249ecc2bf1e0",
+        "size": 538464
       }
     ],
     "table": {
-      "sha256": "78a13d790a56ee561ae4fa5540d22a2805f725560c4e9c37ff591b3d09d6e96e",
-      "size": 48749,
+      "sha256": "556c981011c452d6e35ce75ff608489e0e62c3a7c0d646b27a07235edc86f8a2",
+      "size": 48747,
       "rows": 1590,
-      "basis": "packaging/linux/build-libc-symbols.py on this recipe's libc6-dbg .deb and libc.so.6 2.41-12+deb13u5 (build-id 93f70d1a\u2026): on 2026-12-04, two runs gave identical bytes"
+      "basis": "packaging/linux/build-libc-symbols.py on this recipe's libc6-dbg .deb and libc.so.6 2.41-12+deb13u6 (build-id e907bd20\u2026): on 2026-12-08, two runs gave identical bytes"
     },
     "stagedFiles": [
-      "runtime/share/gsperformance/libc-symbols/93f70d1a8ae34f8e63c223f1500327fbd717f871.tsv",
+      "runtime/share/gsperformance/libc-symbols/e907bd205d03af51e2d0b55c81ba97353bd2e3f5.tsv",
       "metadata/libc-symbols-recipe.json",
       "metadata/libc-symbols-build-receipt.json",
       "metadata/licenses/libc-symbols/libc-symbols-NOTICE"
     ]
   },
-  "applicationReview": "v0.1.14 stages libgsperf for targets that emit signposts; retains the v0.1.13 SDK lock, patch identities, symbolizer and libc symbol table; package-stage.sh changes only to stage and check libgsperf"
+  "applicationReview": "v0.1.14 stages libgsperf for targets that emit signposts; rebuilds the libc symbol table for glibc 2.41-12+deb13u6; retains the v0.1.13 SDK lock, patch identities and symbolizer; package-stage.sh changes only to stage and check libgsperf"
 }

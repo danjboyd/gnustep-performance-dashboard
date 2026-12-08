@@ -480,7 +480,7 @@ class LibcSymbolsGate(unittest.TestCase):
                     self.gate()
 
     def test_image_must_be_the_recipes(self):
-        newer = self.recipe["libc6Version"].replace("deb13u5", "deb13u6")
+        newer = self.recipe["libc6Version"] + ".1"
         self.inputs.write_text(json.dumps({"distributionPackages": ["libc6:amd64\t" + newer]}))
         with self.assertRaisesRegex(ValueError, "is not the recipe's"):
             self.gate(container_inputs=self.inputs)

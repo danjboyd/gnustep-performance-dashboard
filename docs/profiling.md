@@ -366,7 +366,7 @@ build whose build ID is in its file name and header. So on a host whose
 table frame counts as resolved. `gstrace info` lists how many frames each
 module had named from the table, and the glibc version the table was built
 from, for example
-`libc.so.6: 138 of 159 named from the packaged table (glibc 2.41-12+deb13u5)`.
+`libc.so.6: 138 of 159 named from the packaged table (glibc 2.41-12+deb13u6)`.
 gstrace and the app look for tables in `GSP_LIBC_SYMBOLS` (an absolute
 directory) when it is set. Otherwise they look in
 `share/gsperformance/libc-symbols` and `runtime/share/gsperformance/libc-symbols`

@@ -73,8 +73,15 @@ requires the glibc source whenever the record has `libcSymbols`.
 
 The v0.1.14 integration derives its product identity (0.1.14) from the package
 manifest and selects `packaging/linux/v0114-review-inputs.json` in both release
-selection and `csd-ci-inputs.json`. v0.1.14 adds no packaging input to the
-record: it keeps v0.1.13's SDK lock, patches, symbolizer and libc symbol table.
+selection and `csd-ci-inputs.json`. Its one new packaging input is the libc
+symbol table for Debian's libc6 2.41-12+deb13u6 (build ID `e907bd20…`), a
+security update that the CSD builder image installs because its apt sources
+are not pinned. The first v0.1.14 Release run failed the libc-symbols build
+gate, which found the image's libc.so.6 was not the recipe's deb13u5.
+`packaging/linux/libc-symbols.json` now pins deb13u6's `libc6-dbg` and glibc
+source files, checked against Debian's signed security index, with snapshot
+URLs as fallbacks. Two builds of the table gave identical bytes. The record
+keeps v0.1.13's SDK lock, patches and symbolizer.
 `package-stage.sh` now also stages libgsperf on its own at `runtime/libgsperf`
 (`scripts/stage-libgsperf.sh`), for targets that emit signposts, and gates it
 with `check-csd-package.py libgsperf`; that is why the bound `package-stage.sh`

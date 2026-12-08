@@ -4,27 +4,27 @@
   "note": "A build-id-keyed table of glibc's unexported functions, so the symbolicator names frames such as __syscall_cancel_arch and start_thread offline. Built at package time by packaging/linux/build-libc-symbols.py from the distribution's libc6-dbg for the libc6 pinned in the CSD builder image (container-inputs distributionPackages libc6:amd64), and staged as usr/runtime/share/gsperformance/libc-symbols/<build-id>.tsv (the packager writes usr/share itself). The table holds symbol names, offsets and sizes derived from glibc (LGPL-2.1-or-later); the Debian glibc source package it was built from (.dsc, orig and debian tarballs, pinned below) goes into the release's corresponding-source archive.",
   "arch": "x86_64",
   "soname": "libc.so.6",
-  "buildId": "93f70d1a8ae34f8e63c223f1500327fbd717f871",
-  "libc6Version": "2.41-12+deb13u5",
+  "buildId": "e907bd205d03af51e2d0b55c81ba97353bd2e3f5",
+  "libc6Version": "2.41-12+deb13u6",
   "package": {
     "name": "libc6-dbg",
-    "version": "2.41-12+deb13u5",
+    "version": "2.41-12+deb13u6",
     "debianArch": "amd64",
-    "file": "libc6-dbg_2.41-12+deb13u5_amd64.deb",
-    "sha256": "d382b1f72fc0089aeeea8efe7db4719a436ce65cb6ce7f096e9c799d32ead275",
-    "size": 7364872,
-    "fallbackURL": "https://snapshot.debian.org/archive/debian/20261114T144101Z/pool/main/g/glibc/libc6-dbg_2.41-12+deb13u5_amd64.deb"
+    "file": "libc6-dbg_2.41-12+deb13u6_amd64.deb",
+    "sha256": "72164382f8dd9b662abf2152474330e84c84914f0e301123b81716ea4deba71a",
+    "size": 7304096,
+    "fallbackURL": "https://snapshot.debian.org/archive/debian-security/20261208T173612Z/pool/updates/main/g/glibc/libc6-dbg_2.41-12+deb13u6_amd64.deb"
   },
   "source": {
     "name": "glibc",
-    "version": "2.41-12+deb13u5",
+    "version": "2.41-12+deb13u6",
     "license": "LGPL-2.1-or-later",
     "referenceOnly": false,
     "fetch": "apt-get source --download-only glibc=<version> inside the builder image, else each file's fallbackURL; size and sha256 must be these",
     "files": [
-      {"file": "glibc_2.41-12+deb13u5.dsc", "sha256": "eba607a62d96947f8b7dbef8606d2e0c87f115393105bcf0f5bc1cee882a1e63", "size": 7576, "fallbackURL": "https://snapshot.debian.org/archive/debian/20261114T144101Z/pool/main/g/glibc/glibc_2.41-12+deb13u5.dsc"},
+      {"file": "glibc_2.41-12+deb13u6.dsc", "sha256": "9d517f8d3de5e02723cae4a72cecb6716c12124650a1a5b64512cea6b5193bb3", "size": 7576, "fallbackURL": "https://snapshot.debian.org/archive/debian-security/20261208T173612Z/pool/updates/main/g/glibc/glibc_2.41-12+deb13u6.dsc"},
       {"file": "glibc_2.41.orig.tar.xz", "sha256": "f24aa441021121a79266f0d75242706cab8843a47901fefe74527491807f1998", "size": 20323540, "fallbackURL": "https://snapshot.debian.org/archive/debian/20261114T144101Z/pool/main/g/glibc/glibc_2.41.orig.tar.xz"},
-      {"file": "glibc_2.41-12+deb13u5.debian.tar.xz", "sha256": "9f2cc9eaafec40954c7120e593376d6c964f531d596005529409dbaffdba16a6", "size": 522972, "fallbackURL": "https://snapshot.debian.org/archive/debian/20261114T144101Z/pool/main/g/glibc/glibc_2.41-12+deb13u5.debian.tar.xz"}
+      {"file": "glibc_2.41-12+deb13u6.debian.tar.xz", "sha256": "04dbed3792de0b90cef921e4c52720f62b1706703943dc3883d8249ecc2bf1e0", "size": 538464, "fallbackURL": "https://snapshot.debian.org/archive/debian-security/20261208T173612Z/pool/updates/main/g/glibc/glibc_2.41-12+deb13u6.debian.tar.xz"}
     ]
   },
   "notice": {
