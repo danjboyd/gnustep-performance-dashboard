@@ -609,6 +609,7 @@ Interest views remain available.
 Signposts come from `libgsperf`, which needs only libc. `gstrace env` prints
 where its headers and library are, found from gstrace's own path: in the
 AppImage, `usr/runtime/libgsperf`, which holds `libgsperf` and nothing else.
+`gstrace env` is available on Linux only.
 Do not put `usr/runtime/lib` on a target's `LD_LIBRARY_PATH`: it also holds
 the AppImage's GNUstep libraries, and a target that loads them instead of its
 own can fail to load its backend ("Unable to find backend back").

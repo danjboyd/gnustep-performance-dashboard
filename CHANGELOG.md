@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.14
+
 - Thread States: waits on a condition variable or semaphore are now their
   own kind, "condition wait", instead of "lock". A worker pool waiting for
   its next request (Arlen's boomhauer: all of its 229 s of "lock" was
@@ -53,6 +55,20 @@
   `LD_LIBRARY_PATH` entry. The app's Resources carry a link to
   `libgsperf.so.0` beside its copy of the agent. A gate checks the layout on
   every stage and on the final AppImage in the CSD review.
+- `gstrace env` is Linux only. On other platforms it prints "gstrace env is
+  not available on this platform" and exits 2; the Windows build compiled
+  the Linux-only lookup before and failed. A suite check flags known
+  Linux-only calls in gstrace's shared source that Windows would compile.
+- Updates: a relaunch after an in-app update keeps the app's original
+  command line: its theme, the documents it was opened with, and arguments
+  with spaces, quotes, shell characters or Unicode. Before, the relaunched
+  app lost them. The Dashboard captures its launch arguments at startup
+  (the vendored gnustep-packager updater at c74947f), and the update helper
+  passes them through a file only the user can read (0600, in a 0700
+  directory). If they cannot be captured, the app still starts and a
+  relaunch gets no arguments. Checked on Linux on 14 update cases with a
+  test-only signing key; on a bad feed the installed image is untouched.
+  The Windows relaunch path is not qualified.
 - `<os/signpost.h>`: a signpost call with no format no longer warns under
   GCC's `-Wall` (zero-length format).
 - Diff: CPU and call-path rows fold `~export+0xN` locators to `~export`,
