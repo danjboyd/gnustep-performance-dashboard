@@ -125,6 +125,13 @@ else
   fail "updater startup argv and replacement relaunch (see updater-relaunch.log)"
 fi
 
+echo "== Release regression log acceptance"
+if python3 "$ROOT/Tests/release-regression-checks.py" >"$OUT/release-regression.log" 2>&1; then
+  pass "release gate rejects explicit skips and incomplete logs, not informational PASS text"
+else
+  fail "release regression log acceptance (see release-regression.log)"
+fi
+
 echo "== Effective application version"
 if python3 "$ROOT/Tests/app-version-checks.py"; then
   pass "application bundle version matches effective manifest; stale versions refused"

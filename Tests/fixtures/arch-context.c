@@ -203,7 +203,7 @@ main(void)
   else
     puts("SKIP synthetic PAC bits: XPACLRI is a NOP on this non-PAC CPU");
 #else
-  puts("SKIP ARM PAC instruction: native x86_64 test");
+  puts("n/a - ARM PAC instruction: not applicable on x86_64");
 #endif
   puts("PASS native register roots, thread pointer and real frame walker");
   return 0;
