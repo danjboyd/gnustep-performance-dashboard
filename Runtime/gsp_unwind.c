@@ -30,6 +30,21 @@
 #error "The Linux recording agent requires x86_64 or aarch64."
 #endif
 #define GSP_UNW_INIT_SIGNAL_FRAME 1
+/* Whether a signal-context sample may call libunwind. Not on AArch64:
+   libunwind's local AArch64 unwinder reads stack and CFA memory without
+   validation while it steps (1.6 validates only its signal-frame probe),
+   and 1.6 rejects pointer-authentication CFI (DW_CFA_AARCH64_negate_ra_state)
+   and keeps signed return addresses, so a sample that lands below such a
+   frame steps from a guessed frame and can fault the target. That is the
+   SIGSEGV seen once in aarch64 CI. The bounded frame-pointer walk below
+   cannot fault. Unwinds outside signal context (gsp_unwind_here) keep
+   libunwind. GSP_TEST_SIGNAL_FP selects the AArch64 policy elsewhere, for
+   tests only. */
+#if defined(__aarch64__) || defined(GSP_TEST_SIGNAL_FP)
+#define GSP_SIGNAL_LIBUNWIND 0
+#else
+#define GSP_SIGNAL_LIBUNWIND 1
+#endif
 #define GSP_UNW_CACHE_PER_THREAD 2
 
 typedef struct { uint64_t opaque[GSP_UNW_CURSOR_WORDS]; } unw_cursor_buf;
@@ -280,6 +295,15 @@ gsp_unwind_signal(gsp_thread *t, void *ucontext, uint64_t *frames,
   gsp_unwind_alloc_fallback = 0;
   if (max == 0)
     return 0;
+#if !GSP_SIGNAL_LIBUNWIND
+  /* Without known stack bounds, in_stack would accept a frame pointer up to
+     64 MiB above sp, which can be past the stack's top: keep only the PC. */
+  if (!__atomic_load_n(&t->stack_hi, __ATOMIC_ACQUIRE))
+    {
+      frames[0] = gsp_strip_return_address(pc);
+      return 1;
+    }
+#else
   if (have_libunwind && !t->in_unwind && !gsp_loader_busy())
     {
       /* A signal may interrupt malloc while its arena lock is held. Libunwind
@@ -329,6 +353,7 @@ gsp_unwind_signal(gsp_thread *t, void *ucontext, uint64_t *frames,
       if (!invalid_ip && n > 1)
         return n;
     }
+#endif
   return walk_frame_pointers(t, pc, fp, sp, frames, max);
 }
 

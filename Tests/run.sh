@@ -131,6 +131,15 @@ else
   fail "gstrace: a Linux-only call compiles on Windows (see above)"
 fi
 
+echo "== Signal-context unwinding policy"
+# The aarch64 CI job compiles the AArch64 view natively; elsewhere the
+# preprocessor view is checked and the compiled part says it was skipped.
+if python3 "$ROOT/Tests/signal-unwind-policy-checks.py"; then
+  pass "agent: AArch64 signal-context samples never call libunwind"
+else
+  fail "agent: AArch64 signal-context samples can call libunwind (see above)"
+fi
+
 echo "== Symbol coverage CLI scenarios"
 if python3 "$ROOT/Tests/symbol-summary-checks.py" >"$OUT/symbol-summary.log" 2>&1; then
   pass "symbol coverage: allocation-only, CPU-weighted, embedding and CSV scenarios"
