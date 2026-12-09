@@ -140,6 +140,13 @@ else
   fail "agent: AArch64 signal-context samples can call libunwind (see above)"
 fi
 
+echo "== Crash evidence for a long target path"
+if python3 "$ROOT/Tests/crash-evidence-checks.py"; then
+  pass "crash evidence: a target path over 80 bytes is named and symbolized"
+else
+  fail "crash evidence: a long target path loses its executable (see above)"
+fi
+
 echo "== Symbol coverage CLI scenarios"
 if python3 "$ROOT/Tests/symbol-summary-checks.py" >"$OUT/symbol-summary.log" 2>&1; then
   pass "symbol coverage: allocation-only, CPU-weighted, embedding and CSV scenarios"
