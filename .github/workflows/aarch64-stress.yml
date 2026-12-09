@@ -1,0 +1,103 @@
+name: aarch64 recording stress
+
+# Records the httpish fixture many times on the native ARM runner with the
+# agent from this commit ("after") and the agent built from the before ref
+# ("before"), keeping cores and gdb backtraces for every failed capture.
+# It publishes nothing and gates nothing: Release does not wait for it. A
+# push to a release branch runs it with the defaults, and its after-arm count
+# is recorded in that release's ledger. The job fails only when the after arm
+# has a failure; the before arm is the control.
+on:
+  push:
+    branches: ['release/**']
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Recordings per agent
+        default: '200'
+      before_ref:
+        description: Commit whose agent is the "before" arm (the control)
+        default: 14ac818e884bafefb588f042a6c393760e4bc572
+
+permissions:
+  contents: read
+
+jobs:
+  stress:
+    name: Record httpish repeatedly (aarch64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      PREFIX: ${{ github.workspace }}/out/ci-gnustep
+      SKIP_GUI: '1'
+      RUNS: ${{ inputs.runs || '200' }}
+      # On push, inputs are empty: the before arm is v0.1.14's pre-fix commit
+      # (14ac818). Update this control commit for each release.
+      BEFORE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.before_ref || '14ac818e884bafefb588f042a6c393760e4bc572' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install GNUstep build dependencies
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q -y install clang lld cmake ninja-build pkg-config \
+            libffi-dev libgnutls28-dev libxml2-dev libxslt1-dev libicu-dev zlib1g-dev \
+            libcurl4-gnutls-dev libjpeg-dev libtiff-dev libpng-dev \
+            libcairo2-dev libfreetype-dev libfontconfig-dev \
+            libx11-dev libxext-dev libxft-dev libxrender-dev libxt-dev libxmu-dev \
+            libunwind8 python3 python3-yaml libglib2.0-dev gdb
+      - name: Cache native ARM GNUstep
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.PREFIX }}
+          key: gnustep-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-${{ hashFiles('.github/scripts/install-gnustep.sh', 'docs/ci-source-pins.env') }}
+      - name: Build GNUstep and tools-xctest
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: .github/scripts/install-gnustep.sh
+      - name: Build CLI, agents and the httpish fixture
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          make HEADLESS=1 CC=clang
+          case "$RUNS" in ''|*[!0-9]*) echo "runs must be a number" >&2; exit 2 ;; esac
+          if [ -n "$BEFORE_REF" ]; then
+            git worktree add --detach "$RUNNER_TEMP/before" "$BEFORE_REF"
+            make -C "$RUNNER_TEMP/before/Runtime" CC=clang
+          fi
+          mkdir -p Tests/out
+          clang $(gnustep-config --objc-flags | sed 's/-MMD//; s/-MP//') -O1 -fno-omit-frame-pointer \
+            -IRuntime/include Tests/fixtures/httpish.m -o Tests/out/httpish \
+            $(gnustep-config --base-libs) -LRuntime/obj -lgsperf -Wl,-rpath,"$PWD/Runtime/obj"
+      - name: Record repeatedly
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          mkdir -p "$RUNNER_TEMP/cores"
+          sudo sysctl -q -w kernel.core_pattern="$RUNNER_TEMP/cores/core.%e.%p"
+          arms=("after=$PWD/Runtime/obj/libgsperf-agent.so")
+          [ -z "$BEFORE_REF" ] || arms=("before=$RUNNER_TEMP/before/Runtime/obj/libgsperf-agent.so" "${arms[@]}")
+          python3 scripts/with-private-home.py "$RUNNER_TEMP/pd-stress-home" -- \
+            .github/scripts/stress-record.sh Tests/out/stress "$RUNS" "$RUNNER_TEMP/cores" "${arms[@]}" \
+            -- "$PWD/Tests/out/httpish" 2 3 3
+          cat Tests/out/stress/summary.txt >>"$GITHUB_STEP_SUMMARY"
+      - name: Collect crash evidence
+        if: always()
+        run: .github/scripts/crash-evidence.sh "$RUNNER_TEMP/cores" Tests/out/stress Tests/out/stress/crash-evidence
+      - name: Keep the stress results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aarch64-stress
+          path: |
+            Tests/out/stress/summary.txt
+            Tests/out/stress/capture-failures.txt
+            Tests/out/stress/crash-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Fail when the after arm failed
+        run: |
+          line=$(grep '^after: ' Tests/out/stress/summary.txt) || { echo "no after-arm result" >&2; exit 1; }
+          echo "$line"
+          [ "${line#after: }" = "0/${line#*/}" ] || { echo "after arm had failed captures" >&2; exit 1; }

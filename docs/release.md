@@ -90,6 +90,12 @@ v0.1.13 record is restored to the bytes released at the v0.1.13 tag, and a test
 pins it by SHA-256 with v0.1.7 through v0.1.12's. See the
 [v0.1.14 release notes](releases/v0.1.14.md) for feature scope and limitations.
 
+A push to a `release/**` branch also runs the aarch64 recording stress
+(`.github/workflows/aarch64-stress.yml`): 200 recordings of httpish with the
+pre-fix agent and 200 with the release's agent, on the native ARM runner. It
+does not gate Release. Its after-arm result is recorded in the release ledger,
+and the job fails only when that arm has a failed capture.
+
 The v0.1.8 welcome-window work adds the pinned `gnustep-trellis` checkout from
 `packaging/release-inputs.json`. `package-build.sh` builds it separately with
 ARC and `hot_reload=no`, and writes a receipt for both shared libraries.
