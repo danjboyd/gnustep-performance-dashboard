@@ -22,7 +22,10 @@ alias and search path, not identical SONAMEs.
 
 Keep debug information (`-g`) alongside your optimized build (`-O2`).
 Install the host libunwind runtime (`libunwind8` on Debian/Ubuntu) so launch
-recordings can unwind code without frame pointers. Attach uses kernel
+recordings can unwind code without frame pointers. On aarch64 (from
+v0.1.14) samples always follow frame pointers, because libunwind is not safe
+to call from the sampling signal handler there; allocation, I/O and
+reference-count stacks still use libunwind. Attach uses kernel
 frame-pointer chains: use `-fno-omit-frame-pointer` for useful callers there.
 A sample that lands while the thread is inside `malloc`, `free` or another
 allocator entry point is unwound with frame pointers instead of libunwind,

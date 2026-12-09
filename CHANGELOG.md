@@ -11,6 +11,12 @@
   mutexes (NSLock) and futex waits seen without a stack. A condition wait is
   not automatically idle: a consumer on a starved queue waits the same way.
   Traces are unchanged; older traces show the new kind when opened.
+- Recording (aarch64): a sample could crash the target with SIGSEGV inside
+  libunwind, which the sampler called from its signal handler; libunwind's
+  aarch64 unwinder reads memory unchecked while it steps and 1.6 cannot
+  follow pointer-authentication frames. aarch64 samples now walk frame
+  pointers within the thread's stack. Seen once in aarch64 CI; x86_64 is
+  unchanged. A suite check proves the aarch64 handler never calls libunwind.
 - Recording: any GNUstep app recorded with v0.1.13 or earlier could, rarely,
   crash with SIGSEGV soon after start. The agent's Objective-C method dump
   read a method list that libobjc2's `class_addMethod` had linked in but not
