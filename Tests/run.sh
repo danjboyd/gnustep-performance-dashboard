@@ -975,7 +975,7 @@ if [ -n "$cburn_leaf_fp" ]; then
   "$GSTRACE" export "$OUT/cburn-leafdefault.gstrace" --format collapsed -o "$OUT/cburn-leafdefault.folded" 2>/dev/null
   check "$leaf_limit" "grep -q ';hot_inner ' '$OUT/cburn-leafdefault.folded' && ! grep -q 'hot_outer;hot_inner ' '$OUT/cburn-leafdefault.folded'"
 else
-  skip "$leaf_limit: aarch64 only, where samples walk frame pointers"
+  echo "n/a - $leaf_limit: aarch64 only, where samples walk frame pointers"
 fi
 # Frames in an unexported function of a library with only .dynsym are
 # located by the nearest preceding export, marked "~" as approximate.
