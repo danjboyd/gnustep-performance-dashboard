@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reports accept `--thread main`, thread names and unique prefixes, and list
+  available threads for unknown or ambiguous selectors.
+- Call trees focused with `--focus` and `--invert` retain the focused symbol
+  and its callers.
 - Hang analysis recognizes direct win32u message waits as idle when their stack includes the Windows GNUstep run loop.
 
 ## 0.1.14

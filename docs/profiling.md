@@ -485,6 +485,15 @@ background analysis workers use synchronous lookup. Stale worker results are
 discarded after image invalidation, and failed queries do not create an
 automatic GUI retry loop. Windows pipe I/O still requires native validation.
 
+## Thread selectors
+
+Reports accept `--thread main` to select the thread marked main in the trace,
+or a numeric thread ID. Raw names and displayed names (such as
+`Main Thread 42`) use an exact match first; otherwise, raw names use a unique
+case-insensitive prefix. Unknown or ambiguous selectors fail with a listing
+of every recorded thread ID and displayed name. Repeat `--thread` for an
+explicit union, or use `--thread all` alone.
+
 ## Measure phases with signposts
 
 Give phases stable names so recordings can be compared across builds. A
@@ -566,12 +575,9 @@ Intervals use half-open windows `[begin, end)`. An allocation, CPU sample or
 event exactly at the begin belongs to the interval; one exactly at the end
 does not. The recording's final zero-duration intervals are still counted.
 `--range` clips overlapping intervals before duration statistics and work
-metrics are calculated, and reports the number clipped. `--thread main` selects the thread marked main in the trace. Numeric IDs are
-accepted; raw names and displayed names (such as `Main Thread 42`) use an exact
-match first, then raw names use a unique case-insensitive prefix.
-Unknown or ambiguous names fail with a listing of the recorded thread IDs and
-displayed names. Repeat `--thread` for an explicit union, or use `--thread all` alone.
-`--thread` selects intervals by their begin thread; the own-thread CPU column uses that thread.
+metrics are calculated, and reports the number clipped. `--thread` selects
+intervals by their begin thread; the own-thread CPU column uses that thread.
+See [Thread selectors](#thread-selectors) for selector syntax.
 The all-thread column continues to include other recorded threads in the
 selected intervals. Cross-thread begin/end pairs keep the begin thread as
 their owner.
