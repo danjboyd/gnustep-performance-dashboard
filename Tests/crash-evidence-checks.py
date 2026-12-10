@@ -13,9 +13,9 @@ Newer gdb (16) reads the full path from the core's file notes itself; the
 runner's gdb 15 printed the cut command line. A `gdb` shim first on PATH cuts
 that one line to 80 bytes, as gdb 15 did, and runs the real gdb otherwise.
 
-It needs gdb, readelf, cc and a core_pattern that writes `core*` into the
-working directory. Elsewhere (CI sets an absolute pattern) it says it skipped,
-so it never leaves a core in CI's own evidence directory.
+It needs gdb, readelf and cc. When the host core pattern writes elsewhere,
+gdb generates a fixture core directly without changing that global pattern.
+The explicit mapping also works when NT_FILE discovery returns nothing.
 """
 import os
 import resource
@@ -43,9 +43,6 @@ def main():
     for tool in ('gdb', 'readelf', 'cc'):
         if shutil.which(tool) is None:
             return skip(tool + ' not installed')
-    pattern = Path('/proc/sys/kernel/core_pattern').read_text().strip()
-    if not pattern.startswith('core') or '/' in pattern or '|' in pattern:
-        return skip('core_pattern %r does not write cores into the working directory' % pattern)
     with tempfile.TemporaryDirectory(prefix='pd-crash-evidence-') as tmp:
         work = Path(tmp)
         deep = work / ('w' * 40) / ('x' * 40) / 'Tests' / 'out'
@@ -60,13 +57,28 @@ def main():
         def allow_core():
             resource.setrlimit(resource.RLIMIT_CORE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
 
-        run = subprocess.run([str(exe)], cwd=deep, preexec_fn=allow_core)
-        cores = sorted(deep.glob('core*'))
-        if run.returncode >= 0 or not cores:
-            return skip('the crasher left no core (exit %d)' % run.returncode)
+        pattern = Path('/proc/sys/kernel/core_pattern').read_text().strip()
         core_dir = work / 'cores'
         core_dir.mkdir()
-        cores[0].rename(core_dir / ('core.crasher.%s' % cores[0].name.rpartition('.')[2]))
+        if pattern.startswith('core') and '/' not in pattern and '|' not in pattern:
+            run = subprocess.run([str(exe)], cwd=deep, preexec_fn=allow_core)
+            cores = sorted(deep.glob('core*'))
+            if run.returncode >= 0 or not cores:
+                return skip('the crasher left no core (exit %d)' % run.returncode)
+            # Normalize the test filename even when core_pattern is just 'core'.
+            # The collector's explicit mapping keys the known core filename.
+            core = core_dir / 'core.crasher.424242'
+            cores[0].rename(core)
+        else:
+            # Generate a real core without changing the host's global pattern
+            # or depositing a fixture crash in the CI evidence directory.
+            core = core_dir / 'core.crasher.424242'
+            run = subprocess.run([shutil.which('gdb'), '-batch', '-nx', '-ex', 'run',
+                                  '-ex', 'generate-core-file ' + str(core), str(exe)],
+                                 capture_output=True, text=True)
+            if not core.is_file():
+                print(run.stdout, run.stderr)
+                return 1
         evidence = work / 'evidence'
         shim = work / 'bin'
         shim.mkdir()
@@ -77,19 +89,32 @@ def main():
         env = dict(os.environ, GITHUB_WORKSPACE=str(work), PATH=str(shim) + os.pathsep + os.environ['PATH'])
         subprocess.run(['bash', str(SCRIPT), str(core_dir), str(work / 'none'), str(evidence)],
                        check=True, env=env, capture_output=True, text=True)
-        text = (evidence / 'backtraces.txt').read_text()
+        fallback_text = (evidence / 'backtraces.txt').read_text()
+        # Simulate the CI failure: header truncated AND NT_FILE unreadable.
+        # An explicit PID/path mapping must still identify a readable binary,
+        # even without its executable permission bit.
+        (shim / 'readelf').write_text('#!/bin/sh\nexit 0\n')
+        (shim / 'readelf').chmod(0o755)
+        exe.chmod(0o644)
+        manifest = work / 'crash-executables.tsv'
+        manifest.write_text('%s\t%s\n' % (core.name.rpartition('.')[2], exe))
+        explicit = work / 'explicit-evidence'
+        subprocess.run(['bash', str(SCRIPT), str(core_dir), str(work / 'none'), str(explicit), str(manifest)],
+                       check=True, env=env, capture_output=True, text=True)
+        explicit_text = (explicit / 'backtraces.txt').read_text()
     failures = []
     expected = '(executable: <workspace>/%s)' % exe.relative_to(work)
-    if expected not in text:
-        failures.append('the evidence does not name the full executable %s' % expected)
-    if text.count('crash_evidence_fault') < 2:
-        failures.append('the backtraces do not name crash_evidence_fault for bt and thread apply all bt')
+    for label, text in [('NT_FILE fallback', fallback_text), ('explicit fixture mapping', explicit_text)]:
+        if expected not in text:
+            failures.append(label + ': evidence does not name full executable ' + expected)
+        if text.count('crash_evidence_fault') < 2:
+            failures.append(label + ': missing symbolized crash frames in both backtraces')
     for failure in failures:
         print('FAIL:', failure)
     if failures:
-        print(text)
+        print(fallback_text, explicit_text)
         return 1
-    print('crash evidence: a %d-byte target path is named in full and symbolized' % len(str(exe)))
+    print('crash evidence: a %d-byte target path is named and symbolized by fallback and explicit mapping' % len(str(exe)))
     return 0
 
 

@@ -198,7 +198,7 @@ jobs:
             make HEADLESS=1 CC=clang check
       - name: Collect crash evidence
         if: always()
-        run: .github/scripts/crash-evidence.sh "$RUNNER_TEMP/cores" Tests/out Tests/out/crash-evidence
+        run: .github/scripts/crash-evidence.sh "$RUNNER_TEMP/cores" Tests/out Tests/out/crash-evidence Tests/out/crash-executables.tsv
       - name: Keep headless diagnostics
         if: always()
         uses: actions/upload-artifact@v4

@@ -19,6 +19,7 @@ PASSED=0
 SKIPPED=0
 
 mkdir -p "$OUT"
+: >"$OUT/crash-executables.tsv"
 cd "$ROOT" || exit 1
 
 pass() { PASSED=$((PASSED + 1)); echo "ok   - $1"; }
@@ -326,10 +327,18 @@ if [ "$(uname -s)" = Linux ]; then
   # Exercise ordinary PIC access separately from the deliberate COPY target.
   if cc -D_GNU_SOURCE -std=gnu11 -Wall -Wextra -Werror -fPIC -pie \
       -Wl,-z,nocopyreloc -I"$ROOT/Runtime/include" \
-      "$ROOT/Tests/fixtures/arch-context.c" -o "$OUT/arch-context" && "$OUT/arch-context"; then
-    pass "native context: PC, frame pointer, stack pointer, all register roots and TLS pointer"
+      "$ROOT/Tests/fixtures/arch-context.c" -o "$OUT/arch-context"; then
+    # Keep the binary and its exact PID/path mapping for CI's evidence step.
+    "$OUT/arch-context" &
+    arch_context_pid=$!
+    printf '%s\t%s\n' "$arch_context_pid" "$OUT/arch-context" >>"$OUT/crash-executables.tsv"
+    if wait "$arch_context_pid"; then
+      pass "native context: PC, frame pointer, stack pointer, all register roots and TLS pointer"
+    else
+      fail "native signal context"
+    fi
   else
-    fail "native signal context"
+    fail "native signal context build"
   fi
 fi
 
