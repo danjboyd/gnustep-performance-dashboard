@@ -16,6 +16,9 @@ that one line to 80 bytes, as gdb 15 did, and runs the real gdb otherwise.
 It needs gdb, readelf and cc. When the host core pattern writes elsewhere,
 gdb generates a fixture core directly without changing that global pattern.
 The explicit mapping also works when NT_FILE discovery returns nothing.
+Set PD_CRASH_EVIDENCE_GDB_CORE=1 to force GDB core generation regardless of
+the host core_pattern. The output names the branch used; the override affects
+only this fixture check, not the collector or the host core settings.
 """
 import os
 import resource
@@ -60,7 +63,9 @@ def main():
         pattern = Path('/proc/sys/kernel/core_pattern').read_text().strip()
         core_dir = work / 'cores'
         core_dir.mkdir()
-        if pattern.startswith('core') and '/' not in pattern and '|' not in pattern:
+        force_gdb = os.environ.get('PD_CRASH_EVIDENCE_GDB_CORE') == '1'
+        if not force_gdb and pattern.startswith('core') and '/' not in pattern and '|' not in pattern:
+            print('crash evidence: core source: kernel (local core_pattern)', flush=True)
             run = subprocess.run([str(exe)], cwd=deep, preexec_fn=allow_core)
             cores = sorted(deep.glob('core*'))
             if run.returncode >= 0 or not cores:
@@ -70,6 +75,8 @@ def main():
             core = core_dir / 'core.crasher.424242'
             cores[0].rename(core)
         else:
+            source = 'forced' if force_gdb else 'host core_pattern is not local'
+            print('crash evidence: core source: gdb (%s)' % source, flush=True)
             # Generate a real core without changing the host's global pattern
             # or depositing a fixture crash in the CI evidence directory.
             core = core_dir / 'core.crasher.424242'
