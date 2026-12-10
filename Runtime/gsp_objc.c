@@ -429,7 +429,7 @@ collect_ranges(struct dl_phdr_info *info, size_t size, void *opaque)
   for (int i = 0; i < info->dlpi_phnum; i++)
     {
       const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
-      if (ph->p_type != PT_LOAD || !(ph->p_flags & PF_R) || ph->p_memsz == 0
+      if (ph->p_type != PT_LOAD || ph->p_memsz == 0
           || ph->p_vaddr > UINTPTR_MAX - info->dlpi_addr
           || ph->p_memsz > UINTPTR_MAX - (info->dlpi_addr + ph->p_vaddr))
         continue;
@@ -450,7 +450,8 @@ collect_ranges(struct dl_phdr_info *info, size_t size, void *opaque)
       uintptr_t lo = info->dlpi_addr + ph->p_vaddr;
       size_t index = ranges_used++;
       ranges[index] = (image_range){ .lo = lo, .hi = lo + ph->p_memsz,
-        .exec = (ph->p_flags & PF_X) != 0, .image = image, .ordinal = index };
+        .exec = (ph->p_flags & PF_X) != 0, .readable = (ph->p_flags & PF_R) != 0,
+        .image = image, .ordinal = index };
     }
   return 0;
 }
@@ -468,6 +469,12 @@ static bool
 in_image(const void *p, size_t size)
 {
   return image_range_of((uintptr_t)p, size) != NULL;
+}
+
+static bool
+in_readable_image(const void *p, size_t size)
+{
+  return objc_range_readable(image_range_of((uintptr_t)p, size));
 }
 
 static bool
@@ -530,6 +537,7 @@ image_name(char *dest, const char *source, size_t capacity, bool allow_heap)
   const image_range *range = image_range_of((uintptr_t)source, 1);
   if (range == NULL)
     return allow_heap && source && copy_name(dest, source, capacity);
+  if (!objc_range_readable(range)) return false;
   size_t limit = range->hi - (uintptr_t)source;
   if (limit > capacity) limit = capacity;
   size_t length = strnlen(source, limit);
@@ -549,7 +557,7 @@ compiled_selector_name(void *selector, void *imp, char *name, size_t capacity)
       return false;
     }
   uintptr_t p = (uintptr_t)selector;
-  if (im == NULL || im->status != GSP_SELECTOR_FOUND
+  if (!objc_range_readable(range) || im == NULL || im->status != GSP_SELECTOR_FOUND
       || p < im->selectors_lo || p >= im->selectors_hi
       || im->selectors_hi - p < 16 || (p - im->selectors_lo) % 16)
     return false;
@@ -587,7 +595,7 @@ emit_named_method(char prefix, const char *cname, void *imp, const char *selecto
 static void
 dump_class_objc2(Class cls, char prefix)
 {
-  if (!in_image(cls, OBJC2_CLASS_METHODS_OFFSET + sizeof(void *)))
+  if (!in_readable_image(cls, OBJC2_CLASS_METHODS_OFFSET + sizeof(void *)))
     {
       classes_outside_images++;
       return;
@@ -603,7 +611,8 @@ dump_class_objc2(Class cls, char prefix)
       struct objc2_method_list h;
       if (lists == OBJC2_MAX_LISTS)
         goto skip;
-      if (!in_image(list, sizeof(h)))
+      const image_range *list_range = image_range_of((uintptr_t)list, sizeof(h));
+      if (list_range == NULL)
         {
           /* Added at run time (class_addMethod): follow `next` only.  */
           if (!copy_self(&h, list, sizeof(h)) || !list_header_ok(&h))
@@ -615,9 +624,10 @@ dump_class_objc2(Class cls, char prefix)
           list = h.next;
           continue;
         }
+      if (!objc_range_readable(list_range)) goto skip;
       h = *list;
       if (!list_header_ok(&h)
-          || !in_image(list, sizeof(h) + (size_t)h.count * h.size))
+          || !in_readable_image(list, sizeof(h) + (size_t)h.count * h.size))
         goto skip;
       const struct objc2_method *m = (const void *)(list + 1);
       for (int i = 0; i < h.count; i++)
@@ -722,7 +732,7 @@ gsp_objc_dump_methods(void)
     {
       if (objc2)
         {
-          if (!in_image(classes[i], OBJC2_CLASS_METHODS_OFFSET + sizeof(void *)))
+          if (!in_readable_image(classes[i], OBJC2_CLASS_METHODS_OFFSET + sizeof(void *)))
             {
               classes_outside_images++;
               continue;

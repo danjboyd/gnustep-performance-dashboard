@@ -22,7 +22,8 @@ int main(void)
     {.lo=600, .hi=601}, {.lo=150, .hi=210}
   };
   size_t count = sizeof(original) / sizeof(*original);
-  for (size_t i = 0; i < count; i++) original[i].ordinal = i;
+  for (size_t i = 0; i < count; i++)
+    { original[i].ordinal = i; original[i].readable = true; }
   for (size_t start = 0; start < count; start++)
     {
       gsp_objc_image_range sorted[sizeof(original)/sizeof(*original)];
@@ -44,6 +45,16 @@ int main(void)
       assert(objc_find_range(sorted, count, 601, 0, &b, &hint) == SIZE_MAX);
       assert(objc_find_range(sorted, count, 270, 1, &b, &hint) == SIZE_MAX);
     }
+  gsp_objc_image_range execute_only[] = {
+    {.lo=700, .hi=800, .exec=true, .readable=false, .ordinal=0}
+  };
+  size_t hint = 0, sorted_hint = 0;
+  objc_sort_ranges(execute_only, 1, &hint, &sorted_hint);
+  size_t code = objc_find_range(execute_only, 1, 799, 1, &hint, &sorted_hint);
+  assert(code == 0 && execute_only[code].exec);
+  assert(!objc_range_readable(&execute_only[code]));
+  assert(objc_find_range(execute_only, 1, 800, 0, &hint, &sorted_hint) == SIZE_MAX);
+  puts("PASS execute-only ranges remain visible for IMPs but refuse direct reads");
   puts("PASS indexed image bounds agree with rotating linear lookup: overlaps, nested/adjacent ranges, misses and last bytes");
   return 0;
 }

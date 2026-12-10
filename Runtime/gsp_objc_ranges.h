@@ -11,7 +11,7 @@ typedef struct
 {
   uintptr_t lo, hi, prefix_hi;
   size_t ordinal;
-  bool exec;
+  bool exec, readable;
   void *image;
 } gsp_objc_image_range;
 
@@ -19,6 +19,12 @@ static bool
 objc_range_contains(const gsp_objc_image_range *range, uintptr_t p, size_t size)
 {
   return p >= range->lo && p < range->hi && size <= range->hi - p;
+}
+
+static bool
+objc_range_readable(const gsp_objc_image_range *range)
+{
+  return range != NULL && range->readable;
 }
 
 static void
