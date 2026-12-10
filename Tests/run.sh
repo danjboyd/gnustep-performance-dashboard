@@ -52,7 +52,15 @@ echo "== build"
 make -s >"$OUT/build.log" 2>&1 || { cat "$OUT/build.log"; echo "build failed"; exit 1; }
 
 OBJCFLAGS=$(gnustep-config --objc-flags | sed 's/-MMD//; s/-MP//')
-cc -O0 -g "$ROOT/Tests/fixtures/cburn.c" -o "$OUT/cburn" -lpthread || exit 1
+# aarch64 samples walk frame pointers only (no libunwind), and aarch64
+# compilers give a leaf function no frame record by default, so the walk
+# would skip the leaf's caller. cburn's hot spot, hot_inner, is a leaf:
+# build it with leaf frame records there so the stack checks below prove
+# the walk end to end. The default build is pinned as a known limit under
+# "Exports and symbol embedding".
+cburn_leaf_fp=
+case "$(uname -m)" in aarch64|arm64) cburn_leaf_fp=-mno-omit-leaf-frame-pointer ;; esac
+cc -O0 -g $cburn_leaf_fp "$ROOT/Tests/fixtures/cburn.c" -o "$OUT/cburn" -lpthread || exit 1
 cc -O2 -shared -fPIC -Wall -Wextra -Werror "$ROOT/Tests/fixtures/cburn-rusage.c" -o "$OUT/libcburn-rusage.so" || exit 1
 cc -O1 -g -fno-omit-frame-pointer "$ROOT/Tests/fixtures/stress.c" -o "$OUT/stress" -lpthread || exit 1
 cc -O1 -g -fno-omit-frame-pointer -Wall -Werror "$ROOT/Tests/fixtures/exitpaths.c" -o "$OUT/exitpaths" || exit 1
@@ -928,6 +936,17 @@ for f in chrome speedscope; do
 done
 "$GSTRACE" export "$OUT/cburn.gstrace" --format collapsed -o "$OUT/cburn.folded" 2>/dev/null
 check "export collapsed has hot_inner stacks" "grep -q 'hot_outer;hot_inner ' '$OUT/cburn.folded'"
+# The documented aarch64 limit, pinned so that recovering a leaf's caller
+# (v0.1.15 A8) shows up as a failure here and the check gets rewritten.
+leaf_limit="known limit: aarch64 default build omits a leaf's immediate caller (v0.1.15 A8 flips this)"
+if [ -n "$cburn_leaf_fp" ]; then
+  cc -O0 -g "$ROOT/Tests/fixtures/cburn.c" -o "$OUT/cburn-leafdefault" -lpthread || exit 1
+  record cburn-leafdefault --instrument time-profiler --launch "$OUT/cburn-leafdefault"
+  "$GSTRACE" export "$OUT/cburn-leafdefault.gstrace" --format collapsed -o "$OUT/cburn-leafdefault.folded" 2>/dev/null
+  check "$leaf_limit" "grep -q ';hot_inner ' '$OUT/cburn-leafdefault.folded' && ! grep -q 'hot_outer;hot_inner ' '$OUT/cburn-leafdefault.folded'"
+else
+  skip "$leaf_limit: aarch64 only, where samples walk frame pointers"
+fi
 # Frames in an unexported function of a library with only .dynsym are
 # located by the nearest preceding export, marked "~" as approximate.
 for v in plain stripped; do

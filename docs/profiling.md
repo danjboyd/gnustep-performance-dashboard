@@ -25,7 +25,9 @@ Install the host libunwind runtime (`libunwind8` on Debian/Ubuntu) so launch
 recordings can unwind code without frame pointers. On aarch64 (from
 v0.1.14) samples always follow frame pointers, because libunwind is not safe
 to call from the sampling signal handler there; allocation, I/O and
-reference-count stacks still use libunwind. Attach uses kernel
+reference-count stacks still use libunwind. Build aarch64 targets with
+`-mno-omit-leaf-frame-pointer` as well, or samples in a leaf function omit
+its caller. Attach uses kernel
 frame-pointer chains: use `-fno-omit-frame-pointer` for useful callers there.
 A sample that lands while the thread is inside `malloc`, `free` or another
 allocator entry point is unwound with frame pointers instead of libunwind,

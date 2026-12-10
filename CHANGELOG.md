@@ -17,6 +17,8 @@
   follow pointer-authentication frames. aarch64 samples now walk frame
   pointers within the thread's stack. Seen once in aarch64 CI; x86_64 is
   unchanged. A suite check proves the aarch64 handler never calls libunwind.
+  A sample in an aarch64 leaf function without a frame record now omits the
+  leaf's caller; build with `-mno-omit-leaf-frame-pointer` for full stacks.
 - Recording: any GNUstep app recorded with v0.1.13 or earlier could, rarely,
   crash with SIGSEGV soon after start. The agent's Objective-C method dump
   read a method list that libobjc2's `class_addMethod` had linked in but not
