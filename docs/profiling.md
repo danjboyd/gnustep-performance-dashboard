@@ -810,3 +810,12 @@ an existing recording. Replacement requires a directory with a regular
 `TraceBundleKind` marker. Symlinks, arbitrary directories, and older bundles
 without that marker are refused. Bundles recorded before v0.1.10 have no
 marker and must be removed by hand if you intend to reuse their path.
+
+## Focused call trees
+
+`gstrace report run.gstrace calltree --focus SYM` roots the tree at the
+focused symbol and keeps its subtree (callees). With `--invert --focus SYM`,
+the tree instead roots at that symbol with its callers beneath it, including
+when the focused symbol is a leaf. Samples whose stack does not contain the
+exact symbol name are excluded. Dashboard's Focus on Symbol uses the same
+call-tree implementation and follows the selected orientation.

@@ -214,8 +214,16 @@
             idx = i;
             break;
           }
-      list = idx == NSNotFound ? nil
-        : (NSMutableArray *)[list subarrayWithRange: NSMakeRange(idx, [list count] - idx)];
+      /* list is caller-first here. Preserve the side that will descend
+         from the focused symbol after the final orientation is applied. */
+      if (idx == NSNotFound)
+        list = nil;
+      else
+        {
+          NSRange range = (_options & GSPCallTreeInvert) ? NSMakeRange(0, idx + 1)
+                                                        : NSMakeRange(idx, [list count] - idx);
+          list = (NSMutableArray *)[list subarrayWithRange: range];
+        }
     }
   if (list != nil && [_pruned count])
     for (GSPSymbol *s in list)

@@ -1041,6 +1041,47 @@ top_rows(GSPCallTree *tree)
   XCTAssertNil(child(focus.root, @"main"));
 }
 
+- (void) testCallTreeFocusKeepsCalleesOrCallersForItsOrientation
+{
+  GSPTrace *trace = [self traceFrom: [self cpuBuilder] name: @"focused-orientations" instruments: nil];
+  for (NSNumber *inverted in @[@NO, @YES])
+    {
+      GSPCallTree *tree = [GSPCallTree cpuTreeForProcess: trace.targetProcess start: 0 end: 0
+                                              threads: nil options: inverted.boolValue ? GSPCallTreeInvert : 0];
+      tree.focusSymbol = @"-[Worker run]";
+      [tree rebuild];
+      GSPCallTreeNode *run = child(tree.root, @"-[Worker run]");
+      XCTAssertNotNil(run);
+      XCTAssertEqual(tree.totalWeight, (uint64_t)4);
+      XCTAssertNil(child(tree.root, @"main"));
+      if (inverted.boolValue)
+        {
+          XCTAssertNotNil(child(run, @"main"));
+          XCTAssertNil(child(run, @"-[Worker compute]"));
+          XCTAssertNil(child(run, @"helper"));
+        }
+      else
+        {
+          XCTAssertNotNil(child(run, @"-[Worker compute]"));
+          XCTAssertNotNil(child(run, @"helper"));
+          XCTAssertNil(child(run, @"main"));
+        }
+      /* Focusing a leaf must not erase its callers in an inverted tree. */
+      tree.focusSymbol = @"-[Worker compute]";
+      [tree rebuild];
+      GSPCallTreeNode *compute = child(tree.root, @"-[Worker compute]");
+      XCTAssertEqual(tree.totalWeight, (uint64_t)3);
+      XCTAssertNotNil(compute);
+      if (inverted.boolValue)
+        XCTAssertNotNil(child(child(compute, @"-[Worker run]"), @"main"));
+      else
+        XCTAssertEqual(compute.children.count, (NSUInteger)0);
+      tree.focusSymbol = @"absent symbol";
+      [tree rebuild];
+      XCTAssertEqual(tree.totalWeight, (uint64_t)0);
+    }
+}
+
 - (void) testRecursiveTopRetainsLeafSelfWeight
 {
   TraceBuilder *builder = named_builder();
