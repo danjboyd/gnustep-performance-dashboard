@@ -566,8 +566,12 @@ Intervals use half-open windows `[begin, end)`. An allocation, CPU sample or
 event exactly at the begin belongs to the interval; one exactly at the end
 does not. The recording's final zero-duration intervals are still counted.
 `--range` clips overlapping intervals before duration statistics and work
-metrics are calculated, and reports the number clipped. `--thread` selects
-intervals by their begin thread; the own-thread CPU column uses that thread.
+metrics are calculated, and reports the number clipped. `--thread main` selects the thread marked main in the trace. Numeric IDs are
+accepted; raw names and displayed names (such as `Main Thread 42`) use an exact
+match first, then raw names use a unique case-insensitive prefix.
+Unknown or ambiguous names fail with a listing of the recorded thread IDs and
+displayed names. Repeat `--thread` for an explicit union, or use `--thread all` alone.
+`--thread` selects intervals by their begin thread; the own-thread CPU column uses that thread.
 The all-thread column continues to include other recorded threads in the
 selected intervals. Cross-thread begin/end pairs keep the begin thread as
 their owner.

@@ -1340,7 +1340,7 @@ else
 fi
 
 if python3 Tests/report-kind-checks.py >"$OUT/report-kinds.log" 2>&1; then
-  pass "report sample kinds and thread selectors"
+  pass "report sample kinds and main, numeric, exact-name and unique-prefix thread selectors"
 else
   cat "$OUT/report-kinds.log"
   fail "report sample kinds and thread selectors"

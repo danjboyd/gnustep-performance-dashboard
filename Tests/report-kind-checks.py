@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix='pd-report-kind-') as tmp:
     def emit(kind, tid, aux=0, payload=b''):
         size = (24 + len(payload) + 7) & ~7
         records.append(struct.pack('<HHIQII', kind, 0, size, 1001000000, tid, aux) + payload + bytes(size - 24 - len(payload)))
-    for tid, name in ((42, b'main'), (43, b'worker'), (44, b'worker')):
+    for tid, name in ((42, b'EventLoop'), (43, b'worker'), (44, b'workerPeer')):
         emit(2, tid, int(tid == 42), name + b'\0')
     for pc, name in ((0x1000, b'cpu_only'), (0x2000, b'wall_only'), (0x3000, b'other_worker')):
         emit(15, 0, payload=struct.pack('<Q', pc) + name + b'\0')
@@ -31,12 +31,34 @@ with tempfile.TemporaryDirectory(prefix='pd-report-kind-') as tmp:
         return p.stdout + p.stderr
     cpu = run('report', trace, 'top')
     assert 'cpu_only' in cpu and 'wall_only' not in cpu and 'other_worker' not in cpu, cpu
-    wall = run('report', trace, 'top', '--kind', 'wall', '--thread', 'worker')
+    wall = run('report', trace, 'top', '--kind', 'wall', '--thread', '43', '--thread', '44')
     assert 'wall_only' in wall and 'other_worker' in wall and 'cpu_only' not in wall, wall
     assert '90' in wall and 'sampled thread wall time' in wall, wall
     one = run('report', trace, 'top', '--kind', 'wall', '--thread', '43')
     assert 'wall_only' in one and 'other_worker' not in one, one
     assert 'other_worker' in run('report', trace, 'top', '--kind', 'wall', '--thread', 'all')
+    # Main is metadata, not a thread literally named "main".
+    assert run('report', trace, 'top', '--thread', 'main') == run('report', trace, 'top', '--thread', '42')
+    assert run('report', trace, 'top', '--thread', '00042') == run('report', trace, 'top', '--thread', '42')
+    assert run('report', trace, 'top', '--thread', 'Main Thread 42') == run('report', trace, 'top', '--thread', '42')
+    assert run('report', trace, 'top', '--thread', 'EventLoop') == run('report', trace, 'top', '--thread', '42')
+    assert run('report', trace, 'top', '--kind', 'wall', '--thread', 'workerPeer 44') == run('report', trace, 'top', '--kind', 'wall', '--thread', '44')
+    exact = run('report', trace, 'top', '--kind', 'wall', '--thread', 'worker')
+    assert 'wall_only' in exact and 'other_worker' not in exact, exact
+    prefix = run('report', trace, 'top', '--kind', 'wall', '--thread', 'WORKERP')
+    assert 'other_worker' in prefix and 'wall_only' not in prefix, prefix
+    for selector in ('no-such-thread', 'wor', '4294967296', '99999999999999999999999', ''):
+        error = run('report', trace, 'top', '--thread', selector, code=2)
+        assert 'Available threads:' in error and '42  Main Thread 42' in error, error
+        assert '43  worker 43' in error and '44  workerPeer 44' in error, error
+        if selector == 'wor': assert 'ambiguous thread selector' in error, error
+    # Duplicate exact names are ambiguous too, not an implicit union.
+    duplicate = (trace / 'events-42.bin').read_bytes().replace(
+        b'workerPeer\0', b'worker\0' + bytes(4))
+    (trace / 'events-42.bin').write_bytes(duplicate)
+    assert 'ambiguous thread selector' in run('report', trace, 'top', '--thread', 'worker', code=2)
+    # Restore the original fixture for remaining kind/weight assertions.
+    (trace / 'events-42.bin').write_bytes(header + b''.join(records))
     for kind in ('wall-blocked', 'wall-running'):
         assert 'this trace has no blocked/running flags' in run('report', trace, 'top', '--kind', kind, code=1)
     run('report', trace, 'top', '--kind', 'wat', code=2)

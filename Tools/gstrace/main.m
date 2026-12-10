@@ -94,7 +94,8 @@ usage(void)
       @"Analysis\n"
       @"  info <trace>                 (a run set lists its runs; reports show run 1, --run n another)\n"
       @"  report <trace> <calltree|top|hangs|allocations|leaks|signposts|display|logs|zombies|threads|files|network>\n"
-      @"    --run <n>  --pid <pid>  --thread <tid|name|all>  --kind <cpu|wall|wall-blocked|wall-running>\n"
+      @"    --run <n>  --pid <pid>  --thread <main|tid|name|all>  --kind <cpu|wall|wall-blocked|wall-running>\n"
+      @"      Thread names: exact raw/displayed name, then unique raw-name prefix (case-insensitive).\n"
       @"    --range <start-end seconds>\n"
       @"    --invert  --separate-threads  --hide-system  --flatten-recursion\n"
       @"    --charge-to-caller <symbol>  --prune <symbol>  --focus <symbol>\n"
@@ -1675,6 +1676,51 @@ report_threads(GSPTrace *t, GSPProcess *p)
   return 0;
 }
 
+/* Resolve against recorded thread metadata, never the numeric conversion of
+   a name. Exact names take precedence over case-insensitive prefixes. */
+static GSPThreadInfo *
+report_thread(NSString *selector, GSPProcess *process)
+{
+  NSArray *threads = [process sortedThreads];
+  NSMutableArray *matches = [NSMutableArray array];
+  if ([selector isEqual: @"main"])
+    {
+      for (GSPThreadInfo *thread in threads)
+        if (thread.isMain)
+          [matches addObject: thread];
+    }
+  else if ([selector length] > 0 && [selector rangeOfCharacterFromSet:
+             [[NSCharacterSet characterSetWithCharactersInString: @"0123456789"] invertedSet]].location == NSNotFound)
+    {
+      errno = 0;
+      unsigned long long tid = strtoull([selector UTF8String], NULL, 10);
+      if (errno != ERANGE && tid <= UINT32_MAX)
+        for (GSPThreadInfo *thread in threads)
+          if (thread.tid == tid)
+            [matches addObject: thread];
+    }
+  else
+    {
+      for (GSPThreadInfo *thread in threads)
+        if ([selector isEqual: thread.name] || [selector isEqual: thread.displayName])
+          [matches addObject: thread];
+      if ([matches count] == 0 && [selector length] > 0)
+        for (GSPThreadInfo *thread in threads)
+          if ([thread.name length] > 0 && [thread.name rangeOfString: selector
+                options: NSCaseInsensitiveSearch | NSAnchoredSearch].location == 0)
+            [matches addObject: thread];
+    }
+  if ([matches count] == 1)
+    return [matches objectAtIndex: 0];
+  NSMutableString *message = [NSMutableString stringWithFormat:
+    [matches count] > 1 ? @"ambiguous thread selector '%@'" : @"no thread matches '%@'", selector];
+  [message appendString: @"\nAvailable threads:"];
+  for (GSPThreadInfo *thread in threads)
+    [message appendFormat: @"\n  %u  %@", thread.tid, thread.displayName];
+  err(message);
+  return nil;
+}
+
 static int
 cmd_report(NSArray *args)
 {
@@ -1817,16 +1863,10 @@ cmd_report(NSArray *args)
     {
       if ([selector isEqual: @"all"]) break;
       if (!o.threads) o.threads = [NSMutableSet set];
-      BOOL found = NO;
-      for (GSPThreadInfo *thread in [p sortedThreads])
-        if ([selector isEqual: [NSString stringWithFormat: @"%u", thread.tid]]
-            || [selector isEqual: thread.name])
-          {
-            [o.threads addObject: [NSNumber numberWithUnsignedInt: thread.tid]];
-            found = YES;
-          }
-      if (!found)
-        { err([NSString stringWithFormat: @"no thread matches '%@'", selector]); return 2; }
+      GSPThreadInfo *thread = report_thread(selector, p);
+      if (thread == nil)
+        return 2;
+      [o.threads addObject: [NSNumber numberWithUnsignedInt: thread.tid]];
     }
   if (o.symbolSummary) report_symbols(p);
   if ([kind isEqual: @"calltree"])
