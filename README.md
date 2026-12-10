@@ -1,9 +1,8 @@
 # Performance Dashboard
 
-A performance analysis tool for GNUstep applications, modelled on Apple's
-Instruments: record a program, then explore where its time and memory go on a
-timeline of tracks, with call trees, allocation statistics, leak checks,
-signposts and hang detection.
+A performance analysis tool for GNUstep applications. Record a program, then
+explore where its time and memory go on a timeline of tracks, with call trees,
+allocation statistics, leak checks, signposts and hang detection.
 
 ![Time Profiler with Hangs and Points of Interest](docs/screenshots/hangs-time-profiler.png)
 
@@ -18,34 +17,40 @@ It has three parts:
   `<os/log.h>`), so applications can mark intervals that show up as Points of
   Interest.
 
-**[v0.1.4 for Debian 13 amd64](https://github.com/danjboyd/gnustep-performance-dashboard/releases/tag/v0.1.4)**
-is the Linux release documented here, for **x86_64** hosts. It adds native
-exec-wrapper recording, responsive large-trace loading, lower allocation-trace
-memory use and improved investigation-window layout. Allocation generations,
-recording comparisons, hang evidence and source navigation are included from
-v0.1.3. v0.1.1 and v0.1.2 were unpublished internal milestones.
+Download the **[latest release for Linux x86_64](https://github.com/danjboyd/gnustep-performance-dashboard/releases/latest)**
+for Debian 13 with an X11 desktop (or XWayland). The desktop AppImage is
+**x86_64 only**. Linux aarch64 has CLI/agent support from source; Windows
+recording remains experimental and Windows packages are deferred. Other
+distributions are unverified. The release page lists its tested scope,
+checksums, provenance and corresponding source. See the
+[release process](docs/release.md) and [Windows notes](docs/windows.md).
 
-Windows recording remains experimental; Windows packages are deferred.
-Other architectures and distributions are unverified. See the
-[v0.1.4 release notes](docs/releases/v0.1.4.md),
-[release process](docs/release.md), and [Windows notes](docs/windows.md).
+Alongside CPU call trees, allocation generations and recording comparisons,
+the tools provide Linux thread-state views and opt-in blocked/running wall
+attribution, signpost rollups, Display Cycle event-to-paint analysis, and
+local debug-symbol and source-line lookup. Interleaved A/B benchmarks compare
+repeatable workloads with a noise gate. The packaged app supports signed
+in-app updates through **Check for Updates…**. See
+[Profiling your app](docs/profiling.md) for the recording options and limits.
 
 ## Installing
 
-The v0.1.4 release asset is `PerformanceDashboard-0.1.4-x86_64.AppImage`.
-It bundles GNUstep and the Adwaita theme. The supported host is Debian 13
-amd64 with an X11 desktop (or XWayland); other distributions are unverified.
+Download the `PerformanceDashboard-*-x86_64.AppImage` asset from the
+[latest release](https://github.com/danjboyd/gnustep-performance-dashboard/releases/latest).
+It bundles an application-owned GNUstep runtime and the Adwaita theme.
+The supported desktop host is Debian 13 amd64 with X11 (or XWayland).
 For a minimal installation, install the desktop runtime and recording tools:
 
 ```sh
-sudo apt install libxft2 libxt6t64 libcairo2 libglib2.0-0t64 libdbus-1-3 libunwind8 binutils fonts-dejavu-core
+sudo apt install libxft2 libxt6t64 libcairo2 libglib2.0-0t64 \
+  libdbus-1-3 libunwind8 binutils fonts-dejavu-core
 ```
 
 Make the AppImage executable and run it:
 
 ```sh
-chmod +x PerformanceDashboard-0.1.4-x86_64.AppImage
-./PerformanceDashboard-0.1.4-x86_64.AppImage
+chmod +x PerformanceDashboard-*-x86_64.AppImage
+./PerformanceDashboard-*-x86_64.AppImage
 ```
 
 If FUSE is unavailable, run with `APPIMAGE_EXTRACT_AND_RUN=1` in the
@@ -67,12 +72,13 @@ while preserving the target application’s own GNUstep runtime.
 See [Profiling your app](docs/profiling.md) for compiler compatibility,
 symbols, repeatable recordings and sharing traces.
 
-## Instruments
+## Recording types
 
 | Instrument | What it records |
 |---|---|
 | Time Profiler | Call stacks of running threads, sampled every 1 ms of CPU time. Call tree with Separate by Thread, Invert Call Tree, Hide System Libraries, Flatten Recursion, Top Functions, plus charge-to-caller, prune and focus. |
 | Hangs | Main-thread wall-clock samples; finds periods of 250 ms or more when the run loop could not handle events (Microhang / Hang / Severe Hang) and the stack responsible. |
+| Display Cycle | GNUstep Linux event-to-paint latency, display passes, view drawing and invalidations, including a report of redraw storms. |
 | Points of Interest | `os_signpost` intervals and events. |
 | os_log | `os_log` messages. |
 | Allocations | Every `malloc`/`calloc`/`realloc`/`free` with its call stack; Objective-C instances are labelled with their class. Statistics (persistent / transient), allocation list, call trees, live-heap graph. |
@@ -83,7 +89,8 @@ symbols, repeatable recordings and sharing traces.
 | System Time Profiler | Attach to a running process and sample it with `perf_event`, including kernel stacks (needs the profiling helper, see below). |
 
 Templates combine them: Time Profiler, Allocations, Leaks, Zombies, Hangs,
-File Activity, Network, Logging, System Time Profiler and Blank (`gstrace list templates`).
+File Activity, Network, Logging, Display Cycle, System Time Profiler and Blank
+(`gstrace list templates`).
 
 ## Building
 
@@ -150,7 +157,9 @@ gstrace report trace.gstrace calltree --invert --hide-system --min-percent 1
 gstrace report trace.gstrace hangs --lines             # with source lines
 gstrace report trace.gstrace allocations [--by-stack --persistent]
 gstrace report trace.gstrace leaks [--by-stack] [--hide-known]
-gstrace report trace.gstrace signposts --limit 20
+gstrace report trace.gstrace signposts --rollup --exclusive
+gstrace report trace.gstrace threads                   # Linux wait/state summary
+gstrace report trace.gstrace display                   # event-to-paint and redraws
 gstrace report trace.gstrace zombies
 gstrace report trace.gstrace files [--events | --by-stack]
 gstrace report trace.gstrace network [--events]
@@ -166,6 +175,10 @@ gstrace export trace.gstrace --format collapsed --table allocations --weight cou
 gstrace export trace.gstrace --format csv --table allocations
 
 gstrace symbolicate trace.gstrace --embed   # store symbol names in the bundle
+
+# Interleave five pairs of repeatable workloads; gate CPU growth above 10%.
+gstrace bench --pairs 5 --order abba --kind cpu --fail-above 10 \
+  --output comparison -- ./baseline --vs ./candidate
 
 gstrace diff before.gstrace after.gstrace                  # CPU per function
 gstrace diff before.gstrace after.gstrace --kind allocations --fail-above 10
@@ -195,8 +208,8 @@ only when their ELF build ID matches the local image, or an ID-less image’s
 .gnu_debuglink CRC32 matches. Mismatches retain the normal fallback. No symbols are downloaded automatically.
 New Linux captures retain loaded GNU build IDs and require matching local
 images/symbols; `gstrace info` lists capture coverage and unresolved-module
-IDs. Legacy traces through v0.1.6 lack recording-time IDs, so a local match
-cannot prove their historical image paths still name the recorded bytes.
+IDs. Legacy traces through v0.1.6 lack recording-time IDs; a matching local
+path does not prove that the file still contains the recorded bytes.
 IDs identify builds; they do not supply symbols. Obtain matching debug symbols
 from the producer of that exact runtime build and verify its ID before placing
 it in a local debug root. A rebuild from the same source can have a different
