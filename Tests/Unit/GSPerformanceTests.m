@@ -1808,6 +1808,34 @@ top_rows(GSPCallTree *tree)
   XCTAssertEqual(tree.root.totalWeight, (uint64_t)72);
 }
 
+- (void) testWin32uRunLoopWaitsAreIdle
+{
+  NSArray *waits = @[@"NtUserMsgWaitForMultipleObjectsEx", @"ZwUserMsgWaitForMultipleObjectsEx",
+                    @"NtUserGetMessage", @"ZwUserGetMessage", @"NtUserWaitMessage",
+                    @"ZwUserWaitMessage", @"NtUserPeekMessage", @"ZwUserPeekMessage"];
+  for (NSString *wait in waits)
+    {
+      TraceBuilder *b = [[TraceBuilder alloc] initWithPID: 4242];
+      [b name: A_MAIN as: @"main"];
+      [b name: A_RUNLOOP as: @"-[GSRunLoopCtxtWin32 pollUntil:within:]"];
+      [b name: A_POLL as: wait];
+      [b name: A_COMPUTE as: @"dispatchEvent"];
+      [b thread: 4242 name: "main" main: YES at: b.start];
+      /* win32u is called directly; no USER32 wrapper frame survives. */
+      uint64_t idle[] = { A_POLL + 0x10, A_RUNLOOP + 0x10, A_MAIN + 0x10 };
+      uint64_t busy[] = { A_COMPUTE + 0x10, A_RUNLOOP + 0x10, A_MAIN + 0x10 };
+      [b sampleAt: b.start + MS tid: 4242 kind: GSP_SAMPLE_WALL weight: 1 frames: idle count: 3];
+      [b sampleAt: b.start + 2 * MS tid: 4242 kind: GSP_SAMPLE_WALL weight: 1 frames: busy count: 3];
+      [b end: b.start + 3 * MS];
+      GSPTrace *trace = [self traceFrom: b name: wait instruments: nil];
+      GSPHangAnalysis *analysis = [[GSPHangAnalysis alloc] initWithProcess: trace.targetProcess
+                                                                      thresholdSeconds: .25];
+      XCTAssertTrue([analysis isIdleStack: trace.targetProcess.samples[0].stack]);
+      XCTAssertFalse([analysis isIdleStack: trace.targetProcess.samples[1].stack]);
+      XCTAssertTrue(analysis.runLoopDetected);
+    }
+}
+
 - (void) testHangDetection
 {
   TraceBuilder *b = named_builder();

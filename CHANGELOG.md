@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Hang analysis recognizes direct win32u message waits as idle when their stack includes the Windows GNUstep run loop.
+
 ## 0.1.14
 
 - Thread States: waits on a condition variable or semaphore are now their
