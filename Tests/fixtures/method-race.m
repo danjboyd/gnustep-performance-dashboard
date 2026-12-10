@@ -20,6 +20,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dlfcn.h>
+#include <unistd.h>
 
 struct fixture_method { void *imp; void *selector; const char *types; };
 struct fixture_list
@@ -33,6 +35,12 @@ struct fixture_list
 /* A stale "selector": its first word is a small index, an empty slot in
    libobjc2's selector table, so sel_getName dereferences NULL.  */
 static uintptr_t stale_words[2] = { 8, 0 };
+static void phantom_method(void) { }
+/* Relocated read-only data that looks like a method list, but is not one. */
+static const struct fixture_list image_garbage = {
+  NULL, 1, sizeof(struct fixture_method),
+  {{ (void *)phantom_method, stale_words, "v16@0:8" }}
+};
 
 @interface RaceTarget : NSObject
 - (double) spin: (int)n;
@@ -54,6 +62,16 @@ main(int argc, char **argv)
   @autoreleasepool
     {
       const char *mode = argc > 1 ? argv[1] : "stale";
+      BOOL unavailable = strcmp(mode, "unavailable") == 0;
+      if (unavailable)
+        [NSThread sleepForTimeInterval: 1.2];
+      if ((strcmp(mode, "category") == 0 || unavailable)
+          && (argc < 3 || dlopen(argv[2], RTLD_NOW | RTLD_GLOBAL) == NULL))
+        { fprintf(stderr, "category load failed: %s\n", dlerror()); return 1; }
+      /* The test caller supplies a disposable copy for this mode. The image
+         stays loaded, but its ELF metadata cannot be opened by the writer. */
+      if (unavailable && unlink(argv[2]) != 0)
+        { perror("unlink fixture image"); return 1; }
       RaceTarget *t = [RaceTarget new];
       Class cls = [RaceTarget class];
       struct fixture_list **head
@@ -71,7 +89,12 @@ main(int argc, char **argv)
       list->methods[0].types = "v16@0:8";
       if (strcmp(mode, "badnext") == 0)
         list->next = (struct fixture_list *)(uintptr_t)0x10;
-      *head = list;
+      if (strcmp(mode, "imagenext") == 0)
+        {
+          list->next = (struct fixture_list *)&image_garbage;
+          printf("phantom IMP %p\n", (void *)phantom_method);
+        }
+      __atomic_store_n(head, list, __ATOMIC_RELEASE);
 
       /* A new class changes the class count, so the poll dumps.  */
       Class extra = objc_allocateClassPair([NSObject class], "RaceExtra", 0);

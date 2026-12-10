@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Method dumping validates compiler selector-table membership before naming
+  methods reached through changing runtime lists, and reports withheld names
+  when image metadata is unavailable.
+
 - Hang analysis recognizes direct win32u message waits as idle when their stack includes the Windows GNUstep run loop.
 - Reports accept `--thread main`, thread names and unique prefixes, and list
   available threads for unknown or ambiguous selectors.

@@ -70,6 +70,7 @@ $(OBJDIR)/%.o: %.c gsp_internal.h gsp_arch.h gsp_thread_states.h include/GSPerfo
 	$(CC) $(ALL_CFLAGS) -c $< -o $@
 
 $(OBJDIR)/gsp_sampler.o: gsp_build_id.h
+$(OBJDIR)/gsp_objc.o: gsp_objc_selectors.h gsp_objc_ranges.h gsp_build_id.h
 
 $(OBJDIR)/gsp_display.o $(OBJDIR)/gsp_display_hooks.o: gsp_display_api.h
 

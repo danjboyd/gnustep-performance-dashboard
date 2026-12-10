@@ -75,8 +75,14 @@ cc -shared -fPIC "$ROOT/Tests/fixtures/deniedread.c" -o "$OUT/libdeniedread.so" 
 clang $OBJCFLAGS -g -O0 -Wno-unused-but-set-variable -I"$ROOT/Runtime/include" \
   "$ROOT/Tests/fixtures/objcwork.m" -o "$OUT/objcwork" $(gnustep-config --base-libs) \
   -L"$ROOT/Runtime/obj" -lgsperf -Wl,-rpath,"$ROOT/Runtime/obj" || exit 1
-clang $OBJCFLAGS -g -O0 "$ROOT/Tests/fixtures/method-race.m" -o "$OUT/method-race" \
-  $(gnustep-config --base-libs) || exit 1
+clang $OBJCFLAGS -g -O0 -Wl,--export-dynamic "$ROOT/Tests/fixtures/method-race.m" -o "$OUT/method-race" \
+  $(gnustep-config --base-libs) -ldl || exit 1
+clang $OBJCFLAGS -g -O0 -shared -fPIC "$ROOT/Tests/fixtures/method-category.m" \
+  -o "$OUT/method-category.so" $(gnustep-config --base-libs) || exit 1
+cc -std=gnu11 -Wall -Wextra -Werror -I"$ROOT/Runtime" \
+  "$ROOT/Tests/fixtures/selector-section.c" -o "$OUT/selector-section" || exit 1
+cc -std=gnu11 -Wall -Wextra -Werror -I"$ROOT/Runtime" \
+  "$ROOT/Tests/fixtures/objc-ranges.c" -o "$OUT/objc-ranges" || exit 1
 clang $OBJCFLAGS -g -O1 -fno-omit-frame-pointer "$ROOT/Tests/fixtures/condpool.m" -o "$OUT/condpool" \
   $(gnustep-config --base-libs) || exit 1
 clang $OBJCFLAGS -O0 "$ROOT/docs/upstream-issues/jpeg_probe_leak.m" \
@@ -894,8 +900,13 @@ check "objcwork: -[Worker crunch:] is the top function" "first_row '$OUT/objcwor
 # The method dump meets a list class_addMethod has linked in but not filled
 # in (stale IMP and selector), and one whose next pointer is stale.
 echo "== Method dump while a method list changes"
-for mode in stale badnext; do
-  record method-race-$mode --instrument time-profiler --launch "$OUT/method-race" $mode
+check "selector metadata reader refuses truncated and malformed ELF" "'$OUT/selector-section'"
+check "indexed image lookup preserves overlapping and adjacent range semantics" "'$OUT/objc-ranges'"
+cp "$OUT/method-category.so" "$OUT/method-unavailable.so" || exit 1
+for mode in stale badnext imagenext category unavailable; do
+  category_image="$OUT/method-category.so"
+  [ "$mode" != unavailable ] || category_image="$OUT/method-unavailable.so"
+  record method-race-$mode --instrument time-profiler --launch "$OUT/method-race" $mode "$category_image"
   "$GSTRACE" info "$OUT/method-race-$mode.gstrace" >"$OUT/method-race-$mode.txt" 2>&1
   check "method dump survives a half-built method list ($mode)" \
     "grep -q 'method-race $mode done' '$OUT/method-race-$mode.log' && grep -q 'finished cleanly: yes' '$OUT/method-race-$mode.txt'"
@@ -904,6 +915,9 @@ check "method dump still names compiled methods" \
   "[ \$(sed -n 's/.*ObjC methods: \\([0-9]*\\).*/\\1/p' '$OUT/method-race-stale.txt') -gt 1000 ]"
 check "a stale next pointer skips the class and says so" \
   "grep -E -q 'Method names: [1-9][0-9]* class method tables changed while they were read' '$OUT/method-race-badnext.txt'"
+
+check "heap next into image data is rejected without a phantom; cross-image category retained" \
+  "python3 '$ROOT/Tests/method-dump-checks.py' '$OUT'"
 
 echo "== File Activity and Network"
 record io --template "File Activity" --instrument file-activity --instrument network \

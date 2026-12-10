@@ -107,13 +107,27 @@ libobjc2 the writer therefore walks `cls->methods` itself, using the
 gnustep-2.x ABI layout, and names only methods in lists inside a loaded
 image: what the compiler emitted, linked by the loader under its lock.
 - **Heap lists** (methods added at run time) are stepped over, never named.
-  Their headers are copied with `process_vm_readv`, which fails cleanly on a
-  bad address.
+  Their headers are copied twice with `process_vm_readv`; defined fields
+  must agree before the next link is followed, without a fixed delay.
 - **`next` pointers.** Each one must be NULL, inside an image, or a heap
   header that copies and passes bounds checks before it is followed. A
   weakly ordered CPU can show a new head before its `next`, so a class
   whose walk meets anything else is skipped, and the trace says how many
   were.
+- **Selectors.** A method's selector must be a complete, aligned entry in
+  an allocated `__objc_selectors` section of a loaded image, including a
+  different image containing a category. The writer reads bounded ELF
+  metadata once per image identity and caches the section bounds. It reads
+  immutable compiler selector fields after membership validation, checks
+  the registered-index range, and bounds types and names by their loaded
+  image segments. Names outside images use a fault-safe bounded copy.
+  The writer indexes ranges when the loader's image set changes; overlapping
+  ranges retain the previous lookup's selection order. An image
+  with unavailable section metadata produces `N method names withheld:
+  selector table unavailable for <image>` in `gstrace info`. Unreadable,
+  deleted or section-table-free image files therefore lose method names
+  explicitly; there is no fallback to treating arbitrary image data as a
+  selector. Rejected entries retain the partial-method-table diagnostic.
 - **Runtime-made classes** (`objc_allocateClassPair`) are skipped.
 - **Residual: an image unloaded mid-walk.** The image ranges are taken with
   `dl_iterate_phdr` at the start of each walk. A `dlclose` between that and
