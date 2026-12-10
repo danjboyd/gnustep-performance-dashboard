@@ -93,6 +93,9 @@ check_invalid_ip_fallback(void)
   unw_step_fn = unexpected_step;
   unsigned count = gsp_unwind_signal(&thread, &uc, frames, 3);
   uint64_t fallbacks = atomic_load(&invalid_ip_fallbacks);
+#if GSP_SIGNAL_LIBUNWIND
+  /* libunwind reports an IP outside every image: the sample falls back to
+     frame pointers and the fallback is counted. */
   if (count != 2 || fake_init_calls != 1 || fallbacks != 1 || thread.in_unwind)
     fprintf(stderr, "invalid-IP fixture: frames=%u init_calls=%u counter=%llu "
             "in_unwind=%d loader_busy=%d r_state=%d\n", count, fake_init_calls,
@@ -107,6 +110,22 @@ check_invalid_ip_fallback(void)
   assert(strstr(last_diagnostic, "fallbacks: 1 "));
   have_libunwind = false;
   puts("PASS executable image ranges, interrupted publication, invalid-IP fallback and trace counter");
+#else
+  /* The AArch64 policy: even with libunwind loaded, a signal-context sample
+     never calls it. The bounded frame-pointer walk gives the PC and the
+     record's return address, and nothing is counted as a fallback. */
+  if (count < 2 || fake_init_calls != 0 || fallbacks != 0 || thread.in_unwind)
+    fprintf(stderr, "frame-pointer policy fixture: frames=%u init_calls=%u counter=%llu "
+            "in_unwind=%d\n", count, fake_init_calls, (unsigned long long)fallbacks,
+            thread.in_unwind);
+  assert(count >= 2);
+  assert(frames[0] == 0x12345000 && frames[1] == 0x12345000);
+  assert(fake_init_calls == 0);
+  assert(fallbacks == 0);
+  assert(!thread.in_unwind);
+  have_libunwind = false;
+  puts("PASS executable image ranges, interrupted publication, and signal samples that never call libunwind");
+#endif
 }
 
 static __thread uintptr_t tls_marker;
