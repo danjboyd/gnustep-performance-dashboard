@@ -90,11 +90,29 @@ v0.1.13 record is restored to the bytes released at the v0.1.13 tag, and a test
 pins it by SHA-256 with v0.1.7 through v0.1.12's. See the
 [v0.1.14 release notes](releases/v0.1.14.md) for feature scope and limitations.
 
-A push to a `release/**` branch also runs the aarch64 recording stress
-(`.github/workflows/aarch64-stress.yml`): 200 recordings of httpish with the
-pre-fix agent and 200 with the release's agent, on the native ARM runner. It
-does not gate Release. Its after-arm result is recorded in the release ledger,
-and the job fails only when that arm has a failed capture.
+### aarch64 recording stress before publication
+
+Run [aarch64-stress.yml](../.github/workflows/aarch64-stress.yml) on demand
+with `workflow_dispatch` and before each release, under the release's approved
+dispatch scope. Select the candidate release ref, set `runs` to `200`, and set
+`before_ref` to that release's pre-fix commit. A push to `release/**` also
+starts the workflow automatically. An automatic run on the exact candidate
+can supply the before-release evidence; record which run was used.
+
+For each release, update both the workflow's `before_ref` input default and
+its push-event `BEFORE_REF` fallback to the selected pre-fix commit. Keep
+release-version literals out of workflow comments. The workflow records 200
+httpish captures per arm on the native ARM runner, preserving failed captures
+and crash backtraces. Its after arm must have zero failed captures; the
+before arm is the control. The workflow is separate from the Release job,
+so check and record its result explicitly before publication.
+
+In the release ledger, record the run ID, exact before/after commit SHAs and
+failed/attempted counts as `before N/200` and `after N/200`, with links to the
+summary and any crash evidence. The v0.1.14 evidence on `bc72055` was
+`before 6/200` → `after 0/200`. Keep unsuccessful runs in the ledger when a
+later candidate is measured; the recorded result belongs to its exact SHA.
+
 
 The v0.1.8 welcome-window work adds the pinned `gnustep-trellis` checkout from
 `packaging/release-inputs.json`. `package-build.sh` builds it separately with
