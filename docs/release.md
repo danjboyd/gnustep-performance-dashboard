@@ -151,7 +151,9 @@ scripts/package-linux.sh --release --version 0.1.0-rc1
 ```
 
 The first command requires tools-xctest, Xvfb, xdotool, ImageMagick,
-Adwaita and Sombre, and rejects skipped checks. Packaging additionally needs
+Adwaita and Sombre, and rejects skipped checks. Checks that do not apply to
+the current architecture print informational `n/a` lines, which the gate
+ignores; counted skips fail it. Packaging additionally needs
 PowerShell 7, squashfs-tools, desktop-file-utils and a gnustep-cli-new install
 (`GNUSTEP_CLI_ROOT`, default `~/.local/share/gnustep-cli`).
 
