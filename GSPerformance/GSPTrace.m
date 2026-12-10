@@ -163,7 +163,7 @@ typedef struct pending_ref
 
   int _pid, _ppid;
   NSString *_exe;
-  GSPTime _start, _end;
+  GSPTime _start, _end, _startRealtime;
   BOOL _clean, _fromPerf, _allocatorFallbackRecorded;
   NSUInteger _signalSampleCount, _allocatorFallbackSampleCount;
   uint32_t _interval, _wallInterval;
@@ -220,6 +220,7 @@ typedef struct pending_ref
 - (int) ppid { return _ppid; }
 - (NSString *) executablePath { return _exe; }
 - (GSPTime) startTime { return _start; }
+- (GSPTime) startRealtimeTime { return _startRealtime; }
 - (GSPTime) endTime { return _end; }
 - (BOOL) finishedCleanly { return _clean; }
 - (BOOL) fromPerf { return _fromPerf; }
@@ -1161,6 +1162,7 @@ compare_raw_signposts(const void *a, const void *b)
       _pid = (int)h->pid;
       _ppid = (int)h->ppid;
       _start = h->start_ns;
+      _startRealtime = h->start_realtime_ns;
       _end = h->start_ns;
       _interval = h->sample_interval_us;
       _wallInterval = h->wall_interval_us;

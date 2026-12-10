@@ -2,11 +2,13 @@
 
 ## Unreleased
 
+- Hang analysis recognizes direct win32u message waits as idle when their stack includes the Windows GNUstep run loop.
 - Reports accept `--thread main`, thread names and unique prefixes, and list
   available threads for unknown or ambiguous selectors.
 - Call trees focused with `--focus` and `--invert` retain the focused symbol
   and its callers.
-- Hang analysis recognizes direct win32u message waits as idle when their stack includes the Windows GNUstep run loop.
+- `gstrace info` and JSON summaries expose each process's recorded monotonic
+  and real-time clock origins in nanoseconds.
 
 ## 0.1.14
 

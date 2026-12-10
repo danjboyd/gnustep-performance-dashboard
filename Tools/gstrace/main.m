@@ -948,6 +948,8 @@ cmd_info(NSArray *args)
           cpu += p.samples[i].weight;
       out([NSString stringWithFormat: @"\nProcess %d%@: %@\n", p.pid,
            p == t.targetProcess ? @" (target)" : @"", p.executablePath]);
+      out([NSString stringWithFormat: @"  start_ns: %llu\n  start_realtime_ns: %llu\n",
+           (unsigned long long)p.startTime, (unsigned long long)p.startRealtimeTime]);
       out([NSString stringWithFormat: @"  finished cleanly: %@\n", p.finishedCleanly ? @"yes" : @"no"]);
       for (NSString *message in p.diagnostics)
         out([NSString stringWithFormat: @"  Warning: %@\n", message]);

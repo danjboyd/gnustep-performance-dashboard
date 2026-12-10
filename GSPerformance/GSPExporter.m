@@ -266,6 +266,8 @@ has_frames(GSPProcess *p, uint32_t stack)
   [d setObject: [NSNumber numberWithDouble: trace.duration] forKey: @"duration"];
   [d setObject: [NSNumber numberWithInt: p.pid] forKey: @"pid"];
   [d setObject: p.executablePath ?: @"" forKey: @"executable"];
+  [d setObject: [NSNumber numberWithUnsignedLongLong: p.startTime] forKey: @"start_ns"];
+  [d setObject: [NSNumber numberWithUnsignedLongLong: p.startRealtimeTime] forKey: @"start_realtime_ns"];
   [d setObject: [NSNumber numberWithBool: p.finishedCleanly] forKey: @"finishedCleanly"];
   [d setObject: [trace qualityWarningsIncludingIncomplete: YES] forKey: @"warnings"];
   [d setObject: [NSNumber numberWithBool: p.leakScanUnavailable] forKey: @"leakScanUnavailable"];

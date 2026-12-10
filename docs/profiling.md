@@ -494,6 +494,18 @@ case-insensitive prefix. Unknown or ambiguous selectors fail with a listing
 of every recorded thread ID and displayed name. Repeat `--thread` for an
 explicit union, or use `--thread all` alone.
 
+## Convert clock checkpoints to trace ranges
+
+`gstrace info trace.gstrace` prints each process's recorded `start_ns`
+(CLOCK_MONOTONIC) and `start_realtime_ns` (CLOCK_REALTIME) header values.
+`gstrace export trace.gstrace --format json` includes the same integer fields
+for the selected process. For a single-process trace, origin = `start_ns`:
+a CLOCK_MONOTONIC checkpoint `t` becomes `seconds = (t - start_ns) / 1e9`
+for `--range`. In a multi-process trace, ranges are relative to the earliest
+`start_ns` among all recorded processes. Real-time origins are for wall-clock
+correlation; do not subtract one from a monotonic checkpoint.
+
+
 ## Measure phases with signposts
 
 Give phases stable names so recordings can be compared across builds. A

@@ -896,6 +896,31 @@ top_rows(GSPCallTree *tree)
   XCTAssertEqualWithAccuracy(t.duration, 0.05, 0.0001);
 }
 
+- (void) testSummaryPreservesRecordedClockOrigins
+{
+  TraceBuilder *b = [self cpuBuilder];
+  [b end: b.start + 80 * MS];
+  GSPTrace *trace = [self traceFrom: b name: @"clock-origins" instruments: nil];
+  NSString *stream = trace.targetProcess.streamPath;
+  NSMutableData *data = [NSMutableData dataWithContentsOfFile: stream];
+  gsp_file_header *header = [data mutableBytes];
+  const uint64_t realtime = 1796923722123456789ull;
+  header->start_realtime_ns = realtime;
+  XCTAssertTrue([data writeToFile: stream atomically: YES]);
+  trace = [GSPTrace traceWithPath: trace.path error: NULL];
+  GSPProcess *process = trace.targetProcess;
+  XCTAssertEqual(process.startTime, b.start);
+  XCTAssertEqual(process.startRealtimeTime, realtime);
+  NSDictionary *summary = [GSPExporter summaryOfTrace: trace process: process];
+  XCTAssertEqual([[summary objectForKey: @"start_ns"] unsignedLongLongValue], b.start);
+  XCTAssertEqual([[summary objectForKey: @"start_realtime_ns"] unsignedLongLongValue], realtime);
+  /* The wire value must stay an integer, including digits beyond double precision. */
+  NSData *json = [GSPExporter exportTrace: trace process: process
+    format: @"json" table: nil error: NULL];
+  NSString *encoded = [[NSString alloc] initWithData: json encoding: NSUTF8StringEncoding];
+  XCTAssertTrue([encoded rangeOfString: @"1796923722123456789"].location != NSNotFound);
+}
+
 - (void) testUnavailableScanAndRecordingWarnings
 {
   TraceBuilder *b = [self cpuBuilder];

@@ -157,7 +157,8 @@ typedef struct GSPIOEvent
 @property (nonatomic, readonly) int pid;
 @property (nonatomic, readonly) int ppid;
 @property (nonatomic, readonly, copy) NSString *executablePath;
-@property (nonatomic, readonly) GSPTime startTime;
+@property (nonatomic, readonly) GSPTime startTime;  /* header start_ns */
+@property (nonatomic, readonly) GSPTime startRealtimeTime; /* header start_realtime_ns */
 @property (nonatomic, readonly) GSPTime endTime;
 @property (nonatomic, readonly) BOOL finishedCleanly;
 @property (nonatomic, readonly) BOOL fromPerf;
