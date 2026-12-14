@@ -12,6 +12,11 @@
 - Method dumping validates compiler selector-table membership before naming
   methods reached through changing runtime lists, and reports withheld names
   when image metadata is unavailable.
+- aarch64 samples recover a leaf's immediate caller: a sample in a leaf
+  function without a frame record (the default build) takes the caller from
+  the link register, so `-mno-omit-leaf-frame-pointer` is no longer needed.
+  When the link register is stale (the function has already made a call),
+  readers drop that frame. `gstrace info` counts both.
 
 ## 0.1.14
 

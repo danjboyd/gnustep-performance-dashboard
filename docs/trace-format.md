@@ -224,3 +224,16 @@ sample interrupted the allocator and was walked with frame pointers instead
 of libunwind. With the stream bit, a missing flag means no fallback and the
 count is known (including zero); without it, older readers and traces leave
 the count unrecorded.
+
+From v0.1.15 AArch64 agents set `GSP_STREAM_LR_CALLER` (bit 6): SAMPLE records
+may then carry `GSP_FRAMES_LR_CALLER` (flag 8), meaning frame 1 is the
+interrupted function's link register (PAC-stripped), not a frame-record
+return slot. It recovers the caller of a leaf that has no frame record. LR is
+emitted only when the x29 record was validated (aligned and inside the
+thread's known stack) and LR differs from that record's return slot; with
+unknown stack bounds or an invalid x29 the sample keeps only its PC, as
+before. A function that has made a call since its prologue leaves LR pointing
+into itself, so readers drop frame 1 when frames 0 and 1 resolve to the same
+function (same image and symbol start) and keep both otherwise, including
+when either frame is unresolved. x86_64 agents set neither bit. Older readers
+ignore both and show the LR frame as an ordinary caller.

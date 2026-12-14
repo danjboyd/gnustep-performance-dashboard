@@ -11,7 +11,20 @@ also remain heuristic.
 
 The frame-pointer fallback uses the AAPCS64 two-word record: previous frame
 pointer followed by saved LR. As on x86_64, targets need frame pointers for
-this fallback. The walker strips instruction PAC bits from frame records and the initial
+this fallback. A leaf function built without a frame record (the default)
+leaves its return address only in LR; from v0.1.15 signal samples take that
+leaf's caller from LR (see `GSP_FRAMES_LR_CALLER` in
+[trace-format.md](trace-format.md)).
+
+Linux perf's arm64 `--call-graph=fp` recovers the same frame differently:
+with LR among the sampled user registers it unwinds two frames from the
+sampled registers with DWARF CFI after the fact, and inserts the caller unless
+it equals the sampled PC. CFI cannot run in the agent's signal handler (the
+reason v0.1.14 stopped calling libunwind there), so the agent inserts LR only
+when it differs from the validated x29 record's return slot, and the reader
+drops a stale LR that resolves into the sampled function itself. This
+comparison is from perf's source (`tools/perf/util/arm64-frame-pointer-unwind-support.c`
+and `machine.c`), not from running perf on the same fixture. The walker strips instruction PAC bits from frame records and the initial
 return address with XPACLRI (HINT #7) on X30. This is signal-safe and becomes
 a NOP on CPUs without PAC; it does not mask to an assumed VA width. The native
 fixture tests a fake frame with a high PAC bit on CPUs advertising HWCAP_PACA,
