@@ -166,6 +166,14 @@ typedef struct pending_ref
   GSPTime _start, _end, _startRealtime;
   BOOL _clean, _fromPerf, _allocatorFallbackRecorded;
   NSUInteger _signalSampleCount, _allocatorFallbackSampleCount;
+  /* AArch64 LR leaf callers (GSP_FRAMES_LR_CALLER): samples flagged, and the
+     fold that drops a stale LR frame. _lrRaw holds each folded sample's
+     original stack (UINT32_MAX = untouched), indexed like _samples, which
+     only resolve reorders: resolve restores the raw stacks first. */
+  BOOL _lrCallerRecorded, _lrFoldReady, _lrFolding;
+  NSUInteger _lrCallerSampleCount, _lrFoldedStackCount, _lrFoldedSampleCount;
+  uint32_t *_lrRaw;
+  NSUInteger _lrRawCount;
   uint32_t _interval, _wallInterval;
   uint64_t _dropped;
   NSMutableArray *_diagnostics;
@@ -204,6 +212,7 @@ typedef struct pending_ref
 {
   free(_agentStacks);
   free(_samples);
+  free(_lrRaw);
   free(_sampleMetadata);
   free(_blocked);
   free(_threadStates);
@@ -226,6 +235,10 @@ typedef struct pending_ref
 - (BOOL) fromPerf { return _fromPerf; }
 - (BOOL) blockedWallSamplesEnabled { return _blockedEnabled; }
 - (BOOL) allocatorFallbackRecorded { return _allocatorFallbackRecorded; }
+- (BOOL) leafCallerRecorded { return _lrCallerRecorded; }
+- (NSUInteger) leafCallerSampleCount { return _lrCallerSampleCount; }
+- (NSUInteger) foldedLeafCallerStackCount { [self foldLeafCallers]; return _lrFoldedStackCount; }
+- (NSUInteger) foldedLeafCallerSampleCount { [self foldLeafCallers]; return _lrFoldedSampleCount; }
 - (NSUInteger) signalSampleCount { return _signalSampleCount; }
 - (NSUInteger) allocatorFallbackSampleCount { return _allocatorFallbackSampleCount; }
 - (uint32_t) sampleIntervalMicroseconds { return _interval; }
@@ -250,7 +263,101 @@ typedef struct pending_ref
 - (NSArray *) zombies { return _zombies; }
 - (NSDictionary *) methodNames { return _methods; }
 - (GSPStackTable *) stacks { return _stacks; }
-- (const GSPSample *) samples { return _samples; }
+- (const GSPSample *) samples { [self foldLeafCallers]; return _samples; }
+
+/* Same image and symbol start, both known: frame 0 as an exact PC, frame 1
+   as a return address. Anything unresolved keeps both frames. */
+static BOOL
+same_known_function(GSPSymbol *a, GSPSymbol *b)
+{
+  return a != nil && b != nil && !a.isUnknown && !b.isUnknown
+    && a.start != 0 && a.start == b.start
+    && a.imagePath != nil && [a.imagePath isEqualToString: b.imagePath];
+}
+
+/* An AArch64 sample whose frame 1 came from LR (GSP_FRAMES_LR_CALLER) keeps
+   it only when it lies outside frame 0's function: a function that has made
+   a call since its prologue leaves LR pointing into itself. Lazy and
+   idempotent; runs before any consumer reads sample stacks (the samples and
+   symbolicator accessors), decides once per distinct flagged stack, and is
+   redone after resolve, whose new symbolicator may resolve more frames. The
+   raw flagged stacks stay in the table; the sample keeps its flag. */
+- (void) foldLeafCallers
+{
+  if (_lrFoldReady || _lrFolding)
+    return;
+  _lrFoldReady = YES;
+  if (_lrCallerSampleCount == 0)
+    return;
+  _lrFolding = YES;
+  if (_symbolicator == nil)
+    _symbolicator = [[GSPSymbolicator alloc] initWithProcess: self];
+  GSPSymbolicator *sym = _symbolicator;
+  NSMutableDictionary *decided = [NSMutableDictionary dictionary];
+  NSMutableSet *folded = [NSMutableSet set];
+  free(_lrRaw);
+  _lrRaw = NULL;
+  _lrRawCount = 0;
+  _lrFoldedSampleCount = 0;
+  for (NSUInteger i = 0; i < _sampleCount; i++)
+    {
+      GSPSample *s = &_samples[i];
+      if (s->kind == GSP_SAMPLE_BLOCKED || !(s->reserved & GSP_FRAMES_LR_CALLER))
+        continue;
+      NSNumber *key = [NSNumber numberWithUnsignedInt: s->stack];
+      NSNumber *result = [decided objectForKey: key];
+      if (result == nil)
+        {
+          NSUInteger n = 0;
+          const uint64_t *f = [_stacks framesForStack: s->stack count: &n];
+          uint32_t to = s->stack;
+          /* Drop exactly frame 1, never truncate: parsed stacks hold at
+             most 256 frames, but a longer one is left unfolded. */
+          if (f != NULL && n >= 2 && n <= 256
+              && same_known_function([sym symbolForFrame: f[0] index: 0],
+                                     [sym symbolForFrame: f[1] index: 1]))
+            {
+              uint64_t copy[256];
+              NSUInteger m = 0;
+              for (NSUInteger j = 0; j < n; j++)
+                if (j != 1)
+                  copy[m++] = f[j];
+              to = [_stacks internFrames: copy count: m];
+            }
+          result = [NSNumber numberWithUnsignedInt: to];
+          [decided setObject: result forKey: key];
+        }
+      uint32_t to = [result unsignedIntValue];
+      if (to == s->stack)
+        continue;
+      if (_lrRaw == NULL)
+        {
+          _lrRaw = malloc(_sampleCount * sizeof(uint32_t));
+          if (_lrRaw == NULL)
+            break;
+          memset(_lrRaw, 0xff, _sampleCount * sizeof(uint32_t));
+          _lrRawCount = _sampleCount;
+        }
+      [folded addObject: key];
+      _lrRaw[i] = s->stack;
+      s->stack = to;
+      _lrFoldedSampleCount++;
+    }
+  _lrFoldedStackCount = [folded count];
+  _lrFolding = NO;
+}
+
+- (void) restoreLeafCallers
+{
+  for (NSUInteger i = 0; i < _lrRawCount && i < _sampleCount; i++)
+    if (_lrRaw[i] != UINT32_MAX)
+      _samples[i].stack = _lrRaw[i];
+  free(_lrRaw);
+  _lrRaw = NULL;
+  _lrRawCount = 0;
+  _lrFoldedStackCount = _lrFoldedSampleCount = 0;
+  _lrFoldReady = NO;
+}
 - (GSPSampleMetadata) metadataForSample: (const GSPSample *)sample
 {
   if (sample->kind == GSP_SAMPLE_BLOCKED)
@@ -272,6 +379,7 @@ typedef struct pending_ref
 {
   if (_symbolicator == nil)
     _symbolicator = [[GSPSymbolicator alloc] initWithProcess: self];
+  [self foldLeafCallers];
   return _symbolicator;
 }
 
@@ -512,10 +620,20 @@ payload_string(const uint8_t *p, size_t max)
               s->stack = local;
               s->kind = (uint16_t)r->aux;
               s->weight = fp->weight ? fp->weight : 1;
-              s->reserved = r->flags;
+              /* The one gate for LR leaf callers: flag 8 counts, and the
+                 reader folds it, only in a stream that declares it. */
+              uint32_t flags = r->flags;
+              if (!_lrCallerRecorded)
+                flags &= ~(uint32_t)GSP_FRAMES_LR_CALLER;
+              s->reserved = flags;
               _signalSampleCount++;
               if (r->flags & GSP_FRAMES_FP_FALLBACK)
                 _allocatorFallbackSampleCount++;
+              if (flags & GSP_FRAMES_LR_CALLER)
+                {
+                  _lrCallerSampleCount++;
+                  _lrFoldReady = NO;
+                }
               [self threadFor: r->tid time: r->time];
               _samplesSorted = NO;
             }
@@ -808,6 +926,10 @@ compare_refs(const void *a, const void *b)
 {
   NSUInteger keep = 0;
 
+  /* Samples are about to be extended and re-sorted: put back raw LR stacks
+     while _lrRaw still matches their order; the next access folds again. */
+  [self restoreLeafCallers];
+
   /* Blocked records reference cached agent stack IDs. Defer unresolved
      definitions without keeping indices into the sample array (which sorts). */
   NSUInteger blockedKeep = 0;
@@ -989,6 +1111,7 @@ compare_refs(const void *a, const void *b)
       : (a.start > b.start ? NSOrderedDescending : NSOrderedSame);
   }];
   [_symbolicator invalidate];
+  _lrFoldReady = NO;
 }
 
 static int
@@ -1170,6 +1293,7 @@ compare_raw_signposts(const void *a, const void *b)
         ? h->thread_state_interval_us : 0;
       _fromPerf = (h->flags & GSP_STREAM_FROM_PERF) != 0;
       _allocatorFallbackRecorded = (h->flags & GSP_STREAM_ALLOCATOR_FALLBACK) != 0;
+      _lrCallerRecorded = (h->flags & GSP_STREAM_LR_CALLER) != 0;
       _blockedEnabled = (h->flags & GSP_STREAM_BLOCKED_STACKS) != 0;
       _blockedBudgetRecorded = _blockedEnabled && h->header_size >= sizeof(gsp_file_header)
         && (h->flags & GSP_STREAM_BLOCKED_BUDGET) != 0;

@@ -169,6 +169,13 @@ typedef struct GSPIOEvent
 @property (nonatomic, readonly) BOOL allocatorFallbackRecorded;
 @property (nonatomic, readonly) NSUInteger signalSampleCount;
 @property (nonatomic, readonly) NSUInteger allocatorFallbackSampleCount;
+/* AArch64 agents (v0.1.15) record a frameless leaf's caller from LR and flag
+   the sample (GSP_FRAMES_LR_CALLER). Readers drop that frame when it lies in
+   the sample's own function (a stale LR); the folded counts say how often. */
+@property (nonatomic, readonly) BOOL leafCallerRecorded;
+@property (nonatomic, readonly) NSUInteger leafCallerSampleCount;
+@property (nonatomic, readonly) NSUInteger foldedLeafCallerStackCount;
+@property (nonatomic, readonly) NSUInteger foldedLeafCallerSampleCount;
 @property (nonatomic, readonly) uint32_t sampleIntervalMicroseconds;
 @property (nonatomic, readonly) uint32_t wallIntervalMicroseconds;
 @property (nonatomic, readonly) BOOL blockedUnwindBudgetRecorded;

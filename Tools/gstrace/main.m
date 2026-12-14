@@ -958,6 +958,12 @@ cmd_info(NSArray *args)
                @"  allocator frame-pointer fallbacks: %lu of %lu signal samples\n",
              (unsigned long)p.allocatorFallbackSampleCount,
              (unsigned long)p.signalSampleCount]);
+      if (p.leafCallerRecorded || p.leafCallerSampleCount)
+        out([NSString stringWithFormat:
+               @"  leaf callers from LR: %lu samples; folded as same-function: %lu stacks, %lu samples\n",
+             (unsigned long)p.leafCallerSampleCount,
+             (unsigned long)p.foldedLeafCallerStackCount,
+             (unsigned long)p.foldedLeafCallerSampleCount]);
       out([NSString stringWithFormat: @"  threads: %lu  images: %lu  stacks: %lu\n",
            (unsigned long)[p.threads count], (unsigned long)[p.images count],
            (unsigned long)[p.stacks count]]);
