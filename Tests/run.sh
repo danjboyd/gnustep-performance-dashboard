@@ -162,7 +162,12 @@ else
   fail "agent: AArch64 signal-context samples can call libunwind (see above)"
 fi
 
-echo "== Crash evidence for a long target path"
+echo "== Stress timeout and crash evidence"
+if python3 "$ROOT/Tests/stress-record-checks.py"; then
+  pass "stress timeout preserves diagnostics and continues both arms"
+else
+  fail "stress timeout preserves diagnostics and continues both arms"
+fi
 if python3 "$ROOT/Tests/crash-evidence-checks.py"; then
   pass "crash evidence: a target path over 80 bytes is named and symbolized"
 else
