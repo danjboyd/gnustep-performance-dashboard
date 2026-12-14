@@ -59,6 +59,8 @@ _Static_assert(ATOMIC_LONG_LOCK_FREE == 2,
 static _Atomic unsigned long allocator_fallbacks;
 /* Set by gsp_unwind_signal for the sample it just walked. */
 GSP_TLS volatile sig_atomic_t gsp_unwind_alloc_fallback;
+/* Set by gsp_unwind_signal when frame 1 of that sample came from LR. */
+GSP_TLS volatile sig_atomic_t gsp_unwind_lr_frame;
 
 #if defined(__aarch64__) || defined(GSP_TEST_VALIDATE_IP)
 #define GSP_VALIDATE_IP 1
@@ -258,15 +260,12 @@ in_stack(gsp_thread *t, uintptr_t p, uintptr_t sp)
   return p >= sp && p - sp < (64u << 20);
 }
 
+/* Follow the frame-record chain from fp, appending return addresses after
+   the n frames already in frames.  */
 static unsigned
-walk_frame_pointers(gsp_thread *t, uintptr_t pc, uintptr_t fp, uintptr_t sp,
-                    uint64_t *frames, unsigned max)
+walk_chain(gsp_thread *t, uintptr_t fp, uintptr_t sp, uint64_t *frames,
+           unsigned n, unsigned max)
 {
-  unsigned n = 0;
-
-  if (max == 0)
-    return 0;
-  frames[n++] = gsp_strip_return_address(pc);
   while (n < max && (fp & 7) == 0 && in_stack(t, fp, sp))
     {
       /* AAPCS64 and x86_64 both store [previous FP, return address]. */
@@ -283,6 +282,45 @@ walk_frame_pointers(gsp_thread *t, uintptr_t pc, uintptr_t fp, uintptr_t sp,
   return n;
 }
 
+static unsigned
+walk_frame_pointers(gsp_thread *t, uintptr_t pc, uintptr_t fp, uintptr_t sp,
+                    uint64_t *frames, unsigned max)
+{
+  if (max == 0)
+    return 0;
+  frames[0] = gsp_strip_return_address(pc);
+  return walk_chain(t, fp, sp, frames, 1, max);
+}
+
+#if defined(__aarch64__)
+/* A sample in a leaf built without a frame record (the AArch64 default)
+   finds x29 still pointing at the caller's record, so the walk would go
+   straight from the leaf to the caller's caller: the leaf's own return
+   address is only in LR.  Emit LR as frame 1 when it is a plausible return
+   address that the x29 record does not already hold.  LR is a register: no
+   memory read beyond the record the walk checks anyway.  In a function that
+   has made a call since its prologue, LR is stale and points into that same
+   function; GSP_FRAMES_LR_CALLER lets readers drop such a frame.  */
+static unsigned
+walk_frame_pointers_lr(gsp_thread *t, uintptr_t pc, uintptr_t lr,
+                       uintptr_t fp, uintptr_t sp, uint64_t *frames,
+                       unsigned max)
+{
+  if (max == 0)
+    return 0;
+  frames[0] = gsp_strip_return_address(pc);
+  lr = gsp_strip_return_address(lr);
+  if (max > 1 && lr >= 4096 && (fp & 7) == 0 && in_stack(t, fp, sp)
+      && lr != gsp_strip_return_address(((uintptr_t *)fp)[1]))
+    {
+      frames[1] = lr;
+      gsp_unwind_lr_frame = 1;
+      return walk_chain(t, fp, sp, frames, 2, max);
+    }
+  return walk_chain(t, fp, sp, frames, 1, max);
+}
+#endif
+
 unsigned
 gsp_unwind_signal(gsp_thread *t, void *ucontext, uint64_t *frames,
                   unsigned max)
@@ -293,6 +331,7 @@ gsp_unwind_signal(gsp_thread *t, void *ucontext, uint64_t *frames,
   uintptr_t sp = (uintptr_t)GSP_CONTEXT_SP(uc);
 
   gsp_unwind_alloc_fallback = 0;
+  gsp_unwind_lr_frame = 0;
   if (max == 0)
     return 0;
 #if !GSP_SIGNAL_LIBUNWIND
@@ -354,7 +393,12 @@ gsp_unwind_signal(gsp_thread *t, void *ucontext, uint64_t *frames,
         return n;
     }
 #endif
+#if defined(__aarch64__)
+  return walk_frame_pointers_lr(t, pc, (uintptr_t)GSP_CONTEXT_REGS(uc)[30],
+                                fp, sp, frames, max);
+#else
   return walk_frame_pointers(t, pc, fp, sp, frames, max);
+#endif
 }
 
 /* Unwind the calling thread, dropping the agent's own frames.  */

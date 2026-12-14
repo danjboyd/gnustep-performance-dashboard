@@ -55,7 +55,8 @@ enum
   GSP_STREAM_KERNEL_FRAMES = 1 << 2, /* samples may contain kernel frames */
   GSP_STREAM_BLOCKED_STACKS = 1 << 3, /* blocked wall samples, including partial leaves */
   GSP_STREAM_BLOCKED_BUDGET = 1 << 4, /* header budget is recorded, including zero */
-  GSP_STREAM_ALLOCATOR_FALLBACK = 1 << 5 /* SAMPLE records may set GSP_FRAMES_FP_FALLBACK */
+  GSP_STREAM_ALLOCATOR_FALLBACK = 1 << 5, /* SAMPLE records may set GSP_FRAMES_FP_FALLBACK */
+  GSP_STREAM_LR_CALLER = 1 << 6 /* SAMPLE records may set GSP_FRAMES_LR_CALLER */
 };
 
 typedef struct gsp_record
@@ -161,12 +162,17 @@ typedef struct gsp_blocked_payload
 
 /* FP_FALLBACK (v0.1.10): a signal sample that interrupted the allocator, so
    DWARF unwinding was skipped for the frame-pointer walk. Streams that can
-   set it carry GSP_STREAM_ALLOCATOR_FALLBACK. */
+   set it carry GSP_STREAM_ALLOCATOR_FALLBACK.
+   LR_CALLER (v0.1.15): an AArch64 frame-pointer sample whose frame 1 is the
+   interrupted function's link register, not a frame-record return slot.
+   Readers drop that frame when it lies in frame 0's own function. Streams
+   that can set it carry GSP_STREAM_LR_CALLER. */
 enum
 {
   GSP_FRAMES_TRUNCATED = 1,
   GSP_FRAMES_KERNEL_SPLIT = 2,
-  GSP_FRAMES_FP_FALLBACK = 4
+  GSP_FRAMES_FP_FALLBACK = 4,
+  GSP_FRAMES_LR_CALLER = 8
 };
 
 enum { GSP_RC_RETAIN = 1, GSP_RC_RELEASE = 2, GSP_RC_AUTORELEASE = 3 };
