@@ -218,6 +218,11 @@ jobs:
             Tests/out/signpost-abs-floor/**/*.plist
             Tests/out/signpost-abs-floor/**/*.txt
             Tests/out/signpost-abs-floor/**/*.err
+            Tests/out/repeat-noise/**/*.log
+            Tests/out/repeat-noise/**/*.txt
+            Tests/out/repeat-noise/**/*.err
+            Tests/out/repeat-noise/**/*.plist
+            Tests/out/repeat-noise/**/*.json
             Tests/out/crash-evidence/
           if-no-files-found: ignore
           retention-days: 7

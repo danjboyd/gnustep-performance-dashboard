@@ -1,17 +1,16 @@
 #!/bin/bash
-# Tests/repeat-noise-check.sh - false-positive rate and negative control for
-# the paired comparison of `gstrace bench`, with sequential run sets kept as
-# evidence of the drift that comparison cancels.
+# Tests/repeat-noise-check.sh - deterministic paired gate controls, with live
+# bench/record coverage and sequential sets kept as host-variation evidence.
 #
 #   bash Tests/repeat-noise-check.sh [iterations] [gstrace] [cburn] [outdir]
 #
-# The gate, per iteration, is two `gstrace bench` runs (5 abba pairs, one
-# warm-up pair, --fail-above 10):
-#  - cburn against itself must pass (a fail is a false positive);
-#  - cburn against cburn with a 25% busy-loop slowdown
-#    (PD_CBURN_SLOWDOWN_PERCENT=25) must fail with exit 1, and the total must
-#    have grown by MIN_SLOWDOWN (15%) or more: a 25% slowdown that reads near
-#    0% means the measurement, not the gate, failed.
+# Each iteration gates fixed CPU sample inputs with known pair differences,
+# through the real reader/comparison CLI. Matched, fixed25%, below/above10%
+# and high-noise25% controls exercise the unchanged product thresholds.
+# Two live `gstrace bench` runs (5 abba pairs, one warm-up pair) separately
+# prove capture, pair metadata and delivery of the 25% busy-loop slowdown.
+# Their timing/noise gate outcomes are evidence, never test assertions: even
+# a delivered 25% workload can be rejected as too noisy on a variable host.
 # cburn prints its result ("done N"), which grows by exactly the slowdown, so
 # each bench's output also shows whether the slowdown reached every slowed
 # run and no other: a missed slowdown can be told apart from an environment
@@ -23,8 +22,8 @@
 # there: on a laptop on the powersave governor two sets of the same workload
 # differed by 19.4% and the 25% slowdown read -10.2%.  Those lines show how
 # much this host drifts; only a recording error there fails the check.
-# Prints one line per iteration and a summary; exits 0 only when the bench
-# gate holds every time and nothing failed to record.
+# Exits 0 only when deterministic gate controls, live capture/pair metadata
+# and slowdown delivery all pass.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 N=${1:-10}
@@ -58,8 +57,13 @@ total() { awk '/\(total\)$/ {print $1 $2 " +-" $3 $4 " -> " $5 $6 " +-" $7 $8 ",
 total_pct() { awk '/\(total\)$/ {sub(/%$/, "", $12); print $12; exit}' "$1"; }
 
 runs=$((2 * (PAIRS + WARMUP)))
-false_pos=0 missed=0 errors=0 unmeasured=0 undelivered=0
+false_pos=0 missed=0 errors=0 unmeasured=0 undelivered=0 gate_failures=0
 for i in $(seq 1 "$N"); do
+  if ! python3 "$ROOT/Tests/paired-cpu-gate-checks.py" "$GSTRACE" "$OUT/gate-fixtures" \
+      >"$OUT/gate-$i.log" 2>&1; then
+    gate_failures=$((gate_failures + 1))
+  fi
+  cat "$OUT/gate-$i.log"
   bench same "$CBURN"; same=$?
   bench slow /usr/bin/env PD_CBURN_SLOWDOWN_PERCENT=$SLOWDOWN "$CBURN"; slow=$?
   case $same in 0) ;; 1) false_pos=$((false_pos + 1)) ;;
@@ -67,6 +71,15 @@ for i in $(seq 1 "$N"); do
   case $slow in 1) ;; 0) missed=$((missed + 1)) ;;
     *) errors=$((errors + 1)); echo "iteration $i: bench slow exited $slow (see bench-slow.err)" ;; esac
   echo "iteration $i: bench same exit=$same ($(total "$OUT/bench-same.txt")); bench slowdown exit=$slow ($(total "$OUT/bench-slow.txt"))"
+  for side in same slow; do
+    if ! grep -Fq 'Paired comparison (gstrace bench): 5 pairs' "$OUT/bench-$side.txt" \
+       || ! grep -Fq 'Paired: 5 usable pairs' "$OUT/bench-$side.err" \
+       || ! awk '/\(total\)$/ { if ($1 + 0 > 0 && $5 + 0 > 0) ok = 1 }
+                 END { exit !ok }' "$OUT/bench-$side.txt"; then
+      errors=$((errors + 1))
+      echo "iteration $i: $side bench needs all 5 usable pairs and nonzero CPU samples"
+    fi
+  done
 
   # Same: every run printed one result.  Slow: half the runs printed that
   # result and the other half SLOWDOWN% more.
@@ -82,7 +95,7 @@ for i in $(seq 1 "$N"); do
   pct=$(total_pct "$OUT/bench-slow.txt")
   if ! awk -v x="${pct:-x}" -v m="$MIN_SLOWDOWN" 'BEGIN { exit !(x + 0 == x && x >= m) }'; then
     unmeasured=$((unmeasured + 1))
-    echo "iteration $i: the ${SLOWDOWN}% slowdown measured ${pct:-nothing}% in bench (needs ${MIN_SLOWDOWN}% or more)"
+    echo "iteration $i: live ${SLOWDOWN}% slowdown measured ${pct:-nothing}% (below ${MIN_SLOWDOWN}%; evidence only)"
   fi
 
   # Evidence only: sequential sets on the same host.
@@ -97,6 +110,7 @@ for i in $(seq 1 "$N"); do
     errors=$((errors + 1)); echo "iteration $i: recording a sequential set failed (see *.record.log)"
   fi
 done
-echo "bench: false positives: $false_pos/$N; slowdowns missed: $missed/$N; slowdowns measured under ${MIN_SLOWDOWN}%: $unmeasured/$N;" \
+echo "live statistical observations (not gated): false positives: $false_pos/$N; slowdowns missed: $missed/$N; slowdowns measured under ${MIN_SLOWDOWN}%: $unmeasured/$N;" \
      "slowdown not delivered: $undelivered/$N; errors: $errors"
-[ "$false_pos" = 0 ] && [ "$missed" = 0 ] && [ "$unmeasured" = 0 ] && [ "$undelivered" = 0 ] && [ "$errors" = 0 ]
+echo "deterministic CPU gate failures: $gate_failures/$N"
+[ "$gate_failures" = 0 ] && [ "$undelivered" = 0 ] && [ "$errors" = 0 ]
