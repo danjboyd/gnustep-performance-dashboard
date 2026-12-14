@@ -41,6 +41,19 @@
       "gnustep-toolchain-linux-amd64-clang-0.1.5.tar.gz": "f672fabab78e53fb87354be20a665d58a0a6bd6f026670bf9c6a9404ce09356f"
     }
   },
+  "debianSnapshot": {
+    "comment": "The CSD builder image's Debian packages (its base image's apt sources and the review image's) come from this snapshot.debian.org serial, debian and debian-security alike, not the live archive, so Debian updates reach the signed product only when the serial is bumped on purpose. 'resolved' is what the serial serves for the libc symbol table's packages and must match packaging/linux/libc-symbols.json; bump the serial, 'resolved' and the libc table in one reviewed commit (docs/release.md). .github/scripts/debian-snapshot.py checks both offline and in the built image.",
+    "serial": "20261214T144816Z",
+    "resolved": {
+      "serial": "20261214T144816Z",
+      "libc6": "2.41-12+deb13u6",
+      "libc6-dbg": {
+        "version": "2.41-12+deb13u6",
+        "sha256": "72164382f8dd9b662abf2152474330e84c84914f0e301123b81716ea4deba71a",
+        "size": 7304096
+      }
+    }
+  },
   "gnustep-toolchain-windows": {
     "release": "v0.1.1",
     "platform": "windows-amd64-msys2-clang64",

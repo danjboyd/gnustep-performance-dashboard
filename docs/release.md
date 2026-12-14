@@ -90,6 +90,55 @@ v0.1.13 record is restored to the bytes released at the v0.1.13 tag, and a test
 pins it by SHA-256 with v0.1.7 through v0.1.12's. See the
 [v0.1.14 release notes](releases/v0.1.14.md) for feature scope and limitations.
 
+### Debian snapshot serial
+
+From v0.1.15 the CSD builder no longer reads the live Debian archive.
+`csd-review-host.sh prepare` writes apt sources for one snapshot.debian.org
+serial into the SDK base image before the builder recipe's first
+`apt-get install`. It covers debian, trixie-updates and debian-security,
+and the serial is `debianSnapshot.serial` in `packaging/release-inputs.json`.
+The review image refuses to build unless its sources are that serial's. So
+a Debian update, glibc included, reaches the signed product only when the
+serial is bumped. The image digest is still resolved and recorded as before.
+The sources use plain http, because the base image has no CA bundle before
+its first install; apt verifies the signed Release files either way.
+
+`debianSnapshot.resolved` records what the serial serves for the libc symbol
+table: libc6, and libc6-dbg's version, SHA-256 and size. Two checks enforce it:
+
+- `.github/scripts/debian-snapshot.py check`, run before any build and in
+  `Tests/csd-review-input-checks.py`. It requires that record to be for the
+  pinned serial and to match `packaging/linux/libc-symbols.json`.
+- `check-resolved`, run on the built image. It requires the image's apt
+  sources to be the serial's, apt to serve the recipe's libc6-dbg bytes and
+  the image's libc6 to be the recipe's.
+
+The first serial, `20261214T144816Z`, still serves 2.41-12+deb13u6, the
+table v0.1.14 shipped.
+
+The pin covers the custom CSD producer (release.yml `linux-custom`, through
+csd-review.yml and `csd-review-host.sh`), the path that builds the signed
+product. The managed producer (release.yml `linux-managed`,
+`scripts/ci-release-linux.sh`) still reads the live archive and is not the
+signed product's path. Pin it the same way if it is ever used for a release.
+
+#### Bumping the snapshot serial
+
+Make the bump one reviewed commit, never a serial change alone:
+
+1. Pick the new serial (`YYYYMMDDTHHMMSSZ`). Resolve it with apt against
+   that serial's sources (`debian-snapshot.py sources` prints them) and note
+   the libc6 and libc6-dbg versions, and libc6-dbg's SHA-256 and size.
+2. If glibc changed, rebuild the libc table. Update
+   `packaging/linux/libc-symbols.json` (build ID, `.deb`, glibc source files),
+   build with `packaging/linux/build-libc-symbols.py`, and update the review
+   record's `libcSymbols` entry. Two builds must give identical bytes.
+3. Set `debianSnapshot.serial` and `debianSnapshot.resolved`.
+   `debian-snapshot.py check` must pass.
+4. Keep the build receipt (the table build log and the image's
+   `logs/debian-snapshot.log` from the CSD review run). Say which serial and
+   why in the commit message.
+
 ### aarch64 recording stress before publication
 
 Run [aarch64-stress.yml](../.github/workflows/aarch64-stress.yml) on demand

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Mutation checks for combined review identity and exact direct-library gates."""
+import base64
 import importlib.util
 import hashlib
 import json
@@ -311,6 +312,125 @@ class ReviewChecks(unittest.TestCase):
         args.review_inputs = str(ROOT / ACTIVE_REVIEW)
         with self.assertRaisesRegex(ValueError, "review manifest names another lock"):
             check.check_inputs(args)
+
+
+
+snapshot_spec = importlib.util.spec_from_file_location("debian_snapshot", ROOT / ".github/scripts/debian-snapshot.py")
+snapshot = importlib.util.module_from_spec(snapshot_spec)
+snapshot_spec.loader.exec_module(snapshot)
+
+
+class DebianSnapshotChecks(unittest.TestCase):
+    """The CSD builder's apt reads one snapshot.debian.org serial, and that
+    serial's libc packages are the libc symbol table recipe's."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        (self.root / "packaging/linux").mkdir(parents=True)
+        for relative in (snapshot.INPUTS, snapshot.RECIPE):
+            shutil.copy2(ROOT / relative, self.root / relative)
+        self.inputs = json.loads((ROOT / snapshot.INPUTS).read_text())
+        self.recipe = json.loads((ROOT / snapshot.RECIPE).read_text())
+        self.serial = self.inputs["debianSnapshot"]["serial"]
+        package = self.recipe["package"]
+        self.apt_show = ("Package: libc6-dbg\nVersion: %s\nSize: %d\nSHA256: %s\n\n"
+                         "Package: libc6-dbg\nVersion: 2.41-12+deb13u5\nSize: 1\nSHA256: %s\n"
+                         % (package["version"], package["size"], package["sha256"], "0" * 64))
+        self.inventory = "clang:amd64\t1:19.1.7-3\nlibc6:amd64\t%s\n" % self.recipe["libc6Version"]
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def edit_inputs(self, change):
+        change(self.inputs["debianSnapshot"])
+        (self.root / snapshot.INPUTS).write_text(json.dumps(self.inputs))
+
+    def test_repository_serial_resolves_to_the_shipped_libc_table(self):
+        self.assertEqual(snapshot.check(ROOT), self.serial)
+        # The serial still serves the table v0.1.14 shipped: an inputs-policy
+        # change, not a libc change.
+        self.assertEqual(self.recipe["libc6Version"], "2.41-12+deb13u6")
+        self.assertEqual(self.recipe["buildId"], "e907bd205d03af51e2d0b55c81ba97353bd2e3f5")
+
+    def test_a_serial_bump_without_a_table_rebuild_fails(self):
+        self.edit_inputs(lambda value: value.update(serial="20270101T000000Z"))
+        with self.assertRaisesRegex(snapshot.SnapshotError, "was not resolved.*rebuild the libc table"):
+            snapshot.check(self.root)
+
+    def test_a_resolution_that_differs_from_the_recipe_fails(self):
+        def bump(value):
+            value.update(serial="20270101T000000Z")
+            value["resolved"].update(serial="20270101T000000Z", libc6="2.41-12+deb13u7")
+        self.edit_inputs(bump)
+        with self.assertRaisesRegex(snapshot.SnapshotError, "libc6 2.41-12\\+deb13u7, the libc recipe is for 2.41-12\\+deb13u6"):
+            snapshot.check(self.root)
+        self.edit_inputs(lambda value: value["resolved"].update(libc6="2.41-12+deb13u6"))
+        for field, wrong in (("version", "2.41-12+deb13u7"), ("sha256", "f" * 64), ("size", 1)):
+            self.edit_inputs(lambda value: value["resolved"].update({"libc6-dbg": dict(self.recipe["package"], **{field: wrong})}))
+            with self.assertRaisesRegex(snapshot.SnapshotError, "libc6-dbg " + field):
+                snapshot.check(self.root)
+
+    def test_malformed_or_missing_serial_fails(self):
+        for serial in ("20261214", "latest", "20261214T144816Z/../.."):
+            self.edit_inputs(lambda value: value.update(serial=serial))
+            with self.assertRaisesRegex(snapshot.SnapshotError, "serial malformed"):
+                snapshot.check(self.root)
+        self.inputs.pop("debianSnapshot")
+        (self.root / snapshot.INPUTS).write_text(json.dumps(self.inputs))
+        with self.assertRaisesRegex(snapshot.SnapshotError, "no debianSnapshot"):
+            snapshot.check(self.root)
+
+    def test_built_image_must_serve_the_recipe_from_the_serial(self):
+        sources = snapshot.sources(self.serial)
+        self.assertEqual(snapshot.check_resolved(ROOT, sources, self.apt_show, self.inventory), self.serial)
+        refusals = (
+            ("live archive", sources.replace("http://snapshot.debian.org/archive/debian/%s/" % self.serial,
+                                             "http://deb.debian.org/debian/"), self.apt_show, self.inventory,
+             "not the pinned snapshot"),
+            ("another serial", sources.replace(self.serial, "20270101T000000Z"), self.apt_show, self.inventory,
+             "not the pinned snapshot"),
+            ("newer libc6-dbg only", sources, self.apt_show.replace(self.recipe["package"]["version"], "2.41-12+deb13u7", 1),
+             self.inventory, "serves libc6-dbg 2.41-12\\+deb13u7, 2.41-12\\+deb13u5, the libc recipe is for"),
+            ("other bytes", sources, self.apt_show.replace(self.recipe["package"]["sha256"], "e" * 64), self.inventory,
+             "bytes differ"),
+            ("image libc6", sources, self.apt_show, self.inventory.replace("deb13u6", "deb13u7"), "image libc6"),
+            ("no sources", "", self.apt_show, self.inventory, "no URIs"),
+        )
+        for name, text, show, inventory, message in refusals:
+            with self.subTest(name), self.assertRaisesRegex(snapshot.SnapshotError, message):
+                snapshot.check_resolved(ROOT, text, show, inventory)
+
+    def test_stanza_installs_the_sources_and_the_image_recipes_use_it(self):
+        stanza = snapshot.dockerfile_stanza(self.serial)
+        encoded = stanza.split("echo ", 2)[1].split(" ", 1)[0]
+        self.assertEqual(base64.b64decode(encoded).decode(), snapshot.sources(self.serial))
+        self.assertIn("Check-Valid-Until: no", snapshot.sources(self.serial))
+        self.assertNotIn("deb.debian.org", snapshot.sources(self.serial))
+        docker = (ROOT / ".github/containers/csd-review.Dockerfile").read_text()
+        self.assertIn("ARG DEBIAN_SNAPSHOT", docker)
+        self.assertLess(docker.index("ARG DEBIAN_SNAPSHOT"), docker.index("apt-get update"))
+        host = (ROOT / ".github/scripts/csd-review-host.sh").read_text()
+        for needle in ('"$pd_snap" check --root', '"$pd_snap" stanza', "DEBIAN_SNAPSHOT=\"$pd_snapshot\"",
+                       '"$pd_snap" check-resolved'):
+            self.assertIn(needle, host)
+        self.assertNotIn('sed "s|^FROM debian:13$|', host)
+
+    def test_host_generation_puts_the_sources_before_the_builder_installs(self):
+        # The awk program csd-review-host.sh runs on the inspected builder recipe.
+        host = (ROOT / ".github/scripts/csd-review-host.sh").read_text()
+        program = host.split("awk -v base=\"$pd_base\" -v stanza=\"$pd_stanza\" '", 1)[1].split("'", 1)[0]
+        recipe = self.root / "Dockerfile"
+        recipe.write_text("FROM debian:13\n\nRUN apt-get update && apt-get install -y clang\n")
+        stanza = snapshot.dockerfile_stanza(self.serial)
+        out = subprocess.run(["awk", "-v", "base=debian@sha256:" + "d" * 64, "-v", "stanza=" + stanza, program, str(recipe)],
+                             check=True, capture_output=True, text=True).stdout.splitlines()
+        self.assertEqual(out[0], "FROM debian@sha256:" + "d" * 64)
+        self.assertEqual(out[1], stanza)
+        self.assertIn("apt-get update", out[3])
+        recipe.write_text("FROM debian:trixie\nRUN apt-get update\n")
+        self.assertNotEqual(subprocess.run(["awk", "-v", "base=x", "-v", "stanza=y", program, str(recipe)],
+                                           capture_output=True).returncode, 0)
 
 
 if __name__ == "__main__":

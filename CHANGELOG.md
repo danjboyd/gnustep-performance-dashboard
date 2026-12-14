@@ -17,6 +17,11 @@
   the link register, so `-mno-omit-leaf-frame-pointer` is no longer needed.
   When the link register is stale (the function has already made a call),
   readers drop that frame. `gstrace info` counts both.
+- Release builds (Linux): the CSD builder installs Debian packages from one
+  pinned snapshot.debian.org serial instead of the live archive, so Debian
+  updates, glibc included, reach the product only when the serial is bumped
+  together with the libc symbol table. The first serial still serves the
+  glibc (2.41-12+deb13u6) that v0.1.14 shipped.
 
 ## 0.1.14
 
