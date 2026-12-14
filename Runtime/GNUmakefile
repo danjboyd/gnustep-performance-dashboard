@@ -79,9 +79,17 @@ $(OBJDIR)/gsp_display_hooks.o: ALL_CFLAGS += -fexceptions
 $(OBJDIR)/libgsperf-display.so: $(OBJDIR)/gsp_display_hooks.o
 	$(CC) -shared -o $@ $< -Wl,-soname,libgsperf-display.so -ldl
 
+AGENT_LDFLAGS = -Wl,-z,nodelete -ldl -lpthread -lrt
+
 $(OBJDIR)/libgsperf-agent.so: $(AGENT_OBJS)
-	$(CC) -shared -o $@ $(AGENT_OBJS) -Wl,-soname,libgsperf-agent.so \
-	  -Wl,-z,nodelete -ldl -lpthread -lrt
+	$(CC) -shared -o $@ $(AGENT_OBJS) -Wl,-soname,libgsperf-agent.so $(AGENT_LDFLAGS)
+
+# Tests/leaf-caller-checks.py rebuilds the agent with a test-only define and
+# reads these, so its control agent is built exactly like this one.
+print-agent-flags:
+	@echo 'CC=$(CC)'
+	@echo 'CFLAGS=$(ALL_CFLAGS)'
+	@echo 'LDFLAGS=$(AGENT_LDFLAGS)'
 
 $(OBJDIR)/libgsperf.so.0: $(API_OBJS)
 	$(CC) -shared -o $@ $(API_OBJS) -Wl,-soname,libgsperf.so.0 -ldl -lpthread
@@ -104,4 +112,4 @@ endif
 clean:
 	rm -rf $(OBJDIR)
 
-.PHONY: all install clean
+.PHONY: all install clean print-agent-flags

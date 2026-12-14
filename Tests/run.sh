@@ -173,6 +173,15 @@ if python3 "$ROOT/Tests/crash-evidence-checks.py"; then
 else
   fail "crash evidence: a long target path loses its executable (see above)"
 fi
+if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
+  echo "== LR leaf callers: x86_64 control with the AArch64 signal policy"
+  if python3 "$ROOT/Tests/leaf-caller-checks.py" >"$OUT/leaf-caller.log" 2>&1; then
+    pass "agent: under GSP_TEST_SIGNAL_FP x86_64 walks frame pointers and never flags an LR caller"
+  else
+    cat "$OUT/leaf-caller.log"
+    fail "agent: LR leaf-caller path reached on x86_64 (see above)"
+  fi
+fi
 
 echo "== Symbol coverage CLI scenarios"
 if python3 "$ROOT/Tests/symbol-summary-checks.py" >"$OUT/symbol-summary.log" 2>&1; then
@@ -967,16 +976,23 @@ for f in chrome speedscope; do
 done
 "$GSTRACE" export "$OUT/cburn.gstrace" --format collapsed -o "$OUT/cburn.folded" 2>/dev/null
 check "export collapsed has hot_inner stacks" "grep -q 'hot_outer;hot_inner ' '$OUT/cburn.folded'"
-# The documented aarch64 limit, pinned so that recovering a leaf's caller
-# (v0.1.15 A8) shows up as a failure here and the check gets rewritten.
-leaf_limit="known limit: aarch64 default build omits a leaf's immediate caller (v0.1.15 A8 flips this)"
+# A leaf's immediate caller in the default build (v0.1.15 A8). On aarch64 the
+# compiler omits a leaf's frame record, so the caller comes from LR (frames
+# flagged GSP_FRAMES_LR_CALLER; a stale LR in the sample's own function is
+# folded away by the reader). Strict on every architecture; the cburn build
+# above keeps -mno-omit-leaf-frame-pointer on aarch64 as a second control.
+cc -O0 -g "$ROOT/Tests/fixtures/cburn.c" -o "$OUT/cburn-leafdefault" -lpthread || exit 1
+record cburn-leafdefault --instrument time-profiler --launch "$OUT/cburn-leafdefault"
+"$GSTRACE" export "$OUT/cburn-leafdefault.gstrace" --format collapsed -o "$OUT/cburn-leafdefault.folded" 2>/dev/null
+"$GSTRACE" info "$OUT/cburn-leafdefault.gstrace" >"$OUT/cburn-leafdefault-info.txt" 2>&1
+check "default build: a leaf keeps its immediate caller (hot_outer;hot_inner)" \
+  "grep -q 'hot_outer;hot_inner ' '$OUT/cburn-leafdefault.folded'"
 if [ -n "$cburn_leaf_fp" ]; then
-  cc -O0 -g "$ROOT/Tests/fixtures/cburn.c" -o "$OUT/cburn-leafdefault" -lpthread || exit 1
-  record cburn-leafdefault --instrument time-profiler --launch "$OUT/cburn-leafdefault"
-  "$GSTRACE" export "$OUT/cburn-leafdefault.gstrace" --format collapsed -o "$OUT/cburn-leafdefault.folded" 2>/dev/null
-  check "$leaf_limit" "grep -q ';hot_inner ' '$OUT/cburn-leafdefault.folded' && ! grep -q 'hot_outer;hot_inner ' '$OUT/cburn-leafdefault.folded'"
+  check "aarch64: leaf callers recovered from LR are counted in info" \
+    "grep -Eq '^  leaf callers from LR: [1-9][0-9]* samples' '$OUT/cburn-leafdefault-info.txt'"
 else
-  echo "n/a - $leaf_limit: aarch64 only, where samples walk frame pointers"
+  check "$(uname -m): the agent records no LR leaf callers (no capability, no flag)" \
+    "! grep -q 'leaf callers from LR' '$OUT/cburn-leafdefault-info.txt'"
 fi
 # Frames in an unexported function of a library with only .dynsym are
 # located by the nearest preceding export, marked "~" as approximate.

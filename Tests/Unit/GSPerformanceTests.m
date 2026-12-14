@@ -3238,6 +3238,132 @@ packaged_table_fixture(NSString *dir, NSString *fileID, NSString *headerID)
   XCTAssertEqualObjects([out objectForKey: @"HOME"], @"kept");
 }
 
+/* AArch64 samples whose frame 1 came from LR (GSP_FRAMES_LR_CALLER) drop it
+   only when it symbolizes to frame 0's own function (a stale LR); the raw
+   stack stays in the table and the sample keeps its flag. */
+static TraceBuilder *
+leaf_caller_builder(int pid)
+{
+  TraceBuilder *b = [[TraceBuilder alloc] initWithPID: pid];
+  [b leafCallerStream];
+  [b image: "/synthetic/app" base: 0 start: 0x800 end: 0x8000];
+  [b name: A_MAIN as: @"main"];
+  [b name: A_RUN as: @"-[Worker run]"];
+  [b name: A_COMPUTE as: @"-[Worker compute]"];
+  [b name: A_HELPER as: @"helper"];
+  [b thread: (uint32_t)pid name: "main" main: YES at: b.start];
+  return b;
+}
+
+- (void) testLeafCallerFoldDropsOnlyASameFunctionLRFrame
+{
+  const uint64_t stale[] = { A_COMPUTE + 0x10, A_COMPUTE + 0x40, A_RUN + 0x10, A_MAIN + 0x10 };
+  const uint64_t caller[] = { A_COMPUTE + 0x10, A_HELPER + 0x20, A_RUN + 0x10, A_MAIN + 0x10 };
+  const uint64_t unknown[] = { A_COMPUTE + 0x10, 0x840, A_RUN + 0x10, A_MAIN + 0x10 };
+  /* Below every named address: no symbol for either frame. */
+  const uint64_t unnamed[] = { 0x810, 0x840, A_RUN + 0x10, A_MAIN + 0x10 };
+  TraceBuilder *b = leaf_caller_builder(61);
+  uint64_t s = b.start;
+  [b sampleAt: s + 1 tid: 61 kind: GSP_SAMPLE_CPU weight: 1 flags: GSP_FRAMES_LR_CALLER frames: stale count: 4];
+  [b sampleAt: s + 2 tid: 61 kind: GSP_SAMPLE_CPU weight: 1 frames: stale count: 4];
+  [b sampleAt: s + 3 tid: 61 kind: GSP_SAMPLE_CPU weight: 1 flags: GSP_FRAMES_LR_CALLER frames: caller count: 4];
+  [b sampleAt: s + 4 tid: 61 kind: GSP_SAMPLE_CPU weight: 1 flags: GSP_FRAMES_LR_CALLER frames: unknown count: 4];
+  [b sampleAt: s + 5 tid: 61 kind: GSP_SAMPLE_CPU weight: 1 flags: GSP_FRAMES_LR_CALLER frames: unnamed count: 4];
+  [b sampleAt: s + 6 tid: 61 kind: GSP_SAMPLE_WALL weight: 1 flags: GSP_FRAMES_LR_CALLER frames: stale count: 4];
+  [b end: s + 7];
+  GSPTrace *t = [self traceFrom: b name: @"lr-fold" instruments: nil];
+  GSPProcess *p = t.targetProcess;
+  XCTAssertTrue(p.leafCallerRecorded);
+  XCTAssertEqual(p.leafCallerSampleCount, (NSUInteger)5);
+  const GSPSample *samples = p.samples;
+  NSUInteger expected[] = { 3, 4, 4, 4, 4, 3 };
+  uint64_t leaf[] = { A_COMPUTE + 0x10, A_COMPUTE + 0x10, A_COMPUTE + 0x10, A_COMPUTE + 0x10, 0x810, A_COMPUTE + 0x10 };
+  XCTAssertEqual(p.sampleCount, (NSUInteger)6);
+  for (NSUInteger i = 0; i < p.sampleCount && i < 6; i++)
+    {
+      NSUInteger n = 0;
+      const uint64_t *f = [p.stacks framesForStack: samples[i].stack count: &n];
+      XCTAssertEqual(n, expected[i], @"sample %lu", (unsigned long)i);
+      XCTAssertEqual(f[0], leaf[i], @"sample %lu", (unsigned long)i);
+      if (n == 3)
+        XCTAssertEqual(f[1], (uint64_t)(A_RUN + 0x10), @"sample %lu", (unsigned long)i);
+    }
+  XCTAssertTrue(samples[0].reserved & GSP_FRAMES_LR_CALLER, @"the folded sample keeps its flag");
+  XCTAssertNotEqual(samples[0].stack, samples[1].stack);
+  XCTAssertEqual(samples[0].stack, samples[5].stack, @"one decision per distinct flagged stack");
+  XCTAssertEqual(p.foldedLeafCallerStackCount, (NSUInteger)1);
+  XCTAssertEqual(p.foldedLeafCallerSampleCount, (NSUInteger)2);
+  /* Idempotent: a second access neither refolds nor counts again. */
+  uint32_t first = p.samples[0].stack;
+  XCTAssertEqual(p.samples[0].stack, first);
+  XCTAssertEqual(p.foldedLeafCallerSampleCount, (NSUInteger)2);
+}
+
+- (void) testLeafCallerFoldDropsExactlyFrameOneFromAFullStack
+{
+  /* 256 frames, the parsed maximum: the fold removes frame 1 only. */
+  uint64_t frames[256];
+  frames[0] = A_COMPUTE + 0x10;
+  frames[1] = A_COMPUTE + 0x40;
+  for (unsigned i = 2; i < 256; i++)
+    frames[i] = A_RUN + 0x10 + i;
+  TraceBuilder *b = leaf_caller_builder(63);
+  [b sampleAt: b.start + 1 tid: 63 kind: GSP_SAMPLE_CPU weight: 1 flags: GSP_FRAMES_LR_CALLER
+       frames: frames count: 256];
+  [b end: b.start + 2];
+  GSPProcess *p = [self traceFrom: b name: @"lr-fold-full" instruments: nil].targetProcess;
+  NSUInteger n = 0;
+  const uint64_t *f = [p.stacks framesForStack: p.samples[0].stack count: &n];
+  XCTAssertEqual(n, (NSUInteger)255);
+  XCTAssertEqual(f[0], frames[0]);
+  for (NSUInteger i = 1; i < n; i++)
+    XCTAssertEqual(f[i], frames[i + 1], @"frame %lu", (unsigned long)i);
+  XCTAssertEqual(p.foldedLeafCallerSampleCount, (NSUInteger)1);
+}
+
+- (void) testLeafCallerFoldReachesCollapsedExport
+{
+  const uint64_t stale[] = { A_COMPUTE + 0x10, A_COMPUTE + 0x40, A_RUN + 0x10, A_MAIN + 0x10 };
+  const uint64_t caller[] = { A_COMPUTE + 0x10, A_HELPER + 0x20, A_RUN + 0x10, A_MAIN + 0x10 };
+  TraceBuilder *b = leaf_caller_builder(62);
+  [b sampleAt: b.start + 1 tid: 62 kind: GSP_SAMPLE_CPU weight: 1 flags: GSP_FRAMES_LR_CALLER frames: stale count: 4];
+  [b sampleAt: b.start + 2 tid: 62 kind: GSP_SAMPLE_CPU weight: 1 flags: GSP_FRAMES_LR_CALLER frames: caller count: 4];
+  [b end: b.start + 3];
+  GSPTrace *t = [self traceFrom: b name: @"lr-fold-collapsed" instruments: nil];
+  /* Export first, before anything else touches the process. */
+  NSString *folded = [[NSString alloc] initWithData:
+    [GSPExporter exportTrace: t process: nil format: @"collapsed" table: nil error: NULL]
+                                           encoding: NSUTF8StringEncoding];
+  XCTAssertTrue([folded rangeOfString: @"main;-[Worker_run];-[Worker_compute] 1"].location != NSNotFound, @"%@", folded);
+  XCTAssertTrue([folded rangeOfString: @"main;-[Worker_run];helper;-[Worker_compute] 1"].location != NSNotFound, @"%@", folded);
+  XCTAssertTrue([folded rangeOfString: @"-[Worker_compute];-[Worker_compute]"].location == NSNotFound, @"%@", folded);
+}
+
+- (void) testLeafCallerFlagIsIgnoredWithoutTheStreamCapability
+{
+  /* x86_64 agents never set the capability or the flag. A flagged sample in a
+     stream without the capability is neither counted nor folded, and the
+     flag is not kept: it rewrites stacks, so it needs the declaration. */
+  const uint64_t stale[] = { A_COMPUTE + 0x10, A_COMPUTE + 0x40, A_RUN + 0x10, A_MAIN + 0x10 };
+  TraceBuilder *b = named_builder();
+  [b image: "/synthetic/app" base: 0 start: 0x800 end: 0x8000];
+  [b sampleAt: b.start + 1 tid: 4242 kind: GSP_SAMPLE_CPU weight: 1 flags: GSP_FRAMES_LR_CALLER
+       frames: stale count: 4];
+  [b sampleAt: b.start + 2 tid: 4242 kind: GSP_SAMPLE_CPU weight: 1 frames: stale count: 4];
+  [b end: b.start + 3];
+  GSPProcess *p = [self traceFrom: b name: @"lr-none" instruments: nil].targetProcess;
+  XCTAssertFalse(p.leafCallerRecorded);
+  XCTAssertEqual(p.leafCallerSampleCount, (NSUInteger)0);
+  for (NSUInteger i = 0; i < 2; i++)
+    {
+      NSUInteger n = 0;
+      [p.stacks framesForStack: p.samples[i].stack count: &n];
+      XCTAssertEqual(n, (NSUInteger)4, @"sample %lu", (unsigned long)i);
+      XCTAssertFalse(p.samples[i].reserved & GSP_FRAMES_LR_CALLER);
+    }
+  XCTAssertEqual(p.foldedLeafCallerStackCount, (NSUInteger)0);
+}
+
 - (void) testAllocatorFallbackSamplesAreCountedOnlyWhenRecorded
 {
   const uint64_t frames[] = { 0x1000, 0x2000 };

@@ -9,7 +9,9 @@ aarch64 CI). The AArch64 build must walk frame pointers only.
 1. Preprocess the policy block and gsp_unwind_signal as AArch64 and as x86_64
    with the real C preprocessor (no headers involved). The AArch64 view must
    name no libunwind entry point and must walk frame pointers; the x86_64 view
-   must still name them, so the check cannot pass vacuously.
+   must still name them, so the check cannot pass vacuously. Only the AArch64
+   view records LR as a leaf's caller (v0.1.15 A8); neither x86_64 view does,
+   including with GSP_TEST_SIGNAL_FP.
 2. Where an AArch64 compile is possible (an AArch64 host, or PD_AARCH64_SYSROOT
    naming a sysroot for clang --target=aarch64-linux-gnu), compile the whole
    file and require gsp_unwind_signal's assembly to make no indirect call and
@@ -57,6 +59,16 @@ def source_views():
         failures.append('AArch64 gsp_unwind_signal does not walk frame pointers')
     if not LIBUNWIND.search(x64):
         failures.append('x86_64 gsp_unwind_signal names no libunwind entry point: the check is vacuous')
+    # A8: only AArch64 records LR as a leaf's caller; x86_64 has no LR, even
+    # when GSP_TEST_SIGNAL_FP selects the AArch64 signal policy.
+    x64fp = preprocess(snippet, ['__x86_64__=1', '__linux__=1', 'GSP_TEST_SIGNAL_FP=1'])
+    if 'walk_frame_pointers_lr' not in a64:
+        failures.append('AArch64 gsp_unwind_signal does not record LR as a leaf caller')
+    for name, view in (('x86_64', x64), ('x86_64 with GSP_TEST_SIGNAL_FP', x64fp)):
+        if 'walk_frame_pointers_lr' in view or '[30]' in view:
+            failures.append(name + ' gsp_unwind_signal reads LR')
+    if LIBUNWIND.search(x64fp) or 'walk_frame_pointers' not in x64fp:
+        failures.append('x86_64 with GSP_TEST_SIGNAL_FP does not take the frame-pointer-only policy')
     return failures
 
 

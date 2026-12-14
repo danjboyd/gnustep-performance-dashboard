@@ -166,6 +166,11 @@
   ((gsp_file_header *)[_data mutableBytes])->flags |= GSP_STREAM_ALLOCATOR_FALLBACK;
 }
 
+- (void) leafCallerStream
+{
+  ((gsp_file_header *)[_data mutableBytes])->flags |= GSP_STREAM_LR_CALLER;
+}
+
 - (void) allocAt: (uint64_t)t address: (uint64_t)a size: (uint64_t)size stack: (uint32_t)stack
 {
   gsp_alloc_payload p = { a, size, stack, 0, 0 };
