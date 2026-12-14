@@ -13,7 +13,7 @@ Newer gdb (16) reads the full path from the core's file notes itself; the
 runner's gdb 15 printed the cut command line. A `gdb` shim first on PATH cuts
 that one line to 80 bytes, as gdb 15 did, and runs the real gdb otherwise.
 
-It needs gdb, readelf and cc. When the host core pattern writes elsewhere,
+It needs gdb and cc; readelf is optional. When the host core pattern writes elsewhere,
 gdb generates a fixture core directly without changing that global pattern.
 The explicit mapping also works when NT_FILE discovery returns nothing.
 Set PD_CRASH_EVIDENCE_GDB_CORE=1 to force GDB core generation regardless of
@@ -32,6 +32,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / '.github/scripts/crash-evidence.sh'
+DECODER = ROOT / '.github/scripts/core-nt-file.py'
 CRASHER = r'''
 #include <stddef.h>
 __attribute__((noinline)) void crash_evidence_fault(volatile int *p) { *p = 1; }
@@ -45,9 +46,10 @@ def skip(reason):
 
 
 def main():
-    for tool in ('gdb', 'readelf', 'cc'):
+    for tool in ('gdb', 'cc'):
         if shutil.which(tool) is None:
             return skip(tool + ' not installed')
+    subprocess.run([sys.executable, str(ROOT / 'Tests/core-nt-file-checks.py')], check=True)
     with tempfile.TemporaryDirectory(prefix='pd-crash-evidence-') as tmp:
         work = Path(tmp)
         deep = work / ('w' * 40 + ' space') / ('x' * 40) / 'Tests' / 'out'
@@ -91,12 +93,24 @@ def main():
                 print(run.stdout, run.stderr)
                 return 1
         evidence = work / 'evidence'
-        notes = subprocess.run(['readelf', '-n', '--wide', str(core)],
-                               capture_output=True, text=True, check=True).stdout
+        native = subprocess.run([sys.executable, str(DECODER), str(core)], capture_output=True, text=True)
+        if native.returncode not in (0, 3):
+            print('FAIL: native NT_FILE decode:', native.stdout, native.stderr)
+            return 1
+        has_note = native.returncode == 0
+        if has_note and native.stdout.strip() != str(exe):
+            print('FAIL: native NT_FILE first mapping:', native.stdout, native.stderr)
+            return 1
+        if shutil.which('readelf'):
+            view = subprocess.run(['readelf', '-n', '--wide', str(core)], capture_output=True, text=True)
+            notes = view.stdout + view.stderr
+        else:
+            notes = '(readelf unavailable; native decoder still tested)'
         note_lines = notes.splitlines()
         note_indices = [i for i, line in enumerate(note_lines) if re.search(r'\bNT_FILE\b', line)]
         note_section = '\n'.join(note_lines[note_indices[0]:note_indices[0] + 12]) if note_indices else '(none)'
-        print('crash evidence: NT_FILE note count: %d (%s)' % (len(note_indices), platform.machine()))
+        print('crash evidence: NT_FILE present: %s; readelf note count: %d (%s)' %
+              (has_note, len(note_indices), platform.machine()))
         shim = work / 'bin'
         shim.mkdir()
         (shim / 'gdb').write_text(
@@ -118,6 +132,14 @@ def main():
             subprocess.run(['bash', str(SCRIPT), str(core_dir), str(work / 'none'), str(layout)],
                            check=True, env=env, capture_output=True, text=True)
             layout_cases.append((label, (layout / 'backtraces.txt').read_text()))
+        # The actual aarch64 CI failure: readelf sees the note but is unable
+        # to decode its word size. The native decoder must still resolve it.
+        if has_note:
+            (shim / 'readelf').write_text("#!/bin/sh\necho 'CORE NT_FILE (mapped files) Cannot decode 64-bit note in 32-bit build'\nexit 1\n")
+            failed_readelf = work / 'readelf-cannot-decode'
+            subprocess.run(['bash', str(SCRIPT), str(core_dir), str(work / 'none'), str(failed_readelf)],
+                           check=True, env=env, capture_output=True, text=True)
+            layout_cases.append(('readelf cannot decode', (failed_readelf / 'backtraces.txt').read_text()))
         # Simulate the CI failure: header truncated AND NT_FILE unreadable.
         # An explicit PID/path mapping must still identify a readable binary,
         # even without its executable permission bit.
@@ -133,7 +155,7 @@ def main():
     failures = []
     expected = '(executable: <workspace>/%s)' % exe.relative_to(work)
     cases = layout_cases + [('explicit fixture mapping', explicit_text)]
-    if note_indices:
+    if has_note:
         cases.insert(0, ('NT_FILE fallback', fallback_text))
     else:
         print('n/a - known limit: this core carries no NT_FILE note (%s on %s)' %
@@ -150,7 +172,7 @@ def main():
         print(fallback_text, explicit_text)
         return 1
     print('crash evidence: a %d-byte target path is named and symbolized by %s' %
-          (len(str(exe)), 'fallback and explicit mapping' if note_indices else 'explicit mapping'))
+          (len(str(exe)), 'fallback and explicit mapping' if has_note else 'explicit mapping'))
     return 0
 
 

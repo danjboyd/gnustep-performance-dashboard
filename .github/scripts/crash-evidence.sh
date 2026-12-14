@@ -62,6 +62,10 @@ core_executable() {
            files { for (i = 1; i <= NF; i++) if ($i ~ /^\//)
                      { print substr($0, index($0, $i)); exit } }')
   if [ -n "$exe" ] && [ -x "$exe" ]; then echo "$exe"; return; fi
+  # Some native aarch64 runners ship a readelf that cannot decode ELF64
+  # NT_FILE notes. Decode using the core's class/endianness, not the host's.
+  exe=$(python3 "$(dirname "$0")/core-nt-file.py" "$core" 2>/dev/null)
+  if [ -n "$exe" ] && [ -x "$exe" ]; then echo "$exe"; return; fi
   pid=${core##*.}
   case $pid in ''|*[!0-9]*) return ;; esac
   for plist in "$out"/*.gstrace/Info.plist; do
