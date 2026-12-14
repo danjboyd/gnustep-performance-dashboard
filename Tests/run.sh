@@ -440,7 +440,7 @@ repeat_pid=$!
 sleep 1.5; kill -INT $repeat_pid; wait $repeat_pid
 check "Ctrl-C mid-set: exit 130, set kept, the stopped run is not usable" \
   "[ $? = 130 ] && '$GSTRACE' info '$OUT/repeat-int.gstrace' 2>/dev/null | grep -q 'run 2 .*stopped early'"
-check "bench CPU gates: fixed paired25% regression/noise controls; live captures and slowdown delivery (timings logged, not gated)" \
+check "bench CPU gates: fixed paired 25% regression/noise controls; live captures and slowdown delivery (timings logged, not gated)" \
   "bash '$ROOT/Tests/repeat-noise-check.sh' 1 '$GSTRACE' '$OUT/cburn' '$OUT/repeat-noise' >'$OUT/repeat-noise.log' 2>&1"
 
 # Targets that leave without exit(): _exit() (dash, bash's children), a
@@ -567,14 +567,19 @@ for side in before after; do
   record httpish-$side --instrument points-of-interest --env HTTPISH_SIGNPOSTS=1 \
     --env HTTPISH_DB_US=$db_us --launch "$OUT/httpish" 1.5 3 4
 done
-"$GSTRACE" report "$OUT/httpish-before.gstrace" signposts --rollup --group-by message \
-  >"$OUT/httpish-routes.txt" 2>/dev/null
-check "signposts --rollup --group-by message: one row per route, counts match the server's own" "python3 -c '
+for side in before after; do
+  capture_ok "httpish-$side"
+  routes="$OUT/httpish-routes.txt"
+  [ "$side" = before ] || routes="$OUT/httpish-after-routes.txt"
+  "$GSTRACE" report "$OUT/httpish-$side.gstrace" signposts --rollup --group-by message \
+  >"$routes" 2>/dev/null
+check "signposts --rollup --group-by message: one row per route, counts match the server's own ($side)" "python3 -c '
 import re, sys
 own = {m.group(1): int(m.group(2)) for m in re.finditer(r\"^(/\\w+) +(\\d+) requests\", open(sys.argv[1]).read(), re.M)}
 rows = {m.group(2): int(m.group(1)) for m in re.finditer(r\"^ *(\\d+) .* / Request / (/\\w+)\$\", open(sys.argv[2]).read(), re.M)}
 sys.exit(0 if set(own) == {\"/json\", \"/db\", \"/file\"} and own == rows else 1)
-' '$OUT/httpish-before.log' '$OUT/httpish-routes.txt'"
+' '$OUT/httpish-$side.log' '$routes'"
+done
 check "per-route p50/p95 match nearest-rank percentiles of the exported intervals" "'$GSTRACE' export '$OUT/httpish-before.gstrace' --format csv --table signposts 2>/dev/null | python3 -c '
 import csv, math, re, sys
 by = {}
@@ -590,10 +595,10 @@ for route, v in by.items():
     if abs(p50 - rank(50)) > 0.005 * unit[t[6]] + 1000 or abs(p95 - rank(95)) > 0.005 * unit[t[8]] + 1000:
         sys.exit(1)
 ' '$OUT/httpish-routes.txt'"
-"$GSTRACE" diff "$OUT/httpish-before.gstrace" "$OUT/httpish-after.gstrace" --kind signposts \
-  --group-by message --fail-above 50 >"$OUT/httpish-route-diff.txt" 2>"$OUT/httpish-route-diff.err"
+# Live recordings above cover capture, route counts and grouping. Fixed
+# durations isolate the 50% gate from the server's variable lock queue.
 check "diff --kind signposts --group-by message gates per route: /db fails, /json does not" \
-  "[ $? = 1 ] && grep -q 'Request / /db (+' '$OUT/httpish-route-diff.err' && ! grep -q 'Request / /json (' '$OUT/httpish-route-diff.err'"
+  "python3 '$ROOT/Tests/signpost-abs-floor-checks.py' '$GSTRACE' --route-gate >'$OUT/httpish-route-gate.log' 2>&1"
 # Fixed interval durations, not the live server: on a busy runner the
 # sub-millisecond routes of two recordings can differ by more than the floor.
 check "--fail-above-abs 0.5ms: /db still fails, sub-millisecond routes do not" \

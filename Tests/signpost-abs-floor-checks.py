@@ -33,7 +33,7 @@ def record(kind, ms, payload=b'', aux=0, tid=4242):
     return struct.pack('<HHIQII', kind, 0, size, START + round(ms * 1000000), tid, aux) + payload + bytes(size - 24 - len(payload))
 
 
-def fixture(path, side, offset=0.0, db=None):
+def fixture(path, side, offset=0.0, db=None, jitter=False):
     path.mkdir(parents=True)
     data = struct.pack('<8sIIIIQQIIII256s', b'GSPTRACE', 1, 312, 4242, 0, START, 0, 8, 1, 1000, 10000, b'/synthetic/routes')
     data += record(2, 0, b'main\0', aux=1)
@@ -46,6 +46,10 @@ def fixture(path, side, offset=0.0, db=None):
             message = route.encode()
             payload = struct.pack('<QIIII', spid, 2, 3, 1, len(message)) + message + b'\0'
             duration = db if route == '/db' and db is not None else durations[side] + offset
+            if jitter:
+                # One large deschedule per route is outside nearest-rank p95
+                # at n=20; the other intervals vary by at most one microsecond.
+                duration += 5.0 if n == REQUESTS - 1 else (n % 3 - 1) * 0.001
             data += record(11, t, payload, aux=1) + record(11, t + duration, payload, aux=2)
             t += 5.0
     data += record(18, t + 1)
@@ -79,6 +83,32 @@ def runset(path, side, noisy=False):
                     Identifier=identifier, Launch={'Instruments': ['points-of-interest']},
                     RequestedRuns=5, WarmupRuns=0, Runs=entries)
     (path / 'RunSet.plist').write_bytes(plistlib.dumps(manifest))
+
+
+if '--route-gate' in sys.argv:
+    ROUTES = {'/db': (2.0, 4.0), '/json': (0.10, 0.12), '/file': (0.05, 0.055)}
+    before, after = out / 'before.gstrace', out / 'after.gstrace'
+    fixture(before, 0)
+    fixture(after, 1)
+    options = ('--fail-above', '50')
+    for label, path, expected in [('planted', after, {'/db'}),
+                                   ('matched', before, set())]:
+        after = path
+        code, text, err = diff(*options)
+        (out / (label + '.txt')).write_text(text)
+        (out / (label + '.err')).write_text(err)
+        assert code == bool(expected) and failed(err) == expected, (label, code, text, err)
+    for side in (0, 1):
+        after = out / ('jitter-%d.gstrace' % side)
+        fixture(after, side, jitter=True)
+        code, text, err = diff(*options)
+        (out / ('jitter-%d.txt' % side)).write_text(text)
+        (out / ('jitter-%d.err' % side)).write_text(err)
+        expected = {'/db'} if side else set()
+        assert code == bool(expected) and failed(err) == expected, (code, text, err)
+    print('PASS single-trace route gates at unchanged 50%: fixed /db regression caught; '
+          'matched and jitter controls, with/without planted regression. Artifacts:', out)
+    sys.exit(0)
 
 
 if '--run-sets' in sys.argv:

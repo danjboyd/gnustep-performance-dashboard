@@ -85,5 +85,5 @@ for name, differences, expected in cases:
         assert 24.9 < percent < 25.1, row
     if expected:
         assert 'total median grew' in run.stderr, run.stderr
-print('PASS paired CPU gates: matched, fixed25%, below/above10%, high-noise25%; '
+print('PASS paired CPU gates: matched, fixed 25%, below/above 10%, high-noise 25%; '
       '5 usable ABBA pairs each; product thresholds unchanged. Artifacts:', OUT)

@@ -5,8 +5,8 @@
 #   bash Tests/repeat-noise-check.sh [iterations] [gstrace] [cburn] [outdir]
 #
 # Each iteration gates fixed CPU sample inputs with known pair differences,
-# through the real reader/comparison CLI. Matched, fixed25%, below/above10%
-# and high-noise25% controls exercise the unchanged product thresholds.
+# through the real reader/comparison CLI. Matched, fixed 25%, below/above 10%
+# and high-noise 25% controls exercise the unchanged product thresholds.
 # Two live `gstrace bench` runs (5 abba pairs, one warm-up pair) separately
 # prove capture, pair metadata and delivery of the 25% busy-loop slowdown.
 # Their timing/noise gate outcomes are evidence, never test assertions: even
