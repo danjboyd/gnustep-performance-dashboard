@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.15
+
 - Hang analysis recognizes direct win32u message waits as idle when their stack includes the Windows GNUstep run loop.
 - Reports accept `--thread main`, thread names and unique prefixes, and list
   available threads for unknown or ambiguous selectors.
@@ -22,6 +24,12 @@
   updates, glibc included, reach the product only when the serial is bumped
   together with the libc symbol table. The first serial still serves the
   glibc (2.41-12+deb13u6) that v0.1.14 shipped.
+- Release checks: the aarch64 recording stress run bounds each recording and
+  keeps its diagnostics before ending a hung one; crash evidence decodes a
+  core's mapped-file note without readelf; the suite's CPU and route
+  regression gates use fixed inputs for their controls.
+- The release regression check reads skipped and not-applicable checks from
+  explicit records.
 
 ## 0.1.14
 
