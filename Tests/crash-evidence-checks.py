@@ -21,6 +21,8 @@ the host core_pattern. The output names the branch used; the override affects
 only this fixture check, not the collector or the host core settings.
 """
 import os
+import platform
+import re
 import resource
 import shutil
 import subprocess
@@ -48,7 +50,7 @@ def main():
             return skip(tool + ' not installed')
     with tempfile.TemporaryDirectory(prefix='pd-crash-evidence-') as tmp:
         work = Path(tmp)
-        deep = work / ('w' * 40) / ('x' * 40) / 'Tests' / 'out'
+        deep = work / ('w' * 40 + ' space') / ('x' * 40) / 'Tests' / 'out'
         deep.mkdir(parents=True)
         exe = deep / 'crasher'
         (deep / 'crasher.c').write_text(CRASHER)
@@ -65,6 +67,7 @@ def main():
         core_dir.mkdir()
         force_gdb = os.environ.get('PD_CRASH_EVIDENCE_GDB_CORE') == '1'
         if not force_gdb and pattern.startswith('core') and '/' not in pattern and '|' not in pattern:
+            core_source = 'kernel'
             print('crash evidence: core source: kernel (local core_pattern)', flush=True)
             run = subprocess.run([str(exe)], cwd=deep, preexec_fn=allow_core)
             cores = sorted(deep.glob('core*'))
@@ -75,6 +78,7 @@ def main():
             core = core_dir / 'core.crasher.424242'
             cores[0].rename(core)
         else:
+            core_source = 'gdb'
             source = 'forced' if force_gdb else 'host core_pattern is not local'
             print('crash evidence: core source: gdb (%s)' % source, flush=True)
             # Generate a real core without changing the host's global pattern
@@ -87,6 +91,12 @@ def main():
                 print(run.stdout, run.stderr)
                 return 1
         evidence = work / 'evidence'
+        notes = subprocess.run(['readelf', '-n', '--wide', str(core)],
+                               capture_output=True, text=True, check=True).stdout
+        note_lines = notes.splitlines()
+        note_indices = [i for i, line in enumerate(note_lines) if re.search(r'\bNT_FILE\b', line)]
+        note_section = '\n'.join(note_lines[note_indices[0]:note_indices[0] + 12]) if note_indices else '(none)'
+        print('crash evidence: NT_FILE note count: %d (%s)' % (len(note_indices), platform.machine()))
         shim = work / 'bin'
         shim.mkdir()
         (shim / 'gdb').write_text(
@@ -97,6 +107,17 @@ def main():
         subprocess.run(['bash', str(SCRIPT), str(core_dir), str(work / 'none'), str(evidence)],
                        check=True, env=env, capture_output=True, text=True)
         fallback_text = (evidence / 'backtraces.txt').read_text()
+        layout_cases = []
+        # Both readelf layouts must identify the same real executable. Include
+        # spaces in its path: keep the remainder of the line, not just $NF.
+        for label, mapping in [('path on own line', '    ' + str(exe)),
+                               ('path after addresses', '  0x1000 0x2000 0x0 ' + str(exe))]:
+            (shim / 'readelf').write_text("#!/bin/sh\ncat <<'NOTE'\nNT_FILE\n" + mapping + "\nNOTE\n")
+            (shim / 'readelf').chmod(0o755)
+            layout = work / ('layout-' + str(len(layout_cases)))
+            subprocess.run(['bash', str(SCRIPT), str(core_dir), str(work / 'none'), str(layout)],
+                           check=True, env=env, capture_output=True, text=True)
+            layout_cases.append((label, (layout / 'backtraces.txt').read_text()))
         # Simulate the CI failure: header truncated AND NT_FILE unreadable.
         # An explicit PID/path mapping must still identify a readable binary,
         # even without its executable permission bit.
@@ -111,7 +132,13 @@ def main():
         explicit_text = (explicit / 'backtraces.txt').read_text()
     failures = []
     expected = '(executable: <workspace>/%s)' % exe.relative_to(work)
-    for label, text in [('NT_FILE fallback', fallback_text), ('explicit fixture mapping', explicit_text)]:
+    cases = layout_cases + [('explicit fixture mapping', explicit_text)]
+    if note_indices:
+        cases.insert(0, ('NT_FILE fallback', fallback_text))
+    else:
+        print('n/a - known limit: this core carries no NT_FILE note (%s on %s)' %
+              (core_source + '-generated', platform.machine()))
+    for label, text in cases:
         if expected not in text:
             failures.append(label + ': evidence does not name full executable ' + expected)
         if text.count('crash_evidence_fault') < 2:
@@ -119,9 +146,11 @@ def main():
     for failure in failures:
         print('FAIL:', failure)
     if failures:
+        print('NT_FILE section (first 12 lines):\n' + note_section)
         print(fallback_text, explicit_text)
         return 1
-    print('crash evidence: a %d-byte target path is named and symbolized by fallback and explicit mapping' % len(str(exe)))
+    print('crash evidence: a %d-byte target path is named and symbolized by %s' %
+          (len(str(exe)), 'fallback and explicit mapping' if note_indices else 'explicit mapping'))
     return 0
 
 
