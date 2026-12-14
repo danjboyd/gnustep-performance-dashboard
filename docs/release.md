@@ -71,9 +71,9 @@ the table, it requires the locator (`~sem_trywait+0x30`,
 `~pthread_condattr_setpshared+0x2d0`). The corresponding-source verifier
 requires the glibc source whenever the record has `libcSymbols`.
 
-The v0.1.14 integration derives its product identity (0.1.14) from the package
-manifest and selects `packaging/linux/v0114-review-inputs.json` in both release
-selection and `csd-ci-inputs.json`. Its one new packaging input is the libc
+The v0.1.14 integration derived its product identity (0.1.14) from the package
+manifest and selected `packaging/linux/v0114-review-inputs.json` in both release
+selection and `csd-ci-inputs.json`. Its one new packaging input was the libc
 symbol table for Debian's libc6 2.41-12+deb13u6 (build ID `e907bd20…`), a
 security update that the CSD builder image installs because its apt sources
 are not pinned. The first v0.1.14 Release run failed the libc-symbols build
@@ -89,6 +89,16 @@ digest changes. `gstrace env` prints the staged paths, on Linux only. The
 v0.1.13 record is restored to the bytes released at the v0.1.13 tag, and a test
 pins it by SHA-256 with v0.1.7 through v0.1.12's. See the
 [v0.1.14 release notes](releases/v0.1.14.md) for feature scope and limitations.
+
+The v0.1.15 integration derives its product identity (0.1.15) from the package
+manifest and selects `packaging/linux/v0115-review-inputs.json` in both release
+selection and `csd-ci-inputs.json`. It adds no packaging input and changes no
+file the record binds, so the record equals v0.1.14's apart from its texts; a
+test pins v0.1.14's record by SHA-256 with the earlier ones. Its one inputs
+change is policy: the CSD builder's apt reads snapshot.debian.org serial
+`20261214T144816Z` (see "Debian snapshot serial" below), which still serves
+the glibc of the unchanged libc table (2.41-12+deb13u6). The release push's
+aarch64 stress run compares against v0.1.14 (`e163158`) as its before arm.
 
 ### Debian snapshot serial
 

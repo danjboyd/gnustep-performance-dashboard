@@ -17,7 +17,7 @@ on:
         default: '200'
       before_ref:
         description: Commit whose agent is the "before" arm (the control)
-        default: 14ac818e884bafefb588f042a6c393760e4bc572
+        default: e16315805c13df43310d0d22f439e6b2ff06b047
 
 permissions:
   contents: read
@@ -31,9 +31,9 @@ jobs:
       PREFIX: ${{ github.workspace }}/out/ci-gnustep
       SKIP_GUI: '1'
       RUNS: ${{ inputs.runs || '200' }}
-      # On push, inputs are empty: the before arm is the release's pre-fix
-      # commit (14ac818); update it for each release.
-      BEFORE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.before_ref || '14ac818e884bafefb588f042a6c393760e4bc572' }}
+      # On push, inputs are empty: the before arm is the previous release's
+      # tag commit (e163158); update it for each release.
+      BEFORE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.before_ref || 'e16315805c13df43310d0d22f439e6b2ff06b047' }}
     steps:
       - uses: actions/checkout@v4
         with:
