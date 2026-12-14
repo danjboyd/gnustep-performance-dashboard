@@ -594,15 +594,11 @@ check "--fail-above-abs 0.5ms: /db still fails, sub-millisecond routes do not" \
 check "--fail-above-abs with a size on a time kind is a usage error" "[ $? = 2 ]"
 "$GSTRACE" diff "$OUT/httpish-before.gstrace" "$OUT/httpish-after.gstrace" --kind signposts --fail-above-abs 1ms >/dev/null 2>&1
 check "--fail-above-abs without --fail-above is a usage error" "[ $? = 2 ]"
-for side in before after; do
-  db_us=2000; [ $side = after ] && db_us=4000
-  record httpish-set-$side --repeat 3 --warmup 0 --instrument points-of-interest --env HTTPISH_SIGNPOSTS=1 \
-    --env HTTPISH_DB_US=$db_us --launch "$OUT/httpish" 0.7 3 4
-done
-"$GSTRACE" diff "$OUT/httpish-set-before.gstrace" "$OUT/httpish-set-after.gstrace" --kind signposts \
-  --group-by message --fail-above 10 --fail-above-abs 0.5ms >"$OUT/httpish-set-abs.txt" 2>"$OUT/httpish-set-abs.err"
+# The live --group-by recording/count check above covers route identity.
+# Gate composition needs fixed latency/noise inputs: lock contention in the
+# live httpish server can swamp even a planted /db slowdown on a busy runner.
 check "run sets: --group-by and --fail-above-abs gate per route, after the noise test (/db only)" \
-  "[ $? = 1 ] && grep -q 'AND by more than 500.00' '$OUT/httpish-set-abs.txt' && grep -q 'Request / /db (+' '$OUT/httpish-set-abs.err' && ! grep -q -E 'Request / /(file|json) \\(' '$OUT/httpish-set-abs.err'"
+  "python3 '$ROOT/Tests/signpost-abs-floor-checks.py' '$GSTRACE' --run-sets >'$OUT/httpish-set-abs.log' 2>&1"
 "$GSTRACE" report "$OUT/httpish-before.gstrace" signposts --group-by message >/dev/null 2>&1
 check "--group-by without --rollup is a usage error" "[ $? = 2 ]"
 "$GSTRACE" diff "$OUT/httpish-before.gstrace" "$OUT/httpish-after.gstrace" --group-by message >/dev/null 2>&1
@@ -624,7 +620,7 @@ bench_drift() {   # bench_drift <name> <bench options...> -- <before> --vs <afte
     >"$OUT/bench-$bench_name.txt" 2>"$OUT/bench-$bench_name.err"
 }
 work_pct() { grep 'drift / PointsOfInterest / Work' "$1" | grep -o -E -- '-?[0-9.]+%' | tail -1 | tr -d '%'; }
-# The three drift checks use 20 Work intervals per run, not the default 3.
+# The drift checks use 20 Work intervals per run, not the default 3.
 # A run's signpost value is the nearest-rank p95 of its intervals
 # (rank ceil(0.95 n)), so with 9 intervals it is the slowest one.  A fixture
 # descheduled once spins ~2 ms past one deadline, and all of that went into
@@ -661,7 +657,7 @@ sys.exit(0 if ok else 1)
 ' '$OUT/bench-abba'"
 # A real 3% slowdown on the after side, on top of the drift: paired abba
 # catches it at --fail-above 2 and names the row.
-bench_drift slow --order abba --fail-above 2 -- "$OUT/drift" --vs /usr/bin/env DRIFT_SLOWDOWN_PERCENT=3 "$OUT/drift"
+bench_drift slow --order abba --env DRIFT_INTERVALS=20 --fail-above 2 -- "$OUT/drift" --vs /usr/bin/env DRIFT_SLOWDOWN_PERCENT=3 "$OUT/drift"
 check "bench gates a 3% slowdown under drift at --fail-above 2 (exit 1, row named)" \
   "[ $? = 1 ] && grep -q 'drift / PointsOfInterest / Work' '$OUT/bench-slow.err' && awk -v p=\$(work_pct '$OUT/bench-slow.txt') 'BEGIN { exit !(p > 2.5 && p < 3.5) }'"
 bench_drift rand1 --order random --seed 7 --pairs 4 -- "$OUT/drift" --vs "$OUT/drift"

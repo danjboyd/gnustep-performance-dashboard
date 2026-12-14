@@ -206,6 +206,18 @@ jobs:
           name: native-arm64-checks
           path: |
             Tests/out/*.log
+            Tests/out/*.txt
+            Tests/out/*.err
+            Tests/out/*.gstrace/RunSet.plist
+            Tests/out/*.gstrace/Info.plist
+            Tests/out/*.gstrace/runs/*.gstrace/Info.plist
+            Tests/out/bench-*/before.gstrace/RunSet.plist
+            Tests/out/bench-*/after.gstrace/RunSet.plist
+            Tests/out/bench-*/*.gstrace/Info.plist
+            Tests/out/bench-*/*.gstrace/runs/*.gstrace/Info.plist
+            Tests/out/signpost-abs-floor/**/*.plist
+            Tests/out/signpost-abs-floor/**/*.txt
+            Tests/out/signpost-abs-floor/**/*.err
             Tests/out/crash-evidence/
           if-no-files-found: ignore
           retention-days: 7

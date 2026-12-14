@@ -33,8 +33,8 @@ def record(kind, ms, payload=b'', aux=0, tid=4242):
     return struct.pack('<HHIQII', kind, 0, size, START + round(ms * 1000000), tid, aux) + payload + bytes(size - 24 - len(payload))
 
 
-def fixture(path, side):
-    path.mkdir()
+def fixture(path, side, offset=0.0, db=None):
+    path.mkdir(parents=True)
     data = struct.pack('<8sIIIIQQIIII256s', b'GSPTRACE', 1, 312, 4242, 0, START, 0, 8, 1, 1000, 10000, b'/synthetic/routes')
     data += record(2, 0, b'main\0', aux=1)
     for key, text in {1: 'Request', 2: 'server', 3: 'requests'}.items():
@@ -45,7 +45,8 @@ def fixture(path, side):
             spid += 1
             message = route.encode()
             payload = struct.pack('<QIIII', spid, 2, 3, 1, len(message)) + message + b'\0'
-            data += record(11, t, payload, aux=1) + record(11, t + durations[side], payload, aux=2)
+            duration = db if route == '/db' and db is not None else durations[side] + offset
+            data += record(11, t, payload, aux=1) + record(11, t + duration, payload, aux=2)
             t += 5.0
     data += record(18, t + 1)
     (path / 'events-4242.bin').write_bytes(data)
@@ -60,6 +61,55 @@ def diff(*options):
 
 def failed(stderr):
     return {route for route in ROUTES if 'Request / %s (' % route in stderr}
+
+
+def runset(path, side, noisy=False):
+    identifier = path.name
+    entries = []
+    for index, offset in enumerate((-0.002, -0.001, 0.0, 0.001, 0.002), 1):
+        relative = '.' if index == 1 else 'runs/%d.gstrace' % index
+        bundle = path if index == 1 else path / relative
+        db = (1.0, 2.0, 4.0, 6.0, 7.0)[index - 1] if noisy else None
+        fixture(bundle, side, offset, db)
+        info = plistlib.loads((bundle / 'Info.plist').read_bytes())
+        info.update(RunSetIdentifier=identifier, RunSetIndex=index, CaptureStatus='complete')
+        (bundle / 'Info.plist').write_bytes(plistlib.dumps(info))
+        entries.append(dict(Index=index, Path=relative, ExitCode=0, Capture='complete', Interrupted=False))
+    manifest = dict(RunSetKind='org.gnustep.performance-dashboard.run-set', FormatVersion=1,
+                    Identifier=identifier, Launch={'Instruments': ['points-of-interest']},
+                    RequestedRuns=5, WarmupRuns=0, Runs=entries)
+    (path / 'RunSet.plist').write_bytes(plistlib.dumps(manifest))
+
+
+if '--run-sets' in sys.argv:
+    before, after = out / 'before.gstrace', out / 'after.gstrace'
+    runset(before, 0)
+    runset(after, 1)
+    options = ('--fail-above', '10', '--fail-above-abs', '0.5ms')
+    code, text, err = diff(*options)
+    (out / 'gate.txt').write_text(text)
+    (out / 'gate.err').write_text(err)
+    assert code == 1 and failed(err) == {'/db'}, (code, text, err)
+    assert 'AND by more than 500.00' in text, text
+    # Each run has a known +/-2 us offset (MAD 1 us). All routes clear
+    # the noise gate; the absolute floor must excuse /mid, /json and /file.
+    code, text, err = diff('--fail-above', '10')
+    assert code == 1 and failed(err) == set(ROUTES), (code, text, err)
+    # No planted regression: no row can fail, even with the same noise.
+    after = before
+    code, text, err = diff(*options)
+    assert code == 0 and not failed(err), (code, text, err)
+    # Same +2 ms center, but after /db has MAD 2 ms: the unchanged noise
+    # gate must reject this unreliable effect despite both size thresholds.
+    after = out / 'noisy.gstrace'
+    runset(after, 1, noisy=True)
+    code, text, err = diff(*options)
+    (out / 'noise-control.txt').write_text(text)
+    (out / 'noise-control.err').write_text(err)
+    assert code == 0 and not failed(err), (code, text, err)
+    print('PASS run-set route gates: fixed /db regression caught; sub-floor routes exempt; '
+          'relative-only, matched and high-noise controls. Artifacts:', out)
+    sys.exit(0)
 
 
 before, after = out / 'before.gstrace', out / 'after.gstrace'
