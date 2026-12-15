@@ -7,7 +7,9 @@
      /db    a lock-guarded "database": a 2 ms query under one shared lock
      /file  write and read back a temporary file
    Load threads ("load-client-N") send requests round robin until the time
-   is up, then the server stops and prints per-route counts and latencies.
+   is up, then the server stops, waits for every worker and load thread to
+   finish (so a request still in flight at the stop is counted), and prints
+   per-route counts and latencies.
 
    httpish [seconds] [workers] [clients]   (default 3 6 8)
    HTTPISH_SIGNPOSTS=1 adds one "Request" interval per request (category
@@ -30,6 +32,7 @@
 static int listenFD;
 static uint16_t port;
 static atomic_bool stopping;
+static atomic_int running;   /* worker and load threads not yet finished */
 static NSLock *database;
 static os_log_t requests;
 static BOOL signposts;
@@ -123,6 +126,7 @@ serve(int fd)
       serve(fd);
       close(fd);
     }
+  atomic_fetch_sub(&running, 1);
 }
 - (void) load: (NSNumber *)client
 {
@@ -144,6 +148,7 @@ serve(int fd)
       close(fd);
       i++;
     }
+  atomic_fetch_sub(&running, 1);
 }
 @end
 
@@ -182,19 +187,29 @@ main(int argc, char **argv)
           NSThread *t = [[NSThread alloc] initWithTarget: w selector: @selector(run:) object: nil];
           [t setName: [NSString stringWithFormat: @"http-worker-%d", k]];
           [threads addObject: t];
+          atomic_fetch_add(&running, 1);
           [t start];
         }
       for (int k = 0; k < clients; k++)
         {
           NSThread *t = [[NSThread alloc] initWithTarget: w selector: @selector(load:) object: @(k)];
           [t setName: [NSString stringWithFormat: @"load-client-%d", k]];
+          atomic_fetch_add(&running, 1);
           [t start];
         }
       [NSThread sleepForTimeInterval: seconds];
       atomic_store(&stopping, true);
       shutdown(listenFD, SHUT_RDWR);   /* wake workers blocked in accept */
       close(listenFD);
-      [NSThread sleepForTimeInterval: 0.3];
+      /* Count only after every thread has finished: a request in flight at
+         the stop ends its signpost interval before it is counted.  The wait
+         is bounded so a wedged thread cannot hang the fixture.  */
+      uint64_t deadline = now_ns() + 10000000000ull;
+      while (atomic_load(&running) > 0 && now_ns() < deadline)
+        usleep(1000);
+      if (atomic_load(&running) > 0)
+        fprintf(stderr, "httpish: %d threads still running after 10 s; counts may be short\n",
+                atomic_load(&running));
       for (int r = 0; r < 3; r++)
         {
           unsigned long long c = atomic_load(&served[r]);
