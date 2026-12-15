@@ -35,7 +35,7 @@ in-app updates through **Check for Updates…**. See
 
 ## Installing
 
-Current stable: [v0.1.14](https://github.com/danjboyd/gnustep-performance-dashboard/releases/tag/v0.1.14). Download `PerformanceDashboard-0.1.14-x86_64.AppImage` (sha256 `aa74eee5d1aa2183b2da31e98165afc7d4fa52cf000fa77ab3be0e1be9c77e04`) for Debian 13 amd64 with X11 or XWayland; see [Installing](#installing). Linux aarch64 is CLI/agent from source only.
+Current stable: [v0.1.15](https://github.com/danjboyd/gnustep-performance-dashboard/releases/tag/v0.1.15). Download `PerformanceDashboard-0.1.15-x86_64.AppImage` (sha256 `cedaa59ad02b7f4c97f53d6d2352d6e58693b00b31a7f14801be1b0de2b2557c`) for Debian 13 amd64 with X11 or XWayland; see [Installing](#installing). Linux aarch64 is CLI/agent from source only.
 
 Download the `PerformanceDashboard-*-x86_64.AppImage` asset from the
 [latest release](https://github.com/danjboyd/gnustep-performance-dashboard/releases/latest).
