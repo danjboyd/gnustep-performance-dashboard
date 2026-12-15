@@ -96,6 +96,31 @@ jobs:
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           sh Tests/run.sh
 
+      # The libc symbol table is keyed to Debian 13's libc6 2.41-12+deb13u6
+      # (build e907bd20...); this runner has Ubuntu's glibc, so make check
+      # counts that e2e as a skip.  Here the table is built and verified
+      # against the review record, and the e2e runs with --require against
+      # the pinned deb13u6 glibc bound over the runner's in a mount
+      # namespace scoped to the step (.github/scripts/libc-e2e-ci.sh).
+      - name: libc symbol table pins
+        id: libc-pins
+        run: echo "key=$(bash .github/scripts/libc-e2e-ci.sh key)" >>"$GITHUB_OUTPUT"
+
+      - name: Cache pinned Debian libc packages
+        uses: actions/cache@v4
+        with:
+          path: out/ci-libc-debs
+          key: ${{ steps.libc-pins.outputs.key }}
+
+      - name: Stage and verify the A5 libc table
+        run: bash .github/scripts/libc-e2e-ci.sh stage
+
+      - name: libc symbol table e2e (deb13u6 libc bound)
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          bash .github/scripts/libc-e2e-ci.sh run
+
       - name: Keep x86 gate diagnostics
         if: always()
         uses: actions/upload-artifact@v4

@@ -507,40 +507,17 @@ capture_ok httpish-short
 "$GSTRACE" report "$OUT/httpish-short.gstrace" threads >"$OUT/httpish-short-threads.txt" 2>/dev/null
 check "a pool named at start and gone in under 1 s shows all 16 names, none as httpish" \
   "[ \$(grep -c -E '^(http-worker|load-client)-[0-7] ' '$OUT/httpish-short-threads.txt') = 16 ] && ! grep -q -E '^httpish [0-9]' '$OUT/httpish-short-threads.txt'"
-# The packaged libc symbol table, read by this tree's gstrace.  CI's review
-# phase exports PD_LIBC_SYMBOLS_DIR (build-libc-symbols.py's output);
-# without it, or on a libc of another build, this is a counted skip.
+# The packaged libc symbol table, read by this tree's gstrace
+# (Tests/libc-e2e.sh, shared with CI's dedicated step).  The CSD review
+# phase exports PD_LIBC_SYMBOLS_DIR (build-libc-symbols.py's output); a
+# libc of another build is a counted skip.  CI's x86_64 runner has Ubuntu's
+# glibc, so CI runs this check in its own step, "libc symbol table e2e
+# (deb13u6 libc bound)", with the table's libc in a mount namespace.
+. "$ROOT/Tests/libc-e2e.sh"
 if [ -n "${PD_LIBC_SYMBOLS_DIR:-}" ]; then
-  python3 "$ROOT/Tests/libc-symbols-e2e.py" --gstrace "$GSTRACE" --httpish "$OUT/httpish" \
-    --tables "$PD_LIBC_SYMBOLS_DIR" >"$OUT/libc-symbols-e2e.log" 2>&1
-  rc=$?
-  if [ $rc -eq 0 ]; then
-    pass "libc symbol table: libc frames named from the table, the locator without it"
-    # The AppImage's layout, with GSP_LIBC_SYMBOLS unset: the table in
-    # usr/runtime/share (the packager rewrites usr/share), found by gstrace
-    # from usr/runtime/bin and by the app from usr/app/<name>.app.
-    walk="$OUT/libc-walkup"
-    rm -rf "$walk"
-    mkdir -p "$walk/usr/runtime/bin" "$walk/usr/runtime/share/gsperformance/libc-symbols" \
-             "$walk/usr/app/PerformanceDashboard.app" "$walk/usr/share/applications"
-    cp "$PD_LIBC_SYMBOLS_DIR"/*.tsv "$walk/usr/runtime/share/gsperformance/libc-symbols/"
-    cp "$GSTRACE" "$walk/usr/runtime/bin/gstrace-bin"
-    cp "$GSTRACE" "$walk/usr/app/PerformanceDashboard.app/PerformanceDashboard"
-    walk_info() { env -u GSP_LIBC_SYMBOLS LD_LIBRARY_PATH="$ROOT/GSPerformance/obj:${LD_LIBRARY_PATH:-}" \
-                    "$1" info "$OUT/httpish.gstrace" 2>/dev/null | grep -c 'libc\.so\.6: [1-9][0-9]* of [0-9]* named from the packaged table'; }
-    check "libc symbol table in usr/runtime/share: found from usr/runtime/bin and from usr/app" \
-      "[ \$(walk_info '$walk/usr/runtime/bin/gstrace-bin') = 1 ] && [ \$(walk_info '$walk/usr/app/PerformanceDashboard.app/PerformanceDashboard') = 1 ]"
-    rm -rf "$walk/usr/runtime/share/gsperformance"
-    check "libc symbol table walk-up: without the table, no frames named from it" \
-      "[ \$(walk_info '$walk/usr/runtime/bin/gstrace-bin') = 0 ]"
-  elif [ $rc -eq 77 ]; then
-    skip "libc symbol table e2e: $(tail -1 "$OUT/libc-symbols-e2e.log")"
-  else
-    cat "$OUT/libc-symbols-e2e.log"
-    fail "libc symbol table e2e"
-  fi
+  libc_e2e "$PD_LIBC_SYMBOLS_DIR"
 else
-  skip "libc symbol table e2e: runner $(uname -m); PD_LIBC_SYMBOLS_DIR is not set; only reviewed table is x86_64 Debian build e907bd205d03af51e2d0b55c81ba97353bd2e3f5 (A5 recipe); no reviewed native ARM table"
+  skip "libc symbol table e2e: runner $(uname -m); PD_LIBC_SYMBOLS_DIR is not set; only reviewed table is x86_64 Debian build e907bd205d03af51e2d0b55c81ba97353bd2e3f5 (A5 recipe), checked on x86_64 CI by the step \"libc symbol table e2e (deb13u6 libc bound)\"; no reviewed native ARM table"
 fi
 
 # libgsperf for targets: the AppImage's libgsperf-only directory (staged here

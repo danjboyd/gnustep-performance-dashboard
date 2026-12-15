@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "kind": "pd-ci-libc-runtime",
+  "note": "CI only, never packaged. The libc6 runtime whose libc.so.6 is the build the libc symbol table (libc-symbols.json) is keyed to. CI's x86_64 runner has Ubuntu's glibc, so the libc table end-to-end check runs with these libraries bound over the runner's in a private mount namespace (.github/scripts/libc-e2e-ci.sh). Same snapshot serial as libc-symbols.json's libc6-dbg.",
+  "arch": "x86_64",
+  "buildId": "e907bd205d03af51e2d0b55c81ba97353bd2e3f5",
+  "libc6Version": "2.41-12+deb13u6",
+  "package": {
+    "name": "libc6",
+    "version": "2.41-12+deb13u6",
+    "debianArch": "amd64",
+    "file": "libc6_2.41-12+deb13u6_amd64.deb",
+    "sha256": "e9bb3497fa0def62266ef6300d07ce830ef52d52922352723417d3719ef87f0e",
+    "size": 2852508,
+    "url": "https://snapshot.debian.org/archive/debian-security/20261208T173612Z/pool/updates/main/g/glibc/libc6_2.41-12+deb13u6_amd64.deb"
+  }
+}
