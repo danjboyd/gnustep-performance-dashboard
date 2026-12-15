@@ -3,7 +3,8 @@
 """The packaged libc symbol table, end to end: httpish recorded and read
 with gstrace on a host whose libc.so.6 is the table's build.
 
-    libc-symbols-e2e.py --gstrace GSTRACE --httpish HTTPISH [--tables DIR] [--require]
+    libc-symbols-e2e.py --gstrace GSTRACE --httpish HTTPISH [--tables DIR]
+                        [--recipe RECIPE] [--require]
 
 With --tables, gstrace reads tables from DIR through GSP_LIBC_SYMBOLS (a
 development tree); without it, from its own walk-up lookup (the packaged
@@ -17,9 +18,16 @@ gstrace in an extracted AppImage, with GSP_LIBC_SYMBOLS unset).
   names     the call tree shows __syscall_cancel_arch and start_thread and
             no ~sem_trywait+ or ~pthread_condattr_setpshared+ locator
   no table  with GSP_LIBC_SYMBOLS at an empty directory, the same trace
-            keeps the locator (~sem_trywait+0x30 for __syscall_cancel_arch,
-            ~pthread_condattr_setpshared+0x2d0 for start_thread, in this
-            libc build) and counts libc frames as unresolved
+            keeps the locator and counts libc frames as unresolved.  The
+            locator is the nearest preceding .dynsym export, computed from
+            the table and this libc: ~sem_trywait+0x30 for
+            __syscall_cancel_arch and ~pthread_condattr_setpshared+0x2d0 for
+            start_thread in the x86_64 build e907bd20...
+
+--recipe (default packaging/linux/libc-symbols.json, the x86_64 recipe the
+review record names) selects the build: libc-symbols-arm64.json is the
+CI-pinned aarch64 recipe.  libc.so.6 is read from this machine's multiarch
+directory.
 
 Exits 77 when this host's libc.so.6 is not the recipe's build (the table
 cannot name it), or readelf is missing; with --require (the CSD image,
@@ -29,6 +37,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -36,7 +45,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-LIBC = Path('/lib/x86_64-linux-gnu/libc.so.6')
+LIBC = Path('/lib') / {'aarch64': 'aarch64-linux-gnu'}.get(platform.machine(), 'x86_64-linux-gnu') / 'libc.so.6'
+NAMED = ('__syscall_cancel_arch', 'start_thread')   # the "names" pair, by role
 
 
 def build_id(path):
@@ -82,6 +92,28 @@ def func_ranges(table):
     return ranges, exports
 
 
+def locators(table):
+    """The no-table locator of each NAMED function: ~<nearest preceding
+    .dynsym export>+0x<distance>, as the symbolicator writes it."""
+    starts = {}
+    for row in table.read_text().splitlines():
+        fields = row.split()
+        if not row.startswith('#') and len(fields) >= 3:
+            for name in fields[2].split('|'):
+                starts.setdefault(name, int(fields[0], 16))
+    _, exports = func_ranges(table)
+    found = {}
+    for name in NAMED:
+        if name not in starts:
+            return None
+        before = [(start, export) for export, start in exports.items() if start <= starts[name]]
+        if not before:
+            return None
+        start, export = max(before)
+        found[name] = '~%s+0x%x' % (export, starts[name] - start)
+    return found
+
+
 def fde_ranges():
     """pc_begin -> pc_end of every FDE in libc's .eh_frame."""
     dump = subprocess.check_output(['readelf', '--debug-dump=frames', str(LIBC)], text=True)
@@ -113,10 +145,11 @@ def main():
     parser.add_argument('--gstrace', required=True)
     parser.add_argument('--httpish', required=True)
     parser.add_argument('--tables')
+    parser.add_argument('--recipe', default=str(ROOT / 'packaging/linux/libc-symbols.json'))
     parser.add_argument('--require', action='store_true')
     args = parser.parse_args()
     skip = 1 if args.require else 77
-    recipe = json.loads((ROOT / 'packaging/linux/libc-symbols.json').read_text())
+    recipe = json.loads(Path(args.recipe).read_text())
     if not shutil.which('readelf') or not LIBC.is_file():
         print('libc-symbols e2e skipped: needs readelf and ' + str(LIBC))
         return skip
@@ -157,6 +190,13 @@ def main():
         line = re.search(r'^\s+libc\.so\.6: (\d+) of (\d+) named from the packaged table \(glibc (\S+)\)$', info, re.M)
         unresolved = re.search(r'^\s+libc\.so\.6: (\d+) of \d+ unresolved', info, re.M)
         tree = read('report', str(trace), 'calltree')
+        table = table_path(args, recipe['buildId'])
+        located = locators(table) if table else None
+        if located is None:
+            check('locators: %s and %s in the table, each after a .dynsym export' % NAMED, False,
+                  'table %s' % (table or 'not found'))
+            return 1
+        exports = [located[name][1:].split('+')[0] for name in NAMED]
         residue, detail = True, ''
         if unresolved is not None:
             labels = set()
@@ -164,23 +204,22 @@ def main():
                 text = tree if kind == 'cpu' else read('report', str(trace), 'calltree', '--kind', kind)
                 for tilde, name, offset in re.findall(r'(~?)([\w.]+)\+0x([0-9a-f]+)  \(libc\.so\.6\)', text):
                     labels.add((tilde, name, int(offset, 16)))
-            table = table_path(args, recipe['buildId'])
-            residue, detail = unnameable(labels, table) if table else (False, 'table file not found')
+            residue, detail = unnameable(labels, table)
             print('unresolved libc frames (%s), by FDE:\n%s' % (unresolved[1], detail))
         check('table: libc.so.6 frames named from the packaged table (glibc %s), and any left unresolved '
               'lie outside every FUNC range' % recipe['source']['version'],
               line is not None and int(line[1]) > 0 and line[3] == recipe['source']['version'] and residue,
               info + detail)
-        check('names: __syscall_cancel_arch and start_thread, no sem_trywait/pthread_condattr_setpshared locator',
-              '__syscall_cancel_arch' in tree and 'start_thread' in tree
-              and not re.search(r'~(sem_trywait|pthread_condattr_setpshared)\+0x', tree),
+        check('names: %s and %s, no %s/%s locator' % (*NAMED, *exports),
+              all(name in tree for name in NAMED)
+              and not re.search(r'~(%s)\+0x' % '|'.join(map(re.escape, exports)), tree),
               '\n'.join(sorted(set(re.findall(r'~?\b\w+\+0x[0-9a-f]+', tree)))[:20]))
         bare = read('info', str(trace), tables=False)
         bare_tree = read('report', str(trace), 'calltree', tables=False)
-        check('no table: ~sem_trywait+0x30 and ~pthread_condattr_setpshared+0x2d0, libc frames unresolved',
+        check('no table: %s and %s, libc frames unresolved' % tuple(located[name] for name in NAMED),
               'named from the packaged table' not in bare
               and re.search(r'^\s+libc\.so\.6: [1-9]\d* of \d+ unresolved', bare, re.M) is not None
-              and '~sem_trywait+0x30' in bare_tree and '~pthread_condattr_setpshared+0x2d0' in bare_tree,
+              and all(located[name] in bare_tree for name in NAMED),
               bare + '\n'.join(sorted(set(re.findall(r'~\w+\+0x[0-9a-f]+', bare_tree)))))
     print('libc-symbols e2e checks: %d of 3 passed' % (3 - failures))
     return 1 if failures else 0

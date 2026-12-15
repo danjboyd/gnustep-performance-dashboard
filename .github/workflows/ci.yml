@@ -191,8 +191,10 @@ jobs:
             Tests/out/gui-*
           if-no-files-found: ignore
 
-  # libc e2e is a counted skip: the only reviewed table is x86_64 Debian build
-  # e907bd205d03af51e2d0b55c81ba97353bd2e3f5 (A5 recipe); no reviewed native ARM table.
+  # make check counts the libc e2e as a skip here (the runner has Ubuntu's
+  # glibc); the steps after it run it against Debian's arm64 libc6
+  # 2.41-12+deb13u6 (build de434b6a...) with a CI-pinned table, not part of a
+  # review record (no aarch64 package exists).
   linux-arm64:
     name: Linux aarch64 (headless CLI and agent)
     runs-on: ubuntu-24.04-arm
@@ -245,6 +247,21 @@ jobs:
           ulimit -c unlimited
           python3 scripts/with-private-home.py "$RUNNER_TEMP/pd-arm-check-home" -- \
             make HEADLESS=1 CC=clang check
+      - name: libc symbol table pins
+        id: libc-pins
+        run: echo "key=$(bash .github/scripts/libc-e2e-ci.sh key)" >>"$GITHUB_OUTPUT"
+      - name: Cache pinned Debian libc packages
+        uses: actions/cache@v4
+        with:
+          path: out/ci-libc-debs
+          key: ${{ steps.libc-pins.outputs.key }}
+      - name: Stage and verify the CI-pinned arm64 libc table
+        run: bash .github/scripts/libc-e2e-ci.sh stage
+      - name: libc symbol table e2e (deb13u6 arm64 libc bound)
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          bash .github/scripts/libc-e2e-ci.sh run
       - name: Collect crash evidence
         if: always()
         run: .github/scripts/crash-evidence.sh "$RUNNER_TEMP/cores" Tests/out Tests/out/crash-evidence Tests/out/crash-executables.tsv

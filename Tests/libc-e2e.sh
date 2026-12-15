@@ -6,20 +6,20 @@
 #   sourced by Tests/run.sh, which calls libc_e2e when PD_LIBC_SYMBOLS_DIR
 #   is set (its pass/fail/skip/check count in the suite's totals);
 #
-#   bash Tests/libc-e2e.sh --tables DIR [--require]
+#   bash Tests/libc-e2e.sh --tables DIR [--recipe RECIPE] [--require]
 #   run on its own (CI's "libc symbol table e2e" step, inside a mount
 #   namespace with the table's libc bound over the runner's).  Needs the
 #   gstrace and httpish that Tests/run.sh built.  Exits 1 on any failure;
 #   with --require a host libc of another build is a failure, not a skip.
 
-# libc_e2e <tables-dir> [--require]: uses ROOT, OUT, GSTRACE and the
-# caller's pass/fail/skip/check.
+# libc_e2e <tables-dir> [--require]: uses ROOT, OUT, GSTRACE, the caller's
+# pass/fail/skip/check and PD_LIBC_RECIPE (default: the x86_64 recipe).
 libc_e2e() {
-  local tables=$1 require=${2:-} rc walk
-  echo "libc-e2e: /lib/x86_64-linux-gnu/libc.so.6 is build" \
-    "$(readelf -n /lib/x86_64-linux-gnu/libc.so.6 2>/dev/null | sed -n 's/.*Build ID: //p')"
+  local tables=$1 require=${2:-} rc walk libc
+  libc=/lib/$(uname -m)-linux-gnu/libc.so.6
+  echo "libc-e2e: $libc is build $(readelf -n "$libc" 2>/dev/null | sed -n 's/.*Build ID: //p')"
   python3 "$ROOT/Tests/libc-symbols-e2e.py" --gstrace "$GSTRACE" --httpish "$OUT/httpish" \
-    --tables "$tables" $require >"$OUT/libc-symbols-e2e.log" 2>&1
+    --tables "$tables" ${PD_LIBC_RECIPE:+--recipe "$PD_LIBC_RECIPE"} $require >"$OUT/libc-symbols-e2e.log" 2>&1
   rc=$?
   if [ $rc -eq 0 ]; then
     grep -E '^PASS |checks:' "$OUT/libc-symbols-e2e.log"
@@ -55,8 +55,9 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   while [ $# -gt 0 ]; do
     case $1 in
       --tables) tables=$2; shift 2 ;;
+      --recipe) PD_LIBC_RECIPE=$2; shift 2 ;;
       --require) require=--require; shift ;;
-      *) echo "usage: bash Tests/libc-e2e.sh --tables DIR [--require]" >&2; exit 2 ;;
+      *) echo "usage: bash Tests/libc-e2e.sh --tables DIR [--recipe RECIPE] [--require]" >&2; exit 2 ;;
     esac
   done
   [ -n "$tables" ] || { echo "libc-e2e: --tables DIR is required" >&2; exit 2; }

@@ -517,7 +517,7 @@ check "a pool named at start and gone in under 1 s shows all 16 names, none as h
 if [ -n "${PD_LIBC_SYMBOLS_DIR:-}" ]; then
   libc_e2e "$PD_LIBC_SYMBOLS_DIR"
 else
-  skip "libc symbol table e2e: runner $(uname -m); PD_LIBC_SYMBOLS_DIR is not set; only reviewed table is x86_64 Debian build e907bd205d03af51e2d0b55c81ba97353bd2e3f5 (A5 recipe), checked on x86_64 CI by the step \"libc symbol table e2e (deb13u6 libc bound)\"; no reviewed native ARM table"
+  skip "libc symbol table e2e: runner $(uname -m); PD_LIBC_SYMBOLS_DIR is not set; only reviewed table is x86_64 Debian build e907bd205d03af51e2d0b55c81ba97353bd2e3f5 (A5 recipe), checked on x86_64 CI by the step \"libc symbol table e2e (deb13u6 libc bound)\"; no reviewed native ARM table: aarch64 CI checks Debian arm64 build de434b6abb901313cb1b989f26ef77a4e48eb2a6 with a CI-pinned table in the step \"libc symbol table e2e (deb13u6 arm64 libc bound)\""
 fi
 
 # libgsperf for targets: the AppImage's libgsperf-only directory (staged here
