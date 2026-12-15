@@ -534,7 +534,7 @@ if [ -n "${PD_LIBC_SYMBOLS_DIR:-}" ]; then
     fail "libc symbol table e2e"
   fi
 else
-  skip "libc symbol table e2e: PD_LIBC_SYMBOLS_DIR is not set"
+  skip "libc symbol table e2e: runner $(uname -m); PD_LIBC_SYMBOLS_DIR is not set; only reviewed table is x86_64 Debian build e907bd205d03af51e2d0b55c81ba97353bd2e3f5 (A5 recipe); no reviewed native ARM table"
 fi
 
 # libgsperf for targets: the AppImage's libgsperf-only directory (staged here

@@ -150,6 +150,8 @@ jobs:
             Tests/out/gui-*
           if-no-files-found: ignore
 
+  # libc e2e is a counted skip: the only reviewed table is x86_64 Debian build
+  # e907bd205d03af51e2d0b55c81ba97353bd2e3f5 (A5 recipe); no reviewed native ARM table.
   linux-arm64:
     name: Linux aarch64 (headless CLI and agent)
     runs-on: ubuntu-24.04-arm
@@ -170,6 +172,12 @@ jobs:
             libcairo2-dev libfreetype-dev libfontconfig-dev \
             libx11-dev libxext-dev libxft-dev libxrender-dev libxt-dev libxmu-dev \
             libunwind8 python3 python3-yaml libglib2.0-dev gdb
+      - name: Log native ARM libc identity
+        continue-on-error: true
+        run: |
+          dpkg -s libc6 | grep '^Version:' || true
+          readelf -n /lib/aarch64-linux-gnu/libc.so.6 | grep 'Build ID:' || true
+          file -L /lib/aarch64-linux-gnu/libc.so.6 || true
       - name: Cache native ARM GNUstep
         id: cache
         uses: actions/cache@v4
