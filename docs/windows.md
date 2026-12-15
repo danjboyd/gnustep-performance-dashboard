@@ -71,3 +71,63 @@ may not be available on the other host. Embed symbols before moving a trace
 when the original executables will not accompany it. CI exchanges native
 fixture recordings between Linux and Windows and compares their summaries
 with `Tests/trace-portability.py`.
+
+## Mark app phases with signposts (awaiting Windows verification)
+
+The following example awaits Windows build and recording verification by the
+Workforce colleague agent. Its C API syntax has been checked against the
+shared headers on Linux; that does not qualify the Windows link or capture.
+
+Save this as `phases.c`. A name identifies the phase across recordings; the
+same generated ID pairs one interval's begin and end. Events mark a point
+inside or between intervals.
+
+```c
+#include <os/signpost.h>
+
+static void
+process_items(unsigned count)
+{
+  volatile unsigned result = 0;
+  for (unsigned i = 0; i < count; i++)
+    result += i;
+  (void)result;
+}
+
+int
+main(void)
+{
+  os_log_t phases = os_log_create("com.example.workforce", "Phases");
+  os_signpost_id_t load = os_signpost_id_generate(phases);
+  os_signpost_interval_begin(phases, load, "Load", "items=%u", 10000u);
+  process_items(10000);
+  os_signpost_interval_end(phases, load, "Load");
+
+  os_signpost_event_emit(phases, OS_SIGNPOST_ID_EXCLUSIVE, "Ready");
+  os_signpost_id_t render = os_signpost_id_generate(phases);
+  os_signpost_interval_begin(phases, render, "Render");
+  process_items(20000);
+  os_signpost_interval_end(phases, render, "Render");
+  return 0;
+}
+```
+
+From the Performance Dashboard source root in an MSYS2 **clang64** shell,
+with the Windows runtime already built, link against the import library for
+`gsperf.dll` and place the DLL beside the executable:
+
+```sh
+clang -std=gnu11 -Wall -Wextra -IRuntime/include phases.c \
+  -LRuntime/obj -lgsperf -o phases.exe
+cp Runtime/obj/gsperf.dll .
+gstrace record --template Logging -o phases.gstrace --launch ./phases.exe
+gstrace report phases.gstrace signposts --rollup --exclusive
+```
+
+`Runtime/obj/libgsperf.dll.a` is the import library selected by `-lgsperf`;
+`gsperf.dll` forwards signposts to the recording agent. Keep the DLL on the
+normal Windows DLL search path (beside the executable above). The Logging
+template enables Points of Interest and os_log. The rollup groups named
+intervals across occurrences; exclusive time subtracts nested intervals.
+Use `gstrace report phases.gstrace signposts` to inspect individual intervals
+and the `Ready` event, which is not a duration in the rollup.

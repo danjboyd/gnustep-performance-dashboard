@@ -31,6 +31,8 @@
 #include <sys/types.h>
 
 #include "GSPerformance/gsp_format.h"
+#include "gsp_thread_states.h"
+#include "gsp_arch.h"
 
 #define GSP_EXPORT __attribute__((visibility("default")))
 #define GSP_HIDDEN __attribute__((visibility("hidden")))
@@ -47,11 +49,17 @@ typedef struct gsp_config
 {
   char output[1024];          /* trace bundle directory */
   bool cpu_sampling;
+  bool wall_threads_blocked;   /* opt-in cooperative blocked stacks */
+  unsigned blocked_unwind_budget; /* base new walks per writer pass; cached stacks are free */
+  unsigned blocked_unwind_max;    /* adaptive ceiling on new walks per pass */
+  uint64_t blocked_walk_ns;       /* stop starting walks after this much walking per pass */
+  bool thread_states;          /* opt-in Linux proc-state track */
   bool wall_sampling_main;    /* main-thread wall clock samples (Hangs) */
   bool allocations;
   bool refcounts;
   bool leaks;
   bool signposts;
+  bool display;                /* opt-in GNUstep base display hooks */
   bool zombies;
   bool file_io;               /* File Activity */
   bool network;               /* Network */
@@ -105,12 +113,24 @@ enum
 typedef struct gsp_thread
 {
   atomic_int state;
+  gsp_state_polls state_polls; /* writer owned while ACTIVE/EXITED */
+  /* Owner publishes atomics, writer alone owns the cache. Generation is
+     monotonic across slot reuse, never reset to a previous incarnation. */
+  _Atomic uint64_t wait_generation, wait_regs[17];
+  _Atomic uintptr_t wait_wrapper_sp;
+  atomic_uint wait_kind;
+  uint64_t blocked_last, blocked_cache_gen, blocked_cache_epoch;
+  uint32_t blocked_stack, blocked_cache_kind, blocked_cache_flags;
   pid_t tid;
   unsigned flags;              /* GSP_THREAD_* */
+  char name[16];               /* last name recorded (comm, at most 15 bytes) */
   gsp_ring ring_signal;
   gsp_ring ring_normal;
+  /* 0/0 until known. stack_hi is published last (release), so a reader that
+     sees it nonzero also sees stack_lo. */
   uintptr_t stack_lo, stack_hi;
-  uintptr_t tls_base;          /* %fs base: the thread control block */
+  bool stack_pending;          /* bounds deferred: registered in allocator context */
+  uintptr_t tls_base;          /* architecture's thread pointer */
   timer_t cpu_timer;
   timer_t wall_timer;
   bool has_cpu_timer, has_wall_timer;
@@ -119,17 +139,35 @@ typedef struct gsp_thread
   /* stop-the-world state */
   atomic_int suspended;
   uintptr_t saved_sp;
-  uintptr_t saved_fs;
-  uint64_t saved_regs[NGREG];
+  uintptr_t saved_tp;
+  uint64_t saved_regs[GSP_SAVED_REG_COUNT];
 } gsp_thread;
 
 GSP_HIDDEN extern gsp_thread *gsp_threads[GSP_MAX_THREADS];
 GSP_HIDDEN extern atomic_int gsp_thread_count;
 GSP_HIDDEN extern GSP_TLS gsp_thread *gsp_self_thread;
 GSP_HIDDEN extern GSP_TLS int gsp_in_agent;   /* reentrancy guard */
+/* Initial-exec TLS is available before constructors and cannot allocate on
+   first access from a sampling signal. Keep the whole allocator wrapper in
+   scope, including its bookkeeping and every early return. */
+GSP_HIDDEN extern GSP_TLS volatile sig_atomic_t gsp_allocator_depth;
+static inline void
+gsp_allocator_leave(int *scope)
+{
+  (void)scope;
+  atomic_signal_fence(memory_order_seq_cst);
+  gsp_allocator_depth--;
+}
+#define GSP_ALLOCATOR_SCOPE \
+  int allocator_scope __attribute__((cleanup(gsp_allocator_leave))) = 0; \
+  gsp_allocator_depth++; \
+  atomic_signal_fence(memory_order_seq_cst)
+
 GSP_HIDDEN extern GSP_TLS int gsp_is_internal;
 
 GSP_HIDDEN gsp_thread *gsp_thread_current(void); /* registers lazily */
+GSP_HIDDEN const char *gsp_sanitizer_runtime(void); /* NULL when none */
+GSP_HIDDEN void gsp_alloc_resolve_sanitizer(void);
 GSP_HIDDEN void gsp_thread_start_timers(gsp_thread *t);
 GSP_HIDDEN void gsp_thread_finish(gsp_thread *t);
 
@@ -202,16 +240,27 @@ GSP_HIDDEN int gsp_agent_mappings(uintptr_t (*out)[2], int max);
 /* ---- unwinding ---- */
 
 GSP_HIDDEN void gsp_unwind_init(void);
+/* 1 after gsp_unwind_signal when that sample used the allocator fallback. */
+GSP_HIDDEN extern GSP_TLS volatile sig_atomic_t gsp_unwind_alloc_fallback;
+/* 1 after gsp_unwind_signal when frame 1 of that sample came from LR (AArch64). */
+GSP_HIDDEN extern GSP_TLS volatile sig_atomic_t gsp_unwind_lr_frame;
 GSP_HIDDEN unsigned gsp_unwind_signal(gsp_thread *t, void *ucontext,
                                       uint64_t *frames, unsigned max);
 GSP_HIDDEN unsigned gsp_unwind_here(gsp_thread *t, uint64_t *frames,
                                     unsigned max);
 GSP_HIDDEN uint32_t gsp_current_stack_id(gsp_thread *t);
+/* The agent's own environment lookup: scans libc's environ directly.  A
+   target may export its own getenv (bash does), which after the agent's
+   setenv no longer sees the inherited environment. */
+GSP_HIDDEN const char *gsp_getenv(const char *name);
 
 /* ---- subsystems ---- */
 
 GSP_HIDDEN void gsp_sampler_init(void);
 GSP_HIDDEN void gsp_sampler_stop(void);
+/* Refresh only in normal context under the image-scan lock; never in a handler. */
+GSP_HIDDEN void gsp_unwind_refresh_images(void);
+GSP_HIDDEN void gsp_unwind_emit_stats(void);
 GSP_HIDDEN void gsp_images_emit_new(gsp_thread *t);
 GSP_HIDDEN void gsp_images_emit_new_writer(void);
 GSP_HIDDEN bool gsp_images_changed(void);   /* writer only */
@@ -221,9 +270,11 @@ GSP_HIDDEN void gsp_alloc_tag(void *address, uint32_t class_name);
 GSP_HIDDEN void gsp_alloc_stop_live(void);
 GSP_HIDDEN void gsp_objc_poll(void);         /* writer: install hooks once */
 GSP_HIDDEN void gsp_objc_dump_methods(void); /* writer: method table */
+GSP_HIDDEN void gsp_objc_emit_stats(void);   /* writer: skipped tables */
 GSP_HIDDEN void gsp_leaks_init(void);
 GSP_HIDDEN void gsp_leaks_snapshot(void);    /* writer thread */
 GSP_HIDDEN void gsp_signpost_init(void);
+GSP_HIDDEN void gsp_display_poll(void);
 GSP_HIDDEN void gsp_io_resolve(void);
 GSP_HIDDEN void gsp_io_init(void);
 GSP_HIDDEN void gsp_io_stop(void);
@@ -248,5 +299,7 @@ GSP_HIDDEN uint64_t gsp_live_count(void);
 GSP_HIDDEN extern int (*gsp_real_pthread_create)(pthread_t *,
                                                  const pthread_attr_t *,
                                                  void *(*)(void *), void *);
+
+#include "gsp_blocked.h"
 
 #endif

@@ -18,9 +18,15 @@ jobs:
       PREFIX: ${{ github.workspace }}/out/ci-gnustep
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Compatibility fixtures require immutable historical source commits.
+          fetch-depth: 0
 
       - name: Release assembly and toolchain cache guards
         run: |
+          python3 .github/scripts/check-version-literals.py
+          python3 Tests/hosted-verifier-checks.py
+          python3 Tests/vendored-updater-checks.py
           python3 Tests/release-assembly-checks.py
           python3 Tests/toolchain-fetch-checks.py
           python3 Tests/windows-source-inventory-checks.py
@@ -33,18 +39,27 @@ jobs:
             libcurl4-gnutls-dev libjpeg-dev libtiff-dev libpng-dev \
             libcairo2-dev libfreetype-dev libfontconfig-dev \
             libx11-dev libxext-dev libxft-dev libxrender-dev libxt-dev libxmu-dev \
-            libunwind8 python3 libglib2.0-dev imagemagick
+            libunwind8 python3 python3-yaml libglib2.0-dev imagemagick squashfs-tools
+
+      - name: Unsigned release producer boundary
+        run: |
+          /usr/bin/python3 Tests/release-producer-checks.py
+          /usr/bin/python3 Tests/custom-signing-checks.py
+          /usr/bin/python3 Tests/csd-postprepare-checks.py
 
       - name: Cache GNUstep
         id: cache
         uses: actions/cache@v4
         with:
           path: ${{ env.PREFIX }}
-          key: gnustep-${{ runner.os }}-ubuntu-24.04-${{ hashFiles('.github/scripts/install-gnustep.sh') }}
+          key: gnustep-${{ runner.os }}-ubuntu-24.04-${{ hashFiles('.github/scripts/install-gnustep.sh', 'docs/ci-source-pins.env') }}
 
       - name: Build GNUstep and tools-xctest
         if: steps.cache.outputs.cache-hit != 'true'
         run: .github/scripts/install-gnustep.sh
+
+      - name: Acquire pinned Trellis source
+        run: scripts/pinned-checkout.sh gnustep-trellis "$PWD/out/gnustep-trellis"
 
       - name: Build
         run: |
@@ -52,19 +67,28 @@ jobs:
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           make CC=clang
 
+      - name: Linux storage thresholds and writer error propagation
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          python3 Tests/capture-threshold-checks.py Tools/gstrace/obj/gstrace Tests/out/capture-threshold
+
       - name: Signed update refusal and local replacement (throwaway keys)
         run: |
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           PD_TEST_UPDATE_HELPER="$PWD/Dashboard/PerformanceDashboard.app/gp-update-helper" \
             python3 Tests/update-signing-checks.py
-          python3 Tests/update-chain-checks.py
+          python3 Tests/update-mixed-client-checks.py
 
       - name: Install pinned investigation themes
         run: |
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           bash .github/scripts/install-investigation-themes.sh
+
+      - name: Cache hash-pinned legacy reader for compatibility tests
+        run: python3 Tests/legacy_reader.py
 
       - name: make check
         run: |
@@ -126,6 +150,83 @@ jobs:
             Tests/out/gui-*
           if-no-files-found: ignore
 
+  linux-arm64:
+    name: Linux aarch64 (headless CLI and agent)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    env:
+      PREFIX: ${{ github.workspace }}/out/ci-gnustep
+      SKIP_GUI: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install GNUstep build dependencies
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q -y install clang lld cmake ninja-build pkg-config \
+            libffi-dev libgnutls28-dev libxml2-dev libxslt1-dev libicu-dev zlib1g-dev \
+            libcurl4-gnutls-dev libjpeg-dev libtiff-dev libpng-dev \
+            libcairo2-dev libfreetype-dev libfontconfig-dev \
+            libx11-dev libxext-dev libxft-dev libxrender-dev libxt-dev libxmu-dev \
+            libunwind8 python3 python3-yaml libglib2.0-dev gdb
+      - name: Cache native ARM GNUstep
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.PREFIX }}
+          key: gnustep-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-${{ hashFiles('.github/scripts/install-gnustep.sh', 'docs/ci-source-pins.env') }}
+      - name: Build GNUstep and tools-xctest
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: .github/scripts/install-gnustep.sh
+      - name: Build CLI and agent
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          make HEADLESS=1 CC=clang
+      - name: make check (native ARM, no GUI or AppImage)
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          # A crashing target leaves a core here for crash-evidence.sh. Set
+          # the pattern explicitly: the image's default may pipe cores to a
+          # crash reporter that keeps none for unpackaged binaries.
+          mkdir -p "$RUNNER_TEMP/cores"
+          sudo sysctl -q -w kernel.core_pattern="$RUNNER_TEMP/cores/core.%e.%p"
+          ulimit -c unlimited
+          python3 scripts/with-private-home.py "$RUNNER_TEMP/pd-arm-check-home" -- \
+            make HEADLESS=1 CC=clang check
+      - name: Collect crash evidence
+        if: always()
+        run: .github/scripts/crash-evidence.sh "$RUNNER_TEMP/cores" Tests/out Tests/out/crash-evidence Tests/out/crash-executables.tsv
+      - name: Keep headless diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-arm64-checks
+          path: |
+            Tests/out/*.log
+            Tests/out/*.txt
+            Tests/out/*.err
+            Tests/out/*.gstrace/RunSet.plist
+            Tests/out/*.gstrace/Info.plist
+            Tests/out/*.gstrace/runs/*.gstrace/Info.plist
+            Tests/out/bench-*/before.gstrace/RunSet.plist
+            Tests/out/bench-*/after.gstrace/RunSet.plist
+            Tests/out/bench-*/*.gstrace/Info.plist
+            Tests/out/bench-*/*.gstrace/runs/*.gstrace/Info.plist
+            Tests/out/signpost-abs-floor/**/*.plist
+            Tests/out/signpost-abs-floor/**/*.txt
+            Tests/out/signpost-abs-floor/**/*.err
+            Tests/out/repeat-noise/**/*.log
+            Tests/out/repeat-noise/**/*.txt
+            Tests/out/repeat-noise/**/*.err
+            Tests/out/repeat-noise/**/*.plist
+            Tests/out/repeat-noise/**/*.json
+            Tests/out/crash-evidence/
+          if-no-files-found: ignore
+          retention-days: 7
+
   windows:
     needs: linux
     name: Windows (MSYS2 clang64)
@@ -144,6 +245,7 @@ jobs:
           install: >-
             make
             git
+            mingw-w64-clang-x86_64-python
             mingw-w64-clang-x86_64-clang
             mingw-w64-clang-x86_64-libobjc2
             mingw-w64-clang-x86_64-libdispatch
@@ -163,7 +265,8 @@ jobs:
         run: |
           . /clang64/share/GNUstep/Makefiles/GNUstep.sh
           export ADDITIONAL_CPPFLAGS=-DHAVE_MODE_T
-          git clone -q --depth 1 --branch v0.5.1 https://github.com/danjboyd/tools-xctest.git "$RUNNER_TEMP/tools-xctest"
+          . docs/ci-source-pins.env
+          git clone -q --depth 1 --branch "$XCTEST_TAG" https://github.com/danjboyd/tools-xctest.git "$RUNNER_TEMP/tools-xctest"
           make -C "$RUNNER_TEMP/tools-xctest"
           make -C "$RUNNER_TEMP/tools-xctest" install
 
@@ -236,7 +339,7 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: ${{ env.PREFIX }}
-          key: gnustep-${{ runner.os }}-ubuntu-24.04-${{ hashFiles('.github/scripts/install-gnustep.sh') }}
+          key: gnustep-${{ runner.os }}-ubuntu-24.04-${{ hashFiles('.github/scripts/install-gnustep.sh', 'docs/ci-source-pins.env') }}
           fail-on-cache-miss: true
       - uses: actions/download-artifact@v4
         with:

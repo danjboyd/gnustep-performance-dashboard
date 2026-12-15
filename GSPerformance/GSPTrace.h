@@ -17,8 +17,25 @@ typedef struct GSPSample
   uint32_t stack;    /* index into the process stack table */
   uint16_t kind;     /* GSP_SAMPLE_* */
   uint16_t weight;   /* >= 1 */
-  uint32_t reserved;
+  uint32_t reserved; /* legacy record flags, or blocked metadata index + 1 */
 } GSPSample;
+_Static_assert(sizeof(GSPSample) == 24, "Keep legacy/CPU samples compact");
+
+typedef struct GSPSampleMetadata
+{
+  uint64_t durationNS; /* exact elapsed weight for blocked samples only */
+  uint32_t flags;
+  uint32_t waitKind;
+  int32_t syscallNumber; /* partial attribution only; never argument values */
+} GSPSampleMetadata;
+
+/* A batch of actual proc-state observations. No interpolation across gaps. */
+typedef struct GSPThreadStateEvent
+{
+  GSPTime time, firstTime;
+  uint32_t tid, polls;
+  uint32_t state; /* proc character, '?' unavailable, 'X' exited */
+} GSPThreadStateEvent;
 
 typedef struct GSPAllocationEvent
 {
@@ -78,6 +95,9 @@ typedef struct GSPIOEvent
 @property (nonatomic) uint64_t start;
 @property (nonatomic) uint64_t end;
 @property (nonatomic, copy) NSString *path;
+@property (nonatomic, copy) NSData *buildID; /* nil in legacy/unsupported images */
+@property (nonatomic) BOOL buildIDInvalid;  /* flagged suffix malformed: refuse local symbols */
+@property (nonatomic) BOOL identityAmbiguous; /* reused overlapping mapping, no lifetime attribution */
 @property (nonatomic, readonly) NSString *name;
 @end
 
@@ -137,18 +157,42 @@ typedef struct GSPIOEvent
 @property (nonatomic, readonly) int pid;
 @property (nonatomic, readonly) int ppid;
 @property (nonatomic, readonly, copy) NSString *executablePath;
-@property (nonatomic, readonly) GSPTime startTime;
+@property (nonatomic, readonly) GSPTime startTime;  /* header start_ns */
+@property (nonatomic, readonly) GSPTime startRealtimeTime; /* header start_realtime_ns */
 @property (nonatomic, readonly) GSPTime endTime;
 @property (nonatomic, readonly) BOOL finishedCleanly;
 @property (nonatomic, readonly) BOOL fromPerf;
+@property (nonatomic, readonly) BOOL blockedWallSamplesEnabled;
+/* CPU/wall signal samples, and those whose DWARF unwind was skipped because
+   they interrupted the allocator (frame pointers only). The count is known
+   only when allocatorFallbackRecorded (v0.1.10 agents). */
+@property (nonatomic, readonly) BOOL allocatorFallbackRecorded;
+@property (nonatomic, readonly) NSUInteger signalSampleCount;
+@property (nonatomic, readonly) NSUInteger allocatorFallbackSampleCount;
+/* AArch64 agents (v0.1.15) record a frameless leaf's caller from LR and flag
+   the sample (GSP_FRAMES_LR_CALLER). Readers drop that frame when it lies in
+   the sample's own function (a stale LR); the folded counts say how often. */
+@property (nonatomic, readonly) BOOL leafCallerRecorded;
+@property (nonatomic, readonly) NSUInteger leafCallerSampleCount;
+@property (nonatomic, readonly) NSUInteger foldedLeafCallerStackCount;
+@property (nonatomic, readonly) NSUInteger foldedLeafCallerSampleCount;
 @property (nonatomic, readonly) uint32_t sampleIntervalMicroseconds;
 @property (nonatomic, readonly) uint32_t wallIntervalMicroseconds;
+@property (nonatomic, readonly) BOOL blockedUnwindBudgetRecorded;
+@property (nonatomic, readonly) uint32_t blockedUnwindBudget;
+@property (nonatomic, readonly) uint32_t threadStateIntervalMicroseconds;
+@property (nonatomic, readonly) BOOL threadStatesUnavailable;
+@property (nonatomic, readonly) GSPTime threadStatesDisabledTime;
+@property (nonatomic, readonly, copy) NSString *threadStatesDisableReason;
+@property (nonatomic, readonly) const GSPThreadStateEvent *threadStates;
+@property (nonatomic, readonly) NSUInteger threadStateCount;
 @property (nonatomic, readonly) uint64_t droppedSamples;
 @property (nonatomic, readonly) NSArray *diagnostics; /* unique agent warnings */
 @property (nonatomic, readonly) BOOL leakScanUnavailable; /* latest attempt failed */
 
 @property (nonatomic, readonly) NSDictionary *threads;   /* NSNumber tid -> GSPThreadInfo */
 @property (nonatomic, readonly) NSArray *images;         /* GSPImage, by start */
+@property (nonatomic, readonly) NSArray *unmatchedSignpostEnds; /* end markers with no begin */
 @property (nonatomic, readonly) NSArray *signposts;      /* GSPSignpost, by begin */
 @property (nonatomic, readonly) NSArray *logMessages;
 @property (nonatomic, readonly) NSArray *leakSnapshots;  /* GSPLeakSnapshot */
@@ -157,6 +201,8 @@ typedef struct GSPIOEvent
 @property (nonatomic, readonly) GSPStackTable *stacks;
 
 /* C tables, sorted by time. */
+/* Side metadata stays valid when the compact sample array is sorted. */
+- (GSPSampleMetadata) metadataForSample: (const GSPSample *)sample;
 @property (nonatomic, readonly) const GSPSample *samples;
 @property (nonatomic, readonly) NSUInteger sampleCount;
 @property (nonatomic, readonly) const GSPAllocationEvent *allocationEvents;
@@ -191,6 +237,11 @@ typedef struct GSPIOEvent
 
 @property (nonatomic, readonly, copy) NSString *path;
 @property (nonatomic, readonly) NSDictionary *info;      /* Info.plist */
+/* The target's architecture (x86_64, aarch64, i386, ...): Info.plist's
+   TargetArchitecture (from the executable's ELF header, v0.1.11+), else the
+   last word of Host for older traces; nil when unknown.  Picks the syscall
+   numbering for partial leaves. */
+@property (nonatomic, readonly) NSString *machine;
 @property (nonatomic, readonly) NSArray *processes;      /* GSPProcess */
 @property (nonatomic, readonly) GSPProcess *targetProcess;
 @property (nonatomic, readonly) GSPTime startTime;

@@ -2,15 +2,21 @@
 #import "GSPSymbolicator.h"
 #import "GSPTrace.h"
 #import "GSPStackTable.h"
+#import "GSPSourceResolver.h"
 
 #include "GSPELF.h"
+#include "Runtime/gsp_build_id.h"
+#include <sys/stat.h>
 #include <GSPerformance/gsp_format.h>
 #if defined(_WIN32)
 #  include <windows.h>
 #else
 #  include <dlfcn.h>
+#  include <limits.h>
+#  include <unistd.h>
 #endif
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
 
 /* ------------------------------------------------------------------ */
@@ -33,6 +39,9 @@ typedef struct elf_sym
   BOOL hasSymtab;
   NSData *buildID;
   NSString *debugLink;
+  uint32_t debugLinkCRC;
+  BOOL hasDebugLinkCRC;
+  NSString *symbolPath;
   uint64_t *funcStarts;      /* from .eh_frame_hdr, sorted */
   NSUInteger funcCount;
   BOOL isPE;
@@ -40,7 +49,9 @@ typedef struct elf_sym
 }
 - (BOOL) functionStart: (uint64_t)vaddr into: (uint64_t *)start;
 + (GSPELFFile *) fileAtPath: (NSString *)path;
++ (GSPELFFile *) fileAtPath: (NSString *)path expectedBuildID: (NSData *)expected;
 - (const elf_sym *) symbolFor: (uint64_t)vaddr;
+- (const elf_sym *) precedingExportedSymbol: (uint64_t)vaddr;
 - (NSString *) nameOf: (const elf_sym *)s;
 @end
 
@@ -299,31 +310,39 @@ static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v;
   const Elf64_Shdr *shstr = eh->e_shstrndx < eh->e_shnum ? &sh[eh->e_shstrndx] : NULL;
   for (int i = 0; i < eh->e_shnum; i++)
     {
-      if (sh[i].sh_offset + sh[i].sh_size > len)
+      if (sh[i].sh_offset > len || sh[i].sh_size > len - sh[i].sh_offset)
         continue;
       if (sh[i].sh_type == SHT_NOTE)
         {
-          const uint8_t *n = b + sh[i].sh_offset, *end = n + sh[i].sh_size;
-          while (n + 12 <= end)
-            {
-              uint32_t namesz = *(const uint32_t *)n;
-              uint32_t descsz = *(const uint32_t *)(n + 4);
-              uint32_t type = *(const uint32_t *)(n + 8);
-              const uint8_t *nm = n + 12;
-              const uint8_t *desc = nm + ((namesz + 3) & ~3u);
-              if (desc + descsz > end)
-                break;
-              if (type == NT_GNU_BUILD_ID && namesz == 4 && memcmp(nm, "GNU", 4) == 0)
-                buildID = [NSData dataWithBytes: desc length: descsz];
-              n = desc + ((descsz + 3) & ~3u);
-            }
+          uint8_t identifier[GSP_IMAGE_BUILD_ID_MAX];
+          size_t size = gsp_note_build_id(b + sh[i].sh_offset, (size_t)sh[i].sh_size,
+            sh[i].sh_addralign == 8 ? 8 : 4, identifier, sizeof(identifier));
+          if (size)
+            buildID = [NSData dataWithBytes: identifier length: size];
         }
       if (shstr && sh[i].sh_type == SHT_PROGBITS
-          && shstr->sh_offset + sh[i].sh_name < len
-          && strcmp((const char *)b + shstr->sh_offset + sh[i].sh_name,
-                    ".gnu_debuglink") == 0)
-        debugLink = [NSString stringWithUTF8String:
-          (const char *)b + sh[i].sh_offset];
+          && shstr->sh_offset <= len && shstr->sh_size <= len - shstr->sh_offset
+          && sh[i].sh_name < shstr->sh_size)
+        {
+          const char *section = (const char *)b + shstr->sh_offset + sh[i].sh_name;
+          size_t remaining = (size_t)(shstr->sh_size - sh[i].sh_name);
+          if (memchr(section, 0, remaining) && strcmp(section, ".gnu_debuglink") == 0)
+            {
+              const char *link = (const char *)b + sh[i].sh_offset;
+              const char *end = memchr(link, 0, (size_t)sh[i].sh_size);
+              if (end)
+                {
+                  uint64_t crcOffset = ((uint64_t)(end - link) + 4) & ~UINT64_C(3);
+                  if (crcOffset <= sh[i].sh_size && sh[i].sh_size - crcOffset >= 4)
+                    {
+                      debugLink = [[NSString alloc] initWithBytes: link length: end - link
+                                                       encoding: NSUTF8StringEncoding];
+                      memcpy(&debugLinkCRC, (const uint8_t *)link + crcOffset, 4);
+                      hasDebugLinkCRC = debugLink != nil;
+                    }
+                }
+            }
+        }
     }
 
   for (int pass = 0; pass < 2; pass++)
@@ -382,19 +401,101 @@ hex_string(NSData *d)
   return s;
 }
 
-- (void) loadDebugFileFor: (NSString *)path
+/* Only explicit local roots; no network lookup or basename-based identity. */
+static NSArray *
+debug_roots(void)
 {
+  const char *value = getenv("GSP_DEBUG_ROOTS");
+  NSString *configured = value ? [NSString stringWithUTF8String: value] : @"";
+  @synchronized ([GSPELFFile class])
+    {
+      static NSString *previous;
+      static NSArray *cached;
+      if (cached && [previous isEqual: configured])
+        return cached;
+      NSMutableArray *roots = [NSMutableArray arrayWithObject: @"/usr/lib/debug"];
+#if defined(_WIN32)
+      NSString *separator = @";";
+#else
+      NSString *separator = @":";
+#endif
+      for (NSString *root in [configured componentsSeparatedByString: separator])
+        if ([root isAbsolutePath] && ![roots containsObject: root])
+          [roots addObject: root];
+      previous = [configured copy];
+      cached = [roots copy];
+      return cached;
+    }
+}
+
+static uint32_t
+debuglink_crc(NSData *data)
+{
+  uint32_t crc = UINT32_MAX;
+  const uint8_t *bytes = data.bytes;
+  for (NSUInteger i = 0; i < data.length; i++)
+    {
+      crc ^= bytes[i];
+      for (unsigned bit = 0; bit < 8; bit++)
+        crc = (crc >> 1) ^ ((crc & 1) ? UINT32_C(0xedb88320) : 0);
+    }
+  return ~crc;
+}
+
+/* Filesystem identity invalidates cached verification on replacement/change. */
+static NSArray *
+file_stamp(NSString *path)
+{
+#if defined(_WIN32)
+  /* GNUstep native paths are UTF-16 here; the narrow CRT stat loses Unicode. */
+  struct _stat64 st;
+  if (_wstat64((const wchar_t *)path.fileSystemRepresentation, &st) != 0
+      || !S_ISREG(st.st_mode))
+#else
+  struct stat st;
+  if (stat(path.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode))
+#endif
+    return nil;
+  /* Windows CRT times have second resolution, st_ino may be zero, and
+     st_ctime is creation time. Its fallback stamp uses device/size/times;
+     Linux/macOS retain inode and subsecond modification/change identity. */
+  long modifiedNS = 0, changedNS = 0;
+#if defined(__linux__)
+  modifiedNS = st.st_mtim.tv_nsec; changedNS = st.st_ctim.tv_nsec;
+#elif defined(__APPLE__)
+  modifiedNS = st.st_mtimespec.tv_nsec; changedNS = st.st_ctimespec.tv_nsec;
+#endif
+  return @[ @(st.st_dev), @(st.st_ino), @(st.st_size), @(st.st_mtime),
+            @(modifiedNS), @(st.st_ctime), @(changedNS) ];
+}
+
+- (void) loadDebugFileFor: (NSString *)path roots: (NSArray *)roots
+{
+  if ([buildID length] == 0 && !hasDebugLinkCRC)
+    return;   /* A filename alone is insufficient; CRC restores no-ID debuglink. */
   NSMutableArray *candidates = [NSMutableArray array];
   NSFileManager *fm = [NSFileManager defaultManager];
-
-  if ([buildID length] > 1)
+  NSString *hex = hex_string(buildID);
+  for (NSString *root in roots)
     {
-      NSString *hex = hex_string(buildID);
-      [candidates addObject: [NSString stringWithFormat:
-        @"/usr/lib/debug/.build-id/%@/%@.debug",
-        [hex substringToIndex: 2], [hex substringFromIndex: 2]]];
+      BOOL isDir = NO;
+      if (![fm fileExistsAtPath: root isDirectory: &isDir])
+        continue;
+      if (!isDir)
+        [candidates addObject: root];
+      else if ([hex length] > 2)
+        {
+          NSString *relative = [NSString stringWithFormat: @"%@/%@",
+            [hex substringToIndex: 2], [hex substringFromIndex: 2]];
+          for (NSString *directory in @[ root, [root stringByAppendingPathComponent: @".build-id"] ])
+            {
+              NSString *file = [directory stringByAppendingPathComponent: relative];
+              [candidates addObject: [file stringByAppendingString: @".debug"]];
+              [candidates addObject: file];
+            }
+        }
     }
-  if (debugLink != nil)
+  if ([debugLink length] && [[debugLink lastPathComponent] isEqual: debugLink])
     {
       NSString *dir = [path stringByDeletingLastPathComponent];
       [candidates addObject: [dir stringByAppendingPathComponent: debugLink]];
@@ -408,15 +509,25 @@ hex_string(NSData *d)
       if (![fm fileExistsAtPath: c] || [c isEqual: path])
         continue;
       GSPELFFile *dbg = [GSPELFFile new];
-      NSData *d = [NSData dataWithContentsOfFile: c];
-      if (d != nil && [dbg loadData: d] && dbg->count > count)
+      NSData *data = [NSData dataWithContentsOfFile: c];
+      if (data != nil && [dbg loadData: data] && !dbg->isPE
+          && ([buildID length] ? [dbg->buildID isEqual: buildID]
+                                : (hasDebugLinkCRC && debuglink_crc(data) == debugLinkCRC))
+          && dbg->count > count)
         {
           free(syms);
           syms = dbg->syms;
           dbg->syms = NULL;
           count = dbg->count;
           names = dbg->names;
-          hasSymtab = YES;
+          hasSymtab = dbg->hasSymtab;
+          if (!funcCount && dbg->funcCount)
+            {
+              funcStarts = dbg->funcStarts;
+              funcCount = dbg->funcCount;
+              dbg->funcStarts = NULL;
+            }
+          symbolPath = c;
           return;
         }
     }
@@ -424,33 +535,45 @@ hex_string(NSData *d)
 
 + (GSPELFFile *) fileAtPath: (NSString *)path
 {
-  GSPELFFile *f;
+  return [self fileAtPath: path expectedBuildID: nil];
+}
 
++ (GSPELFFile *) fileAtPath: (NSString *)path expectedBuildID: (NSData *)expected
+{
   @synchronized (self)
     {
       if (elfCache == nil)
         elfCache = [NSMutableDictionary dictionary];
-      f = [elfCache objectForKey: path];
-      if (f != nil)
-        return [f isKindOfClass: [GSPELFFile class]] ? f : nil;
-      /* Pseudo images (linux-vdso.so.1) have no file; GNUstep's mapped
-         NSData does not cope with missing files.  */
-      NSData *d = nil;
+      NSArray *roots = debug_roots();
+      NSArray *cacheKey = @[ path, roots, expected ?: [NSData data], file_stamp(path) ?: @[] ];
+      id cached = [elfCache objectForKey: cacheKey];
+      if (cached)
+        return [cached isKindOfClass: [GSPELFFile class]] ? cached : nil;
+      NSData *data = nil;
       BOOL isDir = NO;
       if ([path isAbsolutePath]
           && [[NSFileManager defaultManager] fileExistsAtPath: path isDirectory: &isDir]
           && !isDir)
-        d = [NSData dataWithContentsOfMappedFile: path];
-      f = [GSPELFFile new];
-      if (d == nil || ![f loadData: d])
+        data = [NSData dataWithContentsOfMappedFile: path];
+      GSPELFFile *file = [GSPELFFile new];
+      BOOL parsed = data && [file loadData: data];
+      if ([expected length] && (!parsed || file->isPE || ![file->buildID isEqual: expected]))
         {
-          [elfCache setObject: [NSNull null] forKey: path];
-          return nil;
+          /* Never retain functions/bounds from the wrong on-disk image.
+             A matching explicitly supplied file may replace a missing image. */
+          file = [GSPELFFile new];
+          file->buildID = expected;
+          [file loadDebugFileFor: path roots: roots];
+          parsed = file->symbolPath != nil;
         }
-      if (!f->hasSymtab)
-        [f loadDebugFileFor: path];
-      [elfCache setObject: f forKey: path];
-      return f;
+      else if (parsed)
+        {
+          file->symbolPath = path;
+          if (!file->hasSymtab)
+            [file loadDebugFileFor: path roots: roots];
+        }
+      [elfCache setObject: parsed ? (id)file : (id)[NSNull null] forKey: cacheKey];
+      return parsed ? file : nil;
     }
 }
 
@@ -483,6 +606,25 @@ hex_string(NSData *d)
   return s;
 }
 
+/* For an image with only .dynsym (no .symtab, no debug file): the nearest
+   exported function starting at or before vaddr, within 256 KiB.  Only a
+   locator for an unexported function; callers mark the name with "~". */
+- (const elf_sym *) precedingExportedSymbol: (uint64_t)vaddr
+{
+  if (hasSymtab || isPE || count == 0 || vaddr < syms[0].start)
+    return NULL;
+  NSUInteger lo = 0, hi = count;
+  while (hi - lo > 1)
+    {
+      NSUInteger mid = (lo + hi) / 2;
+      if (syms[mid].start <= vaddr)
+        lo = mid;
+      else
+        hi = mid;
+    }
+  return vaddr - syms[lo].start < 256 * 1024 ? &syms[lo] : NULL;
+}
+
 - (NSString *) nameOf: (const elf_sym *)s
 {
   return [NSString stringWithUTF8String: (const char *)[names bytes] + s->name];
@@ -499,22 +641,139 @@ hex_string(NSData *d)
   return [_imagePath lastPathComponent];
 }
 
+- (NSString *) displayName
+{
+  return _isInline ? [_name stringByAppendingString: @" [inline]"] : _name;
+}
+
 - (NSString *) key
 {
-  return [NSString stringWithFormat: @"%@\t%@", _name, [self imageName] ?: @""];
+  return [NSString stringWithFormat: @"%@\t%@%@%@", _name, _imagePath ?: @"",
+    _isInline ? @"\tinline" : @"",
+    _groupsBySourceLine && _sourceLocation ? [@"\t" stringByAppendingString: _sourceLocation] : @""];
 }
 
 @end
+
+NSString * const GSPSymbolicatorSourceLocationsDidChangeNotification = @"GSPSymbolicatorSourceLocationsDidChange";
+static atomic_bool asynchronousMainSourceLookup;
+static void (^sourceUnavailableHandler)(NSString *);
+
+/* A packaged table of one image's unexported functions (see
+   packaging/linux/build-libc-symbols.py): rows sorted by offset.  */
+@interface GSPPackagedSymbolTable : NSObject
+{
+@public
+  uint64_t *starts, *sizes;
+  NSUInteger count;
+  NSArray *names;
+  NSString *version;
+}
+@end
+
+@implementation GSPPackagedSymbolTable
+- (void) dealloc
+{
+  free(starts);
+  free(sizes);
+}
+
++ (GSPPackagedSymbolTable *) tableAtPath: (NSString *)path buildID: (NSString *)hex
+{
+  NSString *text = [NSString stringWithContentsOfFile: path encoding: NSUTF8StringEncoding error: NULL];
+  if (text == nil)
+    return nil;
+  NSArray *lines = [text componentsSeparatedByString: @"\n"];
+  GSPPackagedSymbolTable *table = [self new];
+  table->starts = calloc([lines count] + 1, sizeof(uint64_t));
+  table->sizes = calloc([lines count] + 1, sizeof(uint64_t));
+  if (table->starts == NULL || table->sizes == NULL)
+    return nil;
+  NSMutableArray *names = [NSMutableArray array];
+  BOOL identified = NO;
+  for (NSString *line in lines)
+    {
+      if ([line hasPrefix: @"# "])
+        {
+          NSArray *field = [[line substringFromIndex: 2] componentsSeparatedByString: @" "];
+          if ([field count] < 2)
+            continue;
+          if ([field[0] isEqual: @"build-id"])
+            identified = [field[1] isEqual: hex];
+          else if ([field[0] isEqual: @"glibc-source"])
+            table->version = field[1];
+          continue;
+        }
+      const char *row = [line UTF8String];
+      char *end = NULL;
+      if (*row == 0)
+        continue;
+      uint64_t start = strtoull(row, &end, 16);
+      if (end == row || *end != ' ')
+        return nil;
+      row = end + 1;
+      uint64_t size = strtoull(row, &end, 16);
+      if (end == row || *end != ' ' || end[1] == 0
+          || (table->count > 0 && start < table->starts[table->count - 1]))
+        return nil;
+      NSString *aliases = [NSString stringWithUTF8String: end + 1];
+      table->starts[table->count] = start;
+      table->sizes[table->count] = size;
+      table->count++;
+      [names addObject: [aliases componentsSeparatedByString: @"|"][0]];
+    }
+  if (!identified || table->count == 0)
+    return nil;
+  table->names = names;
+  return table;
+}
+
+- (NSDictionary *) symbolAt: (uint64_t)offset
+{
+  if (count == 0 || offset < starts[0])
+    return nil;
+  NSUInteger lo = 0, hi = count;
+  while (hi - lo > 1)
+    {
+      NSUInteger mid = (lo + hi) / 2;
+      if (starts[mid] <= offset)
+        lo = mid;
+      else
+        hi = mid;
+    }
+  /* A zero-size row names only its own start; when the last row at or
+     below the offset is one, the sized row before it may still hold it.  */
+  if (sizes[lo] == 0 && offset != starts[lo] && lo > 0)
+    lo--;
+  if (sizes[lo] ? offset - starts[lo] >= sizes[lo] : offset != starts[lo])
+    return nil;
+  return @{ @"name": names[lo], @"start": @(starts[lo]), @"version": version ?: @"" };
+}
+@end
+
+static NSMutableDictionary *packagedTables;
 
 @implementation GSPSymbolicator
 {
   __weak GSPProcess *_process;
   NSMutableDictionary *_cache;     /* NSNumber -> GSPSymbol */
   NSMutableDictionary *_lines;
+  NSMutableDictionary *_sourceSessions;
+  NSMutableDictionary *_sourceImages; /* verified image/debug-file stamps */
+  NSMutableSet *_sourcePending;
+  /* Negative entries: key -> offsets that failed; keys already reported as
+     unavailable. Keys carry the image and debug stamps, so a changed file
+     starts fresh; reload clears both. */
+  NSMutableDictionary *_sourceFailures;
+  NSMutableSet *_sourceUnavailableReported;
+  NSOperationQueue *_sourceQueue;
+  NSUInteger _sourceGeneration;
+  BOOL _sourceNotificationPending;
   uint64_t *_imps;
   NSUInteger _impCount;
   NSArray *_impNames;
   NSDictionary *_embedded;         /* NSString hex -> name */
+  NSArray *_embeddedImages;        /* v2 snapshot image identities */
   NSMutableDictionary *_stackSymbols;   /* NSNumber stack -> NSArray or NSNull */
   NSMutableDictionary *_stackAddresses;
   NSUInteger _methodCountSeen;
@@ -544,6 +803,34 @@ static char *(*cxa_demangle)(const char *, char *, size_t *, int *);
 #endif
 }
 
++ (NSData *) buildIDForImageAtPath: (NSString *)path
+{
+  @synchronized (self)
+    {
+      static NSMutableDictionary *verified;
+      NSArray *stamp = file_stamp(path);
+      if (!stamp) return nil;
+      if (!verified) verified = [NSMutableDictionary dictionary];
+      NSDictionary *cached = verified[path];
+      if ([cached[@"stamp"] isEqual: stamp])
+        return cached[@"id"] == [NSNull null] ? nil : cached[@"id"];
+      GSPELFFile *file = [GSPELFFile new];
+      NSData *data = [NSData dataWithContentsOfMappedFile: path];
+      NSData *identifier = data && [file loadData: data] && !file->isPE ? file->buildID : nil;
+      /* Do not cache a read raced by replacement or modification. */
+      if (![stamp isEqual: file_stamp(path)]) return nil;
+      if (verified.count >= 256) [verified removeAllObjects];
+      verified[path] = @{ @"stamp": stamp, @"id": identifier ?: (id)[NSNull null] };
+      return identifier;
+    }
+}
+
++ (NSString *) matchingDebugFileForImageAtPath: (NSString *)path
+{
+  GSPELFFile *file = [GSPELFFile fileAtPath: path];
+  return file && ![file->symbolPath isEqual: path] ? file->symbolPath : nil;
+}
+
 - (instancetype) initWithProcess: (GSPProcess *)process
 {
   if ((self = [super init]) != nil)
@@ -551,10 +838,23 @@ static char *(*cxa_demangle)(const char *, char *, size_t *, int *);
       _process = process;
       _cache = [NSMutableDictionary dictionary];
       _lines = [NSMutableDictionary dictionary];
+      _sourceSessions = [NSMutableDictionary dictionary];
+      _sourceImages = [NSMutableDictionary dictionary];
+      _sourcePending = [NSMutableSet set];
+      _sourceFailures = [NSMutableDictionary dictionary];
+      _sourceUnavailableReported = [NSMutableSet set];
+      _sourceQueue = [NSOperationQueue new];
+      _sourceQueue.maxConcurrentOperationCount = 2;
       NSString *dir = [process.streamPath stringByDeletingLastPathComponent];
       NSString *embedded = [dir stringByAppendingPathComponent:
         [NSString stringWithFormat: @"symbols-%d.plist", process.pid]];
-      _embedded = [NSDictionary dictionaryWithContentsOfFile: embedded];
+      NSDictionary *saved = [NSDictionary dictionaryWithContentsOfFile: embedded];
+      if ([saved[@"FormatVersion"] isEqual: @2]
+          && [saved[@"Symbols"] isKindOfClass: [NSDictionary class]]
+          && [saved[@"Images"] isKindOfClass: [NSArray class]])
+        { _embedded = saved[@"Symbols"]; _embeddedImages = saved[@"Images"]; }
+      else
+        _embedded = saved;
     }
   return self;
 }
@@ -566,13 +866,29 @@ static char *(*cxa_demangle)(const char *, char *, size_t *, int *);
 
 - (void) invalidate
 {
-  [_cache removeAllObjects];
-  [_stackSymbols removeAllObjects];
-  [_stackAddresses removeAllObjects];
-  free(_imps);
-  _imps = NULL;
-  _impCount = 0;
-  _impNames = nil;
+  NSDictionary *oldSessions;
+  @synchronized (self)
+    {
+      [_lines removeAllObjects];
+      _sourceGeneration++;
+      [_sourcePending removeAllObjects];
+      [_sourceFailures removeAllObjects];
+      [_sourceUnavailableReported removeAllObjects];
+      [_sourceImages removeAllObjects];
+      /* Running operations retain their own managers. Never wait for their
+         I/O while holding this map lock (or from GUI invalidation). */
+      [_sourceQueue cancelAllOperations];
+      oldSessions = _sourceSessions;
+      _sourceSessions = [NSMutableDictionary dictionary];
+      [_cache removeAllObjects];
+      [_stackSymbols removeAllObjects];
+      [_stackAddresses removeAllObjects];
+      free(_imps);
+      _imps = NULL;
+      _impCount = 0;
+      _impNames = nil;
+    }
+  [_sourceQueue addOperationWithBlock: ^{ (void)oldSessions.count; }];
 }
 
 - (void) buildMethodIndex
@@ -642,6 +958,22 @@ static char *(*cxa_demangle)(const char *, char *, size_t *, int *);
   return @{ @"recordedPath": recorded, @"path": path, @"line": @(line) };
 }
 
++ (NSString *) sourceLabelForLocation: (NSString *)location
+{
+  NSDictionary *parsed = [self sourceFileAndLine: location mappings: nil];
+  if (parsed) return [NSString stringWithFormat: @"%@:%@", parsed[@"path"], parsed[@"line"]];
+  NSRange colon = [location rangeOfString: @":" options: NSBackwardsSearch];
+  if (location.length && colon.location != NSNotFound)
+    {
+      NSString *file = [[location substringToIndex: colon.location]
+        stringByReplacingOccurrencesOfString: @"\\" withString: @"/"];
+      NSString *line = [location substringFromIndex: colon.location + 1];
+      if (file.length && ![file isEqual: @"??"] && ([line isEqual: @"0"] || [line isEqual: @"?"]))
+        return [NSString stringWithFormat: @"[%@: no line number]", file];
+    }
+  return @"[source unavailable]";
+}
+
 + (BOOL) isSystemLibraryPath: (NSString *)path
 {
   static NSArray *prefixes;
@@ -709,6 +1041,15 @@ static char *(*cxa_demangle)(const char *, char *, size_t *, int *);
   return objc ? objc : name;
 }
 
+static NSDictionary *
+image_identity(GSPImage *image)
+{
+  return @{ @"Path": image.path ?: @"", @"Base": @(image.base),
+    @"Start": @(image.start), @"End": @(image.end),
+    @"BuildID": image.buildID ?: [NSData data],
+    @"Invalid": @(image.buildIDInvalid), @"Ambiguous": @(image.identityAmbiguous) };
+}
+
 /* Legacy embedded snapshots store display names, including reserved raw
  * address/image+offset labels, without a separate unknown-state flag. Match
  * that full format against this address/image, never a generic +0x suffix. */
@@ -717,6 +1058,15 @@ embeddedFallback(NSString *name, uint64_t address, GSPImage *image)
 {
   if ([name isEqual: [NSString stringWithFormat: @"0x%llx",
                       (unsigned long long)address]])
+    return YES;
+  /* "~export+0xN": located by the nearest export, still unresolved.  No
+     demangled name starts with "~" (destructors read "A::~A()"). */
+  NSRange plus = [name rangeOfString: @"+0x" options: NSBackwardsSearch];
+  if ([name hasPrefix: @"~"] && plus.location != NSNotFound && plus.location > 1
+      && NSMaxRange(plus) < [name length]
+      && [[name substringFromIndex: NSMaxRange(plus)] rangeOfCharacterFromSet:
+           [[NSCharacterSet characterSetWithCharactersInString: @"0123456789abcdefABCDEF"] invertedSet]].location
+         == NSNotFound)
     return YES;
   if (image == nil || address < image.base)
     return NO;
@@ -735,6 +1085,106 @@ embeddedFallback(NSString *name, uint64_t address, GSPImage *image)
         (image.start >= image.base && offset >= image.start - image.base));
 }
 
+
++ (NSArray *) packagedSymbolTableDirectoriesForExecutable: (NSString *)executable
+                                              environment: (NSDictionary *)environment
+{
+  NSString *chosen = environment[@"GSP_LIBC_SYMBOLS"];
+  if ([chosen length])
+    return [chosen isAbsolutePath] ? @[chosen] : @[];
+  NSMutableArray *directories = [NSMutableArray array];
+  NSString *dir = [executable stringByDeletingLastPathComponent];
+  if (![dir isAbsolutePath])
+    return directories;
+  for (int up = 0; up < 3 && [dir length] > 1; up++)
+    {
+      dir = [dir stringByDeletingLastPathComponent];
+      /* The AppImage stages the table under usr/runtime/share (usr/share is
+         the packager's): gstrace in usr/runtime/bin reaches it as
+         <ancestor>/share, the app in usr/app as <ancestor>/runtime/share.  */
+      for (NSString *sub in @[@"share/gsperformance/libc-symbols",
+                              @"runtime/share/gsperformance/libc-symbols"])
+        {
+          NSString *candidate = [dir stringByAppendingPathComponent: sub];
+          if (![directories containsObject: candidate])
+            [directories addObject: candidate];
+        }
+    }
+  return directories;
+}
+
++ (NSDictionary *) packagedSymbolForBuildID: (NSData *)buildID offset: (uint64_t)offset
+                                directories: (NSArray *)directories
+{
+  if ([buildID length] == 0 || [directories count] == 0)
+    return nil;
+  NSString *hex = hex_string(buildID);
+  NSString *key = [[directories componentsJoinedByString: @"\n"] stringByAppendingFormat: @"\n%@", hex];
+  id table;
+  @synchronized (self)
+    {
+      if (packagedTables == nil)
+        packagedTables = [NSMutableDictionary new];
+      table = packagedTables[key];
+      if (table == nil)
+        {
+          for (NSString *dir in directories)
+            if ((table = [GSPPackagedSymbolTable tableAtPath:
+                          [dir stringByAppendingPathComponent: [hex stringByAppendingString: @".tsv"]]
+                                                      buildID: hex]) != nil)
+              break;
+          packagedTables[key] = table ?: [NSNull null];
+        }
+    }
+  return [table isKindOfClass: [GSPPackagedSymbolTable class]] ? [table symbolAt: offset] : nil;
+}
+
++ (NSArray *) packagedSymbolTableDirectories
+{
+  static NSArray *directories;
+  static NSString *chosen;
+  static BOOL looked;
+  const char *value = getenv("GSP_LIBC_SYMBOLS");
+  NSString *current = value ? [NSString stringWithUTF8String: value] : nil;
+  @synchronized (self)
+    {
+      if (!looked || !(current == chosen || [current isEqual: chosen]))
+        {
+          looked = YES;
+          chosen = current;
+          NSString *executable = nil;
+#if !defined(_WIN32)
+          char buffer[PATH_MAX];
+          ssize_t length = readlink("/proc/self/exe", buffer, sizeof buffer - 1);
+          if (length > 0)
+            executable = [[NSFileManager defaultManager]
+                           stringWithFileSystemRepresentation: buffer length: (NSUInteger)length];
+#endif
+          directories = [self packagedSymbolTableDirectoriesForExecutable: executable
+                                  environment: current ? @{ @"GSP_LIBC_SYMBOLS": current } : @{}];
+        }
+      return directories;
+    }
+}
+
+/* Name `sym` from the packaged table of its image, if it has one with a row
+   holding the address.  */
+static BOOL
+packagedName(GSPSymbol *sym, GSPImage *image, uint64_t address)
+{
+  if (image == nil || address < image.base || image.buildIDInvalid || image.identityAmbiguous)
+    return NO;
+  NSDictionary *row = [GSPSymbolicator packagedSymbolForBuildID: image.buildID offset: address - image.base
+                                                   directories: [GSPSymbolicator packagedSymbolTableDirectories]];
+  if (row == nil)
+    return NO;
+  sym.name = row[@"name"];
+  sym.start = [row[@"start"] unsignedLongLongValue] + image.base;
+  sym.tableVersion = [row[@"version"] length] ? row[@"version"] : @"unknown";
+  sym.isUnknown = NO;
+  return YES;
+}
+
 - (GSPSymbol *) symbolForAddress: (uint64_t)address
 {
   NSNumber *key = [NSNumber numberWithUnsignedLongLong: address];
@@ -751,7 +1201,10 @@ embeddedFallback(NSString *name, uint64_t address, GSPImage *image)
   NSString *name = nil;
   uint64_t start = 0;
 
-  if (_embedded != nil)
+  BOOL unsafeImage = image.buildIDInvalid || image.identityAmbiguous;
+  if (_embedded != nil && !unsafeImage
+      && (image == nil || (_embeddedImages ? [_embeddedImages containsObject: image_identity(image)]
+          : ![image.buildID length])))
     {
       id saved = [_embedded objectForKey: [NSString stringWithFormat: @"%llx",
                                           (unsigned long long)address]];
@@ -759,10 +1212,15 @@ embeddedFallback(NSString *name, uint64_t address, GSPImage *image)
         {
           name = saved;
           sym.isUnknown = embeddedFallback(name, address, image);
+          if (sym.isUnknown && packagedName(sym, image, address))
+            {
+              name = sym.name;
+              start = sym.start;
+            }
         }
     }
 
-  if (name == nil)
+  if (name == nil && !unsafeImage)
     {
       const elf_sym *es = NULL;
       GSPELFFile *elf = nil;
@@ -770,7 +1228,7 @@ embeddedFallback(NSString *name, uint64_t address, GSPImage *image)
       BOOL haveFunc = NO;
       if (image != nil)
         {
-          elf = [GSPELFFile fileAtPath: image.path];
+          elf = [GSPELFFile fileAtPath: image.path expectedBuildID: image.buildID];
           es = [elf symbolFor: address - image.base];
           if (es)
             start = es->start + image.base;
@@ -802,18 +1260,30 @@ embeddedFallback(NSString *name, uint64_t address, GSPImage *image)
               name = [_impNames objectAtIndex: impIndex];
               start = fabs_;
             }
+          /* A sized symbol that covers the address names it even when an
+             unwind entry starts inside that symbol: hand-written assembly
+             can give one function several FDEs (glibc's clone has one for
+             the child's entry, the bottom frame of every thread it starts).  */
           else if (es != NULL && (es->start + image.base == fabs_
-                                  || (es->size && address - image.base < es->start + es->size
-                                      && es->start + image.base > fabs_)))
+                                  || (es->size && address - image.base >= es->start
+                                      && address - image.base < es->start + es->size)))
             name = [GSPSymbolicator demangle: [elf nameOf: es]];
           else if (es != NULL && es->size == 0 && es->start + image.base >= fabs_)
             name = [GSPSymbolicator demangle: [elf nameOf: es]];
+          else if (packagedName(sym, image, address))
+            {
+              name = sym.name;
+              start = sym.start;
+            }
           else
             {
-              name = [NSString stringWithFormat: @"%@+0x%llx", image.name,
-                               (unsigned long long)fstart];
+              const elf_sym *nearest = [elf precedingExportedSymbol: fstart];
+              name = nearest
+                ? [NSString stringWithFormat: @"~%@+0x%llx", [GSPSymbolicator demangle: [elf nameOf: nearest]],
+                     (unsigned long long)(fstart - nearest->start)]
+                : [NSString stringWithFormat: @"%@+0x%llx", image.name, (unsigned long long)fstart];
               start = fabs_;
-              sym.isUnknown = YES;
+              sym.isUnknown = YES;   /* "~": located by the nearest export, not named */
             }
         }
       else
@@ -831,6 +1301,18 @@ embeddedFallback(NSString *name, uint64_t address, GSPImage *image)
             }
           if (name == nil && es != NULL)
             name = [GSPSymbolicator demangle: [elf nameOf: es]];
+          if (name == nil && packagedName(sym, image, address))
+            {
+              name = sym.name;
+              start = sym.start;
+            }
+          const elf_sym *nearest = name == nil && image != nil ? [elf precedingExportedSymbol: address - image.base] : NULL;
+          if (nearest)
+            {
+              name = [NSString stringWithFormat: @"~%@+0x%llx", [GSPSymbolicator demangle: [elf nameOf: nearest]],
+                (unsigned long long)(address - image.base - nearest->start)];
+              sym.isUnknown = YES;
+            }
         }
     }
 
@@ -919,6 +1401,41 @@ is_agent(GSPSymbol *s)
   return v == [NSNull null] ? nil : v;
 }
 
+- (NSArray *) expandedSymbolsForStack: (uint32_t)stack
+{
+  NSArray *physical = [self symbolsForStack: stack];
+  if (!physical) return nil;
+  NSMutableArray *expanded = [NSMutableArray array];
+  for (GSPSymbol *symbol in physical)
+    {
+      NSArray *chain = [self sourceFramesForFrame: symbol.address index: 0];
+      if (chain.count <= 1)
+        { [expanded addObject: symbol]; continue; }
+      BOOL valid = YES;
+      for (NSDictionary *frame in chain)
+        if (![frame[@"function"] length] || [frame[@"function"] isEqual: @"??"])
+          { valid = NO; break; }
+      if (!valid) { [expanded addObject: symbol]; continue; }
+      for (NSUInteger i = 0; i < chain.count; i++)
+        {
+          GSPSymbol *frame = [GSPSymbol new];
+          frame.isInline = i + 1 < chain.count;
+          frame.name = frame.isInline ? chain[i][@"function"] : symbol.name;
+          frame.imagePath = symbol.imagePath;
+          frame.isSystem = symbol.isSystem;
+          frame.isUnknown = frame.isInline ? NO : symbol.isUnknown;
+          frame.address = symbol.address;
+          frame.start = symbol.start;
+          /* Each frame of the chain carries its own location or the reason
+             it has none; leaving it nil would let callers fall back to the
+             innermost frame's line, which belongs to a different function.  */
+          frame.sourceLocation = [GSPSymbolicator sourceLabelForLocation: chain[i][@"location"]];
+          [expanded addObject: frame];
+        }
+    }
+  return expanded;
+}
+
 - (NSArray *) addressesForStack: (uint32_t)stack
 {
   NSNumber *key = [NSNumber numberWithUnsignedInt: stack];
@@ -938,8 +1455,9 @@ is_agent(GSPSymbol *s)
   return [self symbolForAddress: address];
 }
 
-/* addr2line on Linux; on Windows llvm-addr2line (MSYS2's clang ships it)
-   or binutils' addr2line from PATH.  */
+/* On Linux the packaged llvm-addr2line, else the host's, else binutils
+   addr2line; GSP_ADDR2LINE (an absolute path) chooses one.  On Windows
+   llvm-addr2line (MSYS2's clang ships it) or binutils' addr2line from PATH.  */
 + (NSString *) executableSearchPathInEnvironment: (NSDictionary *)environment
 {
   NSString *path = environment[@"PATH"];
@@ -952,6 +1470,77 @@ is_agent(GSPSymbol *s)
   return nil;
 }
 
+/* A relocatable package (the AppImage) ships llvm-addr2line in runtime/bin:
+   next to gstrace, and three directories above the app's executable
+   (app/PerformanceDashboard.app/PerformanceDashboard).  Found from the
+   program's own path, so nothing is exported into the environment that
+   profiled targets inherit.  */
++ (NSArray *) bundledAddr2lineCandidatesForExecutable: (NSString *)executable
+{
+  NSMutableArray *candidates = [NSMutableArray array];
+  NSString *dir = [executable stringByDeletingLastPathComponent];
+  if (![dir isAbsolutePath])
+    return candidates;
+  [candidates addObject: [dir stringByAppendingPathComponent: @"llvm-addr2line"]];
+  for (int up = 0; up < 3 && [dir length] > 1; up++)
+    {
+      dir = [dir stringByDeletingLastPathComponent];
+      [candidates addObject: [dir stringByAppendingPathComponent: @"runtime/bin/llvm-addr2line"]];
+    }
+  return candidates;
+}
+
++ (NSString *) addr2linePathForExecutable: (NSString *)executable
+                              environment: (NSDictionary *)environment
+{
+  NSFileManager *fm = [NSFileManager defaultManager];
+#if defined(_WIN32)
+  NSArray *dirs = [[self executableSearchPathInEnvironment: environment]
+                    componentsSeparatedByString: @";"];
+  for (NSString *name in [NSArray arrayWithObjects: @"llvm-addr2line.exe",
+                           @"addr2line.exe", nil])
+    for (NSString *dir in dirs)
+      {
+        NSString *c = [dir stringByAppendingPathComponent: name];
+        if ([fm isExecutableFileAtPath: c])
+          return c;
+      }
+  return nil;
+#else
+  /* GSP_ADDR2LINE (an absolute path) overrides everything. */
+  NSString *chosen = environment[@"GSP_ADDR2LINE"];
+  if ([chosen isAbsolutePath])
+    return [fm isExecutableFileAtPath: chosen] ? chosen : nil;
+  /* Then the packaged tool, then the host's.  llvm-addr2line first:
+     binutils addr2line (2.44 and earlier) drops an inlined subroutine
+     whose ranges are a DWARF 5 range list (clang's default) and gives its
+     line to the caller, so a header inline takes its caller's name.  */
+  NSMutableArray *candidates = [NSMutableArray arrayWithArray:
+    [self bundledAddr2lineCandidatesForExecutable: executable]];
+  [candidates addObject: @"/usr/bin/llvm-addr2line"];
+  /* Versioned installs, newest first: [version, path] pairs. */
+  NSMutableArray *versioned = [NSMutableArray array];
+  for (NSString *name in [fm contentsOfDirectoryAtPath: @"/usr/bin" error: NULL])
+    if ([name hasPrefix: @"llvm-addr2line-"])
+      [versioned addObject: @[[name substringFromIndex: 15],
+        [@"/usr/bin" stringByAppendingPathComponent: name]]];
+  for (NSString *name in [fm contentsOfDirectoryAtPath: @"/usr/lib" error: NULL])
+    if ([name hasPrefix: @"llvm-"])
+      [versioned addObject: @[[name substringFromIndex: 5],
+        [NSString stringWithFormat: @"/usr/lib/%@/bin/llvm-addr2line", name]]];
+  [versioned sortUsingComparator: ^NSComparisonResult(NSArray *a, NSArray *b) {
+    return [b[0] compare: a[0] options: NSNumericSearch];
+  }];
+  for (NSArray *pair in versioned)
+    [candidates addObject: pair[1]];
+  [candidates addObject: @"/usr/bin/addr2line"];
+  for (NSString *c in candidates)
+    if ([fm isExecutableFileAtPath: c])
+      return c;
+  return nil;
+#endif
+}
+
 + (NSString *) addr2linePath
 {
   static NSString *path;
@@ -961,93 +1550,208 @@ is_agent(GSPSymbol *s)
       if (!looked)
         {
           looked = YES;
-          NSFileManager *fm = [NSFileManager defaultManager];
-#if defined(_WIN32)
-          NSArray *dirs = [[self executableSearchPathInEnvironment: [[NSProcessInfo processInfo] environment]]
-                            componentsSeparatedByString: @";"];
-          for (NSString *name in [NSArray arrayWithObjects: @"llvm-addr2line.exe",
-                                   @"addr2line.exe", nil])
-            {
-              for (NSString *dir in dirs)
-                {
-                  NSString *c = [dir stringByAppendingPathComponent: name];
-                  if ([fm isExecutableFileAtPath: c])
-                    {
-                      path = c;
-                      break;
-                    }
-                }
-              if (path)
-                break;
-            }
-#else
-          if ([fm isExecutableFileAtPath: @"/usr/bin/addr2line"])
-            path = @"/usr/bin/addr2line";
+          NSString *executable = nil;
+#if !defined(_WIN32)
+          char buffer[PATH_MAX];
+          ssize_t length = readlink("/proc/self/exe", buffer, sizeof buffer - 1);
+          if (length > 0)
+            executable = [[NSFileManager defaultManager]
+                           stringWithFileSystemRepresentation: buffer length: (NSUInteger)length];
 #endif
+          path = [self addr2linePathForExecutable: executable
+                                      environment: [[NSProcessInfo processInfo] environment]];
         }
     }
   return path;
 }
 
-- (NSString *) sourceLocationForFrame: (uint64_t)address index: (NSUInteger)index
++ (void) setResolvesSourcesAsynchronouslyOnMainThread: (BOOL)enabled
 {
-  if (index > 0 && address > 0)
-    address -= 1;
-  NSNumber *key = [NSNumber numberWithUnsignedLongLong: address];
-  id cached = [_lines objectForKey: key];
-  if (cached != nil)
-    return cached == [NSNull null] ? nil : cached;
+  atomic_store(&asynchronousMainSourceLookup, enabled);
+}
 
-  NSString *result = nil;
-  GSPImage *image = [self imageFor: address];
-  NSString *tool = [GSPSymbolicator addr2linePath];
-  if (image != nil && tool != nil)
++ (void) setSourceUnavailableHandler: (void (^)(NSString *))handler
+{
+  @synchronized (self) { sourceUnavailableHandler = [handler copy]; }
+}
+
+/* Caller holds the map lock. Known failures never start a process. */
+- (BOOL) sourceKnownUnavailable: (NSArray *)key offset: (NSNumber *)offset
+{
+  GSPImageSourceResolver *session = _sourceSessions[key];
+  return (session && session.unavailable) || [_sourceFailures[key] containsObject: offset];
+}
+
+- (void) scheduleSourceNotification
+{
+  if (_sourceNotificationPending) return;
+  _sourceNotificationPending = YES;
+  [self performSelector: @selector(announceSourceLocations) withObject: nil afterDelay: 0.05];
+}
+
+- (void) announceSourceLocations
+{
+  _sourceNotificationPending = NO;
+  [[NSNotificationCenter defaultCenter] postNotificationName:
+    GSPSymbolicatorSourceLocationsDidChangeNotification object: self];
+}
+
+/* This helper never reads the live process. File verification, ELF parsing,
+   process startup and protocol I/O all run outside the symbolicator map lock. */
+- (NSArray *) resolveSourceImage: (GSPImage *)image address: (uint64_t)address generation: (NSUInteger)generation
+{
+  id identity = image_identity(image);
+  NSString *tool = [[self class] addr2linePath];
+  if (!tool || image.buildIDInvalid || image.identityAmbiguous) return nil;
+  NSDictionary *known;
+  @synchronized (self)
     {
-      /* ELF: the address in the file is the offset from the load bias;
-         PE: addr2line wants the address at the preferred image base.  */
-      GSPELFFile *file = [GSPELFFile fileAtPath: image.path];
-      uint64_t where = address - image.base;
-      if (file != nil && file->isPE)
-        where += file->imageBase;
-      NSTask *task = [NSTask new];
-      NSPipe *pipe = [NSPipe pipe];
-      [task setLaunchPath: tool];
-      [task setArguments: [NSArray arrayWithObjects: @"-e", image.path,
-        [NSString stringWithFormat: @"0x%llx", (unsigned long long)where], nil]];
-      [task setStandardOutput: pipe];
-      [task setStandardError: [NSFileHandle fileHandleWithNullDevice]];
-      @try
+      if (generation != _sourceGeneration) return nil;
+      known = _sourceImages[identity];
+    }
+  NSArray *imageStamp = file_stamp(image.path);
+  NSArray *debugStamp = known ? file_stamp(known[@"path"]) : nil;
+  if (!known || ![known[@"imageStamp"] isEqual: imageStamp]
+      || ![known[@"debugStamp"] isEqual: debugStamp])
+    {
+      GSPELFFile *file = [GSPELFFile fileAtPath: image.path expectedBuildID: image.buildID];
+      if (!file || !imageStamp) return nil;
+      debugStamp = file_stamp(file->symbolPath);
+      if (!debugStamp || (!file->isPE && file->buildID.length
+          && ![[[self class] buildIDForImageAtPath: file->symbolPath] isEqual: file->buildID])) return nil;
+      if (![imageStamp isEqual: file_stamp(image.path)]
+          || ![debugStamp isEqual: file_stamp(file->symbolPath)]) return nil;
+      known = @{ @"path": file->symbolPath, @"imageStamp": imageStamp,
+        @"debugStamp": debugStamp, @"preferredBase": @(file->isPE ? file->imageBase : 0) };
+    }
+  NSArray *key = @[identity, known[@"path"], known[@"imageStamp"], known[@"debugStamp"]];
+  NSNumber *offset = @(address - image.base + [known[@"preferredBase"] unsignedLongLongValue]);
+  GSPImageSourceResolver *session;
+  @synchronized (self)
+    {
+      if (generation != _sourceGeneration) return nil;
+      _sourceImages[identity] = known;
+      NSMutableDictionary *cache = _lines[key];
+      if (cache[offset]) return cache[offset];
+      if ([self sourceKnownUnavailable: key offset: offset]) return nil;
+      if (!cache) { cache = [NSMutableDictionary dictionary]; _lines[key] = cache; }
+      session = _sourceSessions[key];
+      if (!session)
         {
-          [task launch];
-          NSData *d = [[pipe fileHandleForReading] readDataToEndOfFile];
-          [task waitUntilExit];
-          NSString *s = [[NSString alloc] initWithData: d
-                                              encoding: NSUTF8StringEncoding];
-          s = [s stringByTrimmingCharactersInSet:
-                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-          NSRange disc = [s rangeOfString: @" (discriminator"];
-          if (disc.location != NSNotFound)
-            s = [s substringToIndex: disc.location];
-          if ([s length] && ![s hasPrefix: @"??"])
-            {
-              /* "path:line"; a Windows path has a drive colon too */
-              NSRange colon = [s rangeOfString: @":" options: NSBackwardsSearch];
-              NSString *line = colon.location != NSNotFound
-                ? [s substringFromIndex: NSMaxRange(colon)] : nil;
-              NSString *file = colon.location != NSNotFound
-                ? [[s substringToIndex: colon.location]
-                    stringByReplacingOccurrencesOfString: @"\\" withString: @"/"] : nil;
-              if (line && [line length] && ![line isEqual: @"0"] && ![line isEqual: @"?"])
-                result = [NSString stringWithFormat: @"%@:%@", file, line];
-            }
-        }
-      @catch (NSException *e)
-        {
-          result = nil;
+          session = [[GSPImageSourceResolver alloc] initWithTool: tool image: known[@"path"]];
+          _sourceSessions[key] = session;
         }
     }
-  [_lines setObject: result ? (id)result : (id)[NSNull null] forKey: key];
-  return result;
+  NSArray *frames = [session framesAtOffset: offset.unsignedLongLongValue];
+  BOOL fresh = [known[@"imageStamp"] isEqual: file_stamp(image.path)]
+    && [known[@"debugStamp"] isEqual: file_stamp(known[@"path"])];
+  BOOL report = NO;
+  @synchronized (self)
+    {
+      if (generation != _sourceGeneration || !fresh) return nil;
+      if (frames) _lines[key][offset] = frames;
+      else
+        {
+          /* A timeout or failed answer is not retried for this address; an
+             unknown ("??") answer is a valid frame array cached above. */
+          NSMutableSet *failed = _sourceFailures[key];
+          if (!failed) { failed = [NSMutableSet set]; _sourceFailures[key] = failed; }
+          [failed addObject: offset];
+          if (session.unavailable && ![_sourceUnavailableReported containsObject: key])
+            {
+              [_sourceUnavailableReported addObject: key];
+              report = YES;
+            }
+        }
+    }
+  if (report)
+    {
+      void (^handler)(NSString *);
+      @synchronized ([GSPSymbolicator class]) { handler = sourceUnavailableHandler; }
+      if (handler) handler(image.path);
+    }
+  return frames;
+}
+
+- (NSArray *) sourceFramesForFrame: (uint64_t)address index: (NSUInteger)index
+{
+  if (index > 0 && address > 0) address--;
+  GSPImage *snapshot;
+  NSDictionary *known;
+  NSUInteger generation;
+  @synchronized (self)
+    {
+      GSPImage *image = [self imageFor: address];
+      if (!image || image.buildIDInvalid || image.identityAmbiguous) return @[];
+      /* Capture immutable query metadata on the owning thread. A worker must
+         not traverse image arrays while a live process reloads them. */
+      snapshot = [GSPImage new];
+      snapshot.path = image.path; snapshot.base = image.base;
+      snapshot.start = image.start; snapshot.end = image.end;
+      snapshot.buildID = image.buildID;
+      known = _sourceImages[image_identity(snapshot)];
+      generation = _sourceGeneration;
+    }
+  if (!atomic_load(&asynchronousMainSourceLookup) || ![NSThread isMainThread])
+    return [self resolveSourceImage: snapshot address: address generation: generation] ?: @[];
+
+  id identity = image_identity(snapshot);
+  /* The main-thread hit path does only stamp checks and dictionary lookups.
+     Cold verification/ELF work is scheduled with the subprocess query. */
+  BOOL current = known && [known[@"imageStamp"] isEqual: file_stamp(snapshot.path)]
+    && [known[@"debugStamp"] isEqual: file_stamp(known[@"path"])];
+  @synchronized (self)
+    {
+      if (generation != _sourceGeneration) return @[];
+      if (current)
+        {
+          NSArray *key = @[identity, known[@"path"], known[@"imageStamp"], known[@"debugStamp"]];
+          NSNumber *offset = @(address - snapshot.base + [known[@"preferredBase"] unsignedLongLongValue]);
+          if (_lines[key][offset]) return _lines[key][offset];
+          /* Refreshes never re-request a failed address or image. */
+          if ([self sourceKnownUnavailable: key offset: offset]) return @[];
+        }
+      NSArray *token = @[identity, @(address)];
+      if ([_sourcePending containsObject: token]) return @[];
+      [_sourcePending addObject: token];
+      __weak GSPSymbolicator *weakSelf = self;
+      [_sourceQueue addOperationWithBlock: ^{
+        @autoreleasepool
+          {
+            GSPSymbolicator *owner = weakSelf;
+            if (!owner) return;
+            @synchronized (owner) { if (generation != owner->_sourceGeneration) return; }
+            NSArray *frames = [owner resolveSourceImage: snapshot address: address generation: generation];
+            @synchronized (owner)
+              {
+                if (generation != owner->_sourceGeneration) return;
+                [owner->_sourcePending removeObject: token];
+              }
+            /* Failures leave the physical display intact, without creating an
+               automatic retry loop. A later user request is allowed to retry. */
+            if (frames) [owner performSelectorOnMainThread: @selector(scheduleSourceNotification)
+              withObject: nil waitUntilDone: NO];
+          }
+      }];
+    }
+  return @[];
+}
+
+- (NSString *) sourceLocationForFrame: (uint64_t)address index: (NSUInteger)index
+{
+  NSDictionary *frame = [[self sourceFramesForFrame: address index: index] firstObject];
+  NSString *location = frame[@"location"];
+  NSDictionary *parsed = [GSPSymbolicator sourceFileAndLine: location mappings: nil];
+  return parsed ? [NSString stringWithFormat: @"%@:%@", parsed[@"path"], parsed[@"line"]] : nil;
+}
+
+- (NSString *) sourceLocationOrLabelForFrame: (uint64_t)address index: (NSUInteger)index
+{
+  NSString *location = [self sourceLocationForFrame: address index: index];
+  if (location) return location;
+  /* Cached by the lookup above: only the label is new.  */
+  NSDictionary *frame = [[self sourceFramesForFrame: address index: index] firstObject];
+  return [GSPSymbolicator sourceLabelForLocation: frame[@"location"]];
 }
 
 - (NSDictionary *) resolutionSummary
@@ -1076,7 +1780,7 @@ is_agent(GSPSymbol *s)
   for (GSPZombieEvent *zombie in _process.zombies)
     reference(zombie.stack);
 
-  uint64_t frames = 0, unknown = 0;
+  uint64_t frames = 0, unknown = 0, tableNamed = 0;
   NSMutableDictionary *modules = [NSMutableDictionary dictionary];
   NSMutableDictionary *stackCounts = [NSMutableDictionary dictionary];
   for (NSUInteger sid = [referenced firstIndex]; sid != NSNotFound;
@@ -1098,6 +1802,12 @@ is_agent(GSPSymbol *s)
                 }
               [row setObject: @([[row objectForKey: @"frames"] unsignedLongLongValue] + 1)
                       forKey: @"frames"];
+              if (symbol.tableVersion != nil)
+                {
+                  tableNamed++;
+                  row[@"tableNamed"] = @([row[@"tableNamed"] unsignedLongLongValue] + 1);
+                  row[@"tableVersion"] = symbol.tableVersion;
+                }
               if (symbol.isUnknown)
                 {
                   unnamed++;
@@ -1111,7 +1821,7 @@ is_agent(GSPSymbol *s)
     }
   uint64_t cpuFrames = 0, cpuUnknown = 0, cpuWeight = 0;
   for (NSUInteger i = 0; i < _process.sampleCount; i++)
-    if (samples[i].kind != GSP_SAMPLE_WALL)
+    if (gsp_sample_is_cpu(samples[i].kind))
       {
         NSArray *counts = [stackCounts objectForKey: @(samples[i].stack)];
         uint64_t weight = samples[i].weight ?: 1;
@@ -1121,11 +1831,41 @@ is_agent(GSPSymbol *s)
       }
   NSMutableArray *rows = [NSMutableArray array];
   for (NSString *path in [[modules allKeys] sortedArrayUsingSelector: @selector(compare:)])
-    [rows addObject: [modules objectForKey: path]];
-  return @{ @"frames": @(frames), @"unresolved": @(unknown),
+    {
+      NSMutableDictionary *row = [modules objectForKey: path];
+      NSMutableSet *identifiers = [NSMutableSet set];
+      BOOL invalid = NO, ambiguous = NO;
+      for (GSPImage *image in _process.images)
+        if ([image.path isEqual: path])
+          {
+            if ([image.buildID length]) [identifiers addObject: hex_string(image.buildID)];
+            invalid |= image.buildIDInvalid;
+            ambiguous |= image.identityAmbiguous;
+          }
+      if ([identifiers count] == 1 && !invalid && !ambiguous)
+        row[@"buildID"] = [identifiers anyObject];
+      row[@"identityStatus"] = invalid ? @"invalid" : ambiguous || identifiers.count > 1 ? @"ambiguous"
+        : identifiers.count ? @"recorded" : @"legacy/missing";
+      [rows addObject: row];
+    }
+  return @{ @"frames": @(frames), @"unresolved": @(unknown), @"tableNamed": @(tableNamed),
             @"stacks": @([referenced count]), @"modules": rows,
             @"cpuFrames": @(cpuFrames), @"cpuUnresolved": @(cpuUnknown),
             @"cpuSampleWeight": @(cpuWeight) };
+}
+
+- (NSDictionary *) symbolSnapshotForAllStacks
+{
+  NSMutableArray *images = [NSMutableArray array];
+  BOOL needsIdentity = NO;
+  for (GSPImage *image in _process.images)
+    {
+      [images addObject: image_identity(image)];
+      needsIdentity |= image.buildID.length > 0 || image.buildIDInvalid || image.identityAmbiguous;
+    }
+  if (!needsIdentity)
+    return [self symbolTableForAllStacks];
+  return @{ @"FormatVersion": @2, @"Images": images, @"Symbols": [self symbolTableForAllStacks] };
 }
 
 - (NSDictionary *) symbolTableForAllStacks
@@ -1147,7 +1887,8 @@ is_agent(GSPSymbol *s)
              function boundaries here; another host without that exact image
              would otherwise group the same frames under different offsets
              (or resolve them against an unrelated local library). Keep the
-             existing address-to-string sidecar format for older readers. */
+             flat maps for ID-less traces, and identity-bound v2 snapshots
+             when the trace records module IDs. */
           [table setObject: s.name forKey: hex];
         }
     }

@@ -11,3 +11,5 @@
 #import <GSPerformance/GSPRecorder.h>
 #import <GSPerformance/GSPExporter.h>
 #import <GSPerformance/GSPComparison.h>
+#import <GSPerformance/GSPRunSet.h>
+#import <GSPerformance/GSPSyscallNames.h>

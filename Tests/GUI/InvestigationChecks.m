@@ -45,11 +45,19 @@ static void capture(NSWindowController *controller, NSString *output, NSString *
     }
   [NSApp updateWindows];
 #if !defined(_WIN32)
+  /* A failed NSTask launch raises; uncaught, it opens a modal panel. */
+  if (![[NSFileManager defaultManager] isExecutableFileAtPath: @"/usr/bin/import"])
+    {
+      check(NO, @"screenshot captured (requires /usr/bin/import from ImageMagick)");
+      return;
+    }
   NSTask *task = [NSTask new];
   task.launchPath = @"/usr/bin/import";
   task.arguments = @[@"-window", @"root", [output stringByAppendingPathComponent: name]];
-  [task launch]; [task waitUntilExit];
-  check(task.terminationStatus == 0, @"screenshot captured");
+  BOOL launched = YES;
+  @try { [task launch]; [task waitUntilExit]; }
+  @catch (NSException *e) { launched = NO; }
+  check(launched && task.terminationStatus == 0, @"screenshot captured");
 #endif
 }
 

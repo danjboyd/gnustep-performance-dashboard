@@ -8,7 +8,7 @@
     "id": "io.github.danjboyd.PerformanceDashboard",
     "name": "PerformanceDashboard",
     "displayName": "Performance Dashboard",
-    "version": "0.1.5",
+    "version": "0.1.15",
     "manufacturer": "Daniel Boyd",
     "summary": "Performance analysis for GNUstep applications.",
     "description": "Performance Dashboard records a GNUstep program and shows where its time and memory go: Time Profiler, Hangs, Allocations, Leaks, Zombies, File Activity, Network and signposts, on a timeline with call trees.",
@@ -68,6 +68,8 @@
         "app/PerformanceDashboard.app/PerformanceDashboard",
         "app/PerformanceDashboard.app/Resources/Info-gnustep.plist",
         "app/PerformanceDashboard.app/Resources/libgsperf-agent.so",
+        "app/PerformanceDashboard.app/Resources/libgsperf-display.so",
+        "app/PerformanceDashboard.app/Resources/gsp-launch",
         "app/PerformanceDashboard.app/Resources/gstrace-helper",
         "app/PerformanceDashboard.app/Resources/org.gnustep.performancedashboard.policy",
         "metadata/icons/PerformanceDashboard.png",
@@ -79,11 +81,18 @@
         "runtime/etc/GNUstep/GNUstep.conf",
         "runtime/etc/GNUstep/GlobalDefaults.plist",
         "runtime/lib/libGSPerformance.so.0",
+        "runtime/lib/gsp-launch",
         "runtime/lib/libgsperf.so.0",
+        "runtime/lib/libgsperf-display.so",
         "runtime/lib/libgnustep-gui.so.0.32",
         "runtime/System/Library/Bundles/libgnustep-back-032.bundle/libgnustep-back-032",
         "runtime/System/Library/Themes/Adwaita.theme/Adwaita",
-        "runtime/bin/gstrace-bin"
+        "runtime/bin/gstrace-bin",
+        "runtime/lib/libTrellis.so.0",
+        "runtime/lib/libTrellisEngine.so.0",
+        "app/PerformanceDashboard.app/Resources/WelcomeWindow.trellis",
+        "metadata/licenses/Trellis.txt",
+        "metadata/trellis-build-receipt.json"
       ],
       "timeoutSeconds": 30
     },
@@ -119,7 +128,9 @@
         "usr/metadata/icons/PerformanceDashboard.png",
         "usr/runtime/etc/GNUstep/GlobalDefaults.plist",
         "usr/app/PerformanceDashboard.app/Resources/libgsperf-agent.so",
+        "usr/app/PerformanceDashboard.app/Resources/libgsperf-display.so",
         "usr/runtime/lib/libgsperf.so.0",
+        "usr/runtime/lib/libgsperf-display.so",
         "usr/runtime/bin/gstrace-bin"
       ]
     }
@@ -150,7 +161,7 @@
     "runtimeNotices": [
       {
         "name": "Performance Dashboard",
-        "version": "0.1.5",
+        "version": "0.1.15",
         "license": "GPL-3.0-or-later",
         "source": "Dashboard, gstrace and gstrace-helper",
         "homepage": "https://github.com/danjboyd/gnustep-performance-dashboard",
@@ -162,6 +173,13 @@
         "source": "GSPerformance, libgsperf-agent, libgsperf and public headers",
         "homepage": "https://github.com/danjboyd/gnustep-performance-dashboard",
         "stageRelativePath": "metadata/licenses/GSPerformance.txt"
+      },
+      {
+        "name": "Trellis and TrellisEngine",
+        "license": "LGPL-2.1-or-later",
+        "source": "Pinned shared-library source; see corresponding source archive",
+        "homepage": "https://github.com/danjboyd/gnustep-trellis",
+        "stageRelativePath": "metadata/licenses/Trellis.txt"
       },
       {
         "name": "GNUstep Base",

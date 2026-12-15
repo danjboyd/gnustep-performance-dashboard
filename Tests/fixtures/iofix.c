@@ -17,7 +17,7 @@ write_file(const char *path)
   memset(block, 'a', sizeof(block));
   int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
   for (int i = 0; i < 10; i++)
-    write(fd, block, sizeof(block));
+    if (write(fd, block, sizeof(block)) != sizeof(block)) abort();
   fsync(fd);
   close(fd);
 }

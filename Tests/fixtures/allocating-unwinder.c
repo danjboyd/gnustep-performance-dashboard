@@ -14,6 +14,13 @@
 static _Thread_local int in_signal_cursor;
 static _Thread_local int invalid_fp_signal;
 static int allocate_in_signal;
+static _Thread_local unsigned signal_cursors;
+
+unsigned
+controlled_signal_cursors(void)
+{
+  return signal_cursors;
+}
 void *_ULx86_64_local_addr_space;
 
 __attribute__((constructor)) static void
@@ -78,6 +85,7 @@ unw_backtrace(void **frames, int count)
 int
 _ULx86_64_init_local2(void *cursor, ucontext_t *context, int flags)
 {
+  signal_cursors++;
   void *(*volatile allocate)(size_t) = malloc;
   void (*volatile release)(void *) = free;
   if (allocate_in_signal)

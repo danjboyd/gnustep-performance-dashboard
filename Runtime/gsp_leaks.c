@@ -17,6 +17,7 @@
    against /proc/self/maps.  */
 
 #include "gsp_internal.h"
+#include "gsp_ranges.h"
 
 #include <errno.h>
 #include <link.h>
@@ -26,13 +27,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <asm/prctl.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/mman.h>
 
 static sem_t suspend_ack;
 static uint64_t explain_size;
+static bool test_scan_agent;   /* GSP_LEAK_TEST_SCAN_AGENT, see gsp_leaks_init */
 static int interior_policy = 2;   /* see scan_buffer */
 static uintptr_t static_tls_size = 8192;
 
@@ -62,7 +63,6 @@ suspend_handler(int sig, siginfo_t *info, void *ucv)
   int saved = errno;
   gsp_thread *t = gsp_self_thread;
   ucontext_t *uc = ucv;
-  unsigned long fs = 0;
 
   (void)sig;
   (void)info;
@@ -71,10 +71,9 @@ suspend_handler(int sig, siginfo_t *info, void *ucv)
       errno = saved;
       return;
     }
-  memcpy(t->saved_regs, uc->uc_mcontext.gregs, sizeof(t->saved_regs));
-  t->saved_sp = (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
-  syscall(SYS_arch_prctl, ARCH_GET_FS, &fs);
-  t->saved_fs = fs;
+  memcpy(t->saved_regs, GSP_CONTEXT_REGS(uc), sizeof(t->saved_regs));
+  t->saved_sp = (uintptr_t)GSP_CONTEXT_SP(uc);
+  t->saved_tp = gsp_thread_pointer();
   atomic_store(&t->suspended, 1);
   sem_post(&suspend_ack);
   while (atomic_load(&world_stopped))
@@ -93,10 +92,13 @@ gsp_leaks_init(void)
 
   if (!gsp_cfg.leaks)
     return;
-  if (getenv("GSP_LEAK_EXPLAIN"))
-    explain_size = strtoull(getenv("GSP_LEAK_EXPLAIN"), NULL, 10);
-  if (getenv("GSP_LEAK_INTERIOR") != NULL)
-    interior_policy = atoi(getenv("GSP_LEAK_INTERIOR"));
+  if (gsp_getenv("GSP_LEAK_EXPLAIN"))
+    explain_size = strtoull(gsp_getenv("GSP_LEAK_EXPLAIN"), NULL, 10);
+  if (gsp_getenv("GSP_LEAK_INTERIOR") != NULL)
+    interior_policy = atoi(gsp_getenv("GSP_LEAK_INTERIOR"));
+  /* Test only: also point each suspended thread's root scan at the agent's
+     own mappings, as a TLS window that crosses into them would. */
+  test_scan_agent = gsp_getenv("GSP_LEAK_TEST_SCAN_AGENT") != NULL;
   {
     uintptr_t total = 0;
     dl_iterate_phdr(tls_size_cb, &total);
@@ -305,6 +307,11 @@ typedef struct scan_state
   size_t work_count, work_cap, work_bytes;
   bool incomplete;     /* out of memory: results would be wrong */
   regions maps;
+  /* The agent's own memory (its mappings, .data/.bss and this scan's
+     buffers), sorted and merged (gsp_ranges.h): never a root on any path.
+     Its tables and rings hold the address of every live block. */
+  uintptr_t (*agent)[2];
+  int agent_count;
 } scan_state;
 
 static void
@@ -548,10 +555,31 @@ scan_range(scan_state *s, uintptr_t lo, uintptr_t hi, unsigned stride)
     }
 }
 
+/* Roots are scanned through here: [lo, hi) minus the agent's own memory.
+   A thread's TLS window or stack range, or a mapping the kernel merged
+   with one of ours, can otherwise reach the agent's live-block table and
+   make every block look referenced. */
+static void
+scan_piece(void *ctx, uintptr_t lo, uintptr_t hi)
+{
+  scan_state *s = ctx;
+  uintptr_t work_lo = (uintptr_t)s->work, work_hi = work_lo + s->work_bytes;
+  if (s->work && work_lo < hi && work_hi > lo)
+    {
+      /* the mark stack, mapped during the scan */
+      if (work_lo > lo)
+        scan_range(s, lo, work_lo, 8);
+      if (work_hi < hi)
+        scan_range(s, work_hi, hi, 8);
+      return;
+    }
+  scan_range(s, lo, hi, 8);
+}
+
 static void
 scan_words(scan_state *s, uintptr_t lo, uintptr_t hi)
 {
-  scan_range(s, lo, hi, 8);
+  gsp_ranges_subtract(s->agent, s->agent_count, lo, hi, scan_piece, s);
 }
 
 /* Scan [lo, hi) except the live blocks inside it.  */
@@ -741,6 +769,32 @@ gsp_leaks_snapshot(void)
         r->has_block = true;
     }
 
+  /* The agent's own memory, excluded from every root scan (scan_words). */
+  {
+    static uintptr_t agent[65536 + 16][2];
+    int n = gsp_agent_mappings(agent, 65536);
+    for (int i = 0; i < gsp_agent_data_count; i++)
+      {
+        agent[n][0] = gsp_agent_data_ranges[i][0];
+        agent[n][1] = gsp_agent_data_ranges[i][1];
+        n++;
+      }
+    uintptr_t own[3][2] = {
+      { (uintptr_t)s.blocks, (uintptr_t)s.blocks + s.bytes },
+      { (uintptr_t)s.maps.items, (uintptr_t)s.maps.items + s.maps.bytes },
+      { (uintptr_t)s.maps.text, (uintptr_t)s.maps.text + s.maps.text_bytes } };
+    for (int i = 0; i < 3; i++)
+      {
+        agent[n][0] = own[i][0];
+        agent[n][1] = own[i][1];
+        n++;
+      }
+    /* The scan buffers can lie inside an agent mapping, and mappings can
+       touch: sort and merge so the ranges are disjoint (gsp_ranges.h). */
+    s.agent = agent;
+    s.agent_count = gsp_ranges_normalize(agent, n);
+  }
+
   /* Roots 1: writable mappings other than malloc heaps.  glibc's main
      heap is [heap]; its other arenas are anonymous mappings aligned to
      HEAP_MAX_SIZE (64 MiB).  The kernel merges neighbouring anonymous
@@ -753,7 +807,7 @@ gsp_leaks_snapshot(void)
     int nthreads = atomic_load(&gsp_thread_count);
     /* Exited threads too: glibc keeps their stacks mapped for reuse, and
        the stale frames would hide leaks.  Their thread control block and
-       static TLS (just below %fs, at the top of the mapping) stay roots:
+       static TLS (near the thread pointer) stay roots:
        glibc's stack cache still points at them.  */
     for (int i = 0; i < nthreads; i++)
       {
@@ -764,7 +818,12 @@ gsp_leaks_snapshot(void)
         if (atomic_load(&t->state) != GSP_SLOT_ACTIVE && t->tls_base > t->stack_lo
             && t->tls_base < t->stack_hi + 65536)
           {
+#if defined(__aarch64__)
+            /* glibc's thread descriptor precedes TP; static TLS follows it. */
+            uintptr_t keep = t->tls_base - GSP_AARCH64_PTHREAD_DESC_MAX;
+#else
             uintptr_t keep = t->tls_base - static_tls_size;
+#endif
             if (keep > t->stack_lo && keep < hi)
               hi = keep;
           }
@@ -869,14 +928,14 @@ gsp_leaks_snapshot(void)
       if (explain_size)
         {
           static char td[96];
-          snprintf(td, sizeof(td), "thread %d (sp %#lx, fs %#lx)", (int)t->tid,
-                   (unsigned long)t->saved_sp, (unsigned long)t->saved_fs);
+          snprintf(td, sizeof(td), "thread %d (sp %#lx, tp %#lx)", (int)t->tid,
+                   (unsigned long)t->saved_sp, (unsigned long)t->saved_tp);
           explain_root = td;
         }
       if (atomic_load(&t->suspended))
         {
           scan_words(&s, (uintptr_t)t->saved_regs,
-                     (uintptr_t)(t->saved_regs + NGREG));
+                     (uintptr_t)(t->saved_regs + GSP_SAVED_REG_COUNT));
           if (t->stack_hi && t->saved_sp >= t->stack_lo
               && t->saved_sp < t->stack_hi)
             scan_checked(&s, t->saved_sp, t->stack_hi);
@@ -886,8 +945,19 @@ gsp_leaks_snapshot(void)
               if (r)
                 scan_checked(&s, t->saved_sp, r->hi);
             }
-          if (t->saved_fs)
-            scan_checked(&s, t->saved_fs - 16384, t->saved_fs + 4096);
+          if (t->saved_tp)
+#if defined(__aarch64__)
+            scan_checked(&s, t->saved_tp - GSP_AARCH64_PTHREAD_DESC_MAX, t->saved_tp + static_tls_size);
+#else
+            scan_checked(&s, t->saved_tp - 16384, t->saved_tp + 4096);
+#endif
+          if (test_scan_agent)
+            {
+              static uintptr_t mine[65536][2];
+              int m = gsp_agent_mappings(mine, 65536);
+              for (int k = 0; k < m; k++)
+                scan_checked(&s, mine[k][0], mine[k][1]);
+            }
         }
       else if (t->stack_hi)
         scan_checked(&s, t->stack_lo, t->stack_hi);

@@ -45,8 +45,28 @@ their first allocation). CPU-time timers fire on the scheduler tick, so each
 sample carries its overrun count as a weight. The main thread also has a
 `CLOCK_MONOTONIC` timer whose samples feed the Hangs analysis. Stacks are
 unwound with libunwind (`unw_init_local2` with `UNW_INIT_SIGNAL_FRAME`,
-per-thread caching); while the thread is itself inside libunwind or the loader
-is changing the link map, frame pointers are walked instead.
+per-thread caching); while the thread is inside an interposed allocator,
+inside libunwind, or the loader is changing the link map, frame pointers are
+walked instead. An initial-exec TLS depth covers all malloc-family wrapper
+paths, including tracking and nested calls, and the agent's direct libc
+allocations for thread trampolines. The signal handler counts allocator
+fallbacks with a lock-free atomic; the writer emits the count as an unwind
+limitation diagnostic at normal finalization. These samples may have shallow
+caller stacks in code built without frame pointers. The guard prevents malloc
+re-entry through libunwind when a sample interrupts an allocator critical
+section. It cannot cover libc-internal allocator calls that bypass the
+interposed entry points, other allocator implementations, or every lock that
+libunwind might acquire; it is not a general async-signal-safety guarantee.
+
+**Opt-in blocked wall attribution.** Linux launch recordings can enable
+`--wall-threads blocked`. Registered threads publish cooperative wait contexts;
+the writer checks proc state and generation, then emits a separate elapsed
+wall record. Generation/image-keyed stack IDs avoid repeated unwinds during
+one wait. Remote CFI and stack reads use bounded `process_vm_readv`; unsupported
+waits or unavailable full unwinding remain explicitly partial single-PC leaves.
+CPU views and main-wall Hangs keep their original sample semantics. The current
+local development implementation supports full x86_64 stacks; full AArch64
+validation is a later gate. See [blocked stack design](v019-blocked-stacks.md).
 
 **Allocations.** `malloc` and friends call glibc's `__libc_*` entry points
 directly. Stacks are interned (a hash table in agent-owned `mmap` memory) so an
@@ -78,6 +98,44 @@ Objective-C method table (GNUstep's libraries are stripped), runs the final
 leak scan, writes `END` and creates `events-<pid>.done`; the recorder then
 ends the target. `SIGINT`/`SIGTERM`/`SIGHUP` with default dispositions
 finish the recording before the process dies.
+
+**Method names.** GNUstep's libraries are stripped, so the writer names
+Objective-C methods from the runtime: once a second when the class list has
+grown, and on stop. libobjc2 gives readers of method tables no lock, and its
+`class_addMethod` links a new list into a class before filling it in. On
+libobjc2 the writer therefore walks `cls->methods` itself, using the
+gnustep-2.x ABI layout, and names only methods in lists inside a loaded
+image: what the compiler emitted, linked by the loader under its lock.
+- **Heap lists** (methods added at run time) are stepped over, never named.
+  Their headers are copied twice with `process_vm_readv`; defined fields
+  must agree before the next link is followed, without a fixed delay.
+- **`next` pointers.** Each one must be NULL, inside an image, or a heap
+  header that copies and passes bounds checks before it is followed. A
+  weakly ordered CPU can show a new head before its `next`, so a class
+  whose walk meets anything else is skipped, and the trace says how many
+  were.
+- **Selectors.** A method's selector must be a complete, aligned entry in
+  an allocated `__objc_selectors` section of a loaded image, including a
+  different image containing a category. The writer reads bounded ELF
+  metadata once per image identity and caches the section bounds. It reads
+  immutable compiler selector fields after membership validation, checks
+  the registered-index range, and bounds types and names by their loaded
+  image segments. Names outside images use a fault-safe bounded copy.
+  The writer indexes ranges when the loader's image set changes; overlapping
+  ranges retain the previous lookup's selection order. An image
+  with unavailable section metadata produces `N method names withheld:
+  selector table unavailable for <image>` in `gstrace info`. Unreadable,
+  deleted or section-table-free image files therefore lose method names
+  explicitly; there is no fallback to treating arbitrary image data as a
+  selector. Rejected entries retain the partial-method-table diagnostic.
+- **Runtime-made classes** (`objc_allocateClassPair`) are skipped.
+- **Residual: an image unloaded mid-walk.** The image ranges are taken with
+  `dl_iterate_phdr` at the start of each walk. A `dlclose` between that and
+  the walk could leave a stale range, and a read through it could fault.
+  This is theoretical: the walk is short and unloading an Objective-C image
+  is rare, so it is not guarded.
+- **Other runtimes**, such as GCC's libobjc, which takes its runtime lock in
+  these calls, use `class_copyMethodList`.
 
 **Children.** GNUstep caches the environment before the agent can scrub it, so
 helper processes (gdnc, gpbs) inherit `LD_PRELOAD`. The agent records only when
@@ -213,6 +271,14 @@ most five seconds; fork children turn all tracking off.
 - `GSPRecorder`, `GSPInstruments`, `GSPExporter`.
 
 ## PerformanceDashboard.app
+
+The Linux welcome model uses a provider snapshot with PID and `/proc` starttime,
+and rechecks that incarnation when Record creates the options. This detects
+stale selections and PID reuse before dispatch. The helper currently accepts
+only a PID; no process handle or expected starttime is handed through to it.
+A process may therefore exit or be replaced between the final model check and
+the helper's kernel operation. Closing that boundary needs a helper protocol
+change; the UI check does not claim an atomic attachment guarantee.
 
 Existing trace opens use an unpublished worker-owned reader and renderer to
 parse/index records, prepare initial analyses, embedded symbols and the first

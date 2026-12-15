@@ -17,6 +17,7 @@
   NSScrollView *_framesScroll;
   NSButton *_sourceLines;
   GSPProcess *_process;
+  uint32_t _stack;
   NSMutableArray *_symbols;     /* GSPSymbol */
   NSMutableArray *_addresses;   /* NSNumber */
   NSMutableArray *_lines;       /* NSString or NSNull */
@@ -26,6 +27,8 @@
 {
   if ((self = [super initWithFrame: frame]) != nil)
     {
+      [[NSNotificationCenter defaultCenter] addObserver: self selector: @selector(sourceLocationsChanged:)
+        name: GSPSymbolicatorSourceLocationsDidChangeNotification object: nil];
       CGFloat w = frame.size.width, h = frame.size.height;
 
       _title = [[NSTextField alloc] initWithFrame: NSMakeRect(6, h - 26, w - 12, 20)];
@@ -97,6 +100,17 @@
   return self;
 }
 
+- (void) dealloc
+{
+  [[NSNotificationCenter defaultCenter] removeObserver: self];
+}
+
+- (void) sourceLocationsChanged: (NSNotification *)notification
+{
+  if (_stack && notification.object == _process.symbolicator)
+    [self showTitle: [_title.stringValue copy] text: [_text.string copy] stack: _stack process: _process];
+}
+
 - (void) layoutStackColumns
 {
   if (!_frames) return;
@@ -130,6 +144,7 @@
 
 - (void) clear
 {
+  _stack = 0;
   [_title setStringValue: @"Extended Detail"];
   [_text setString: @""];
   [_symbols removeAllObjects];
@@ -142,6 +157,7 @@
            process: (GSPProcess *)process
 {
   _process = process;
+  _stack = stack;
   [_title setStringValue: title ?: @"Extended Detail"];
   [_text setString: text ?: @""];
   [_symbols removeAllObjects];
@@ -149,12 +165,12 @@
   [_lines removeAllObjects];
   if (stack != 0 && process != nil)
     {
-      NSArray *syms = [process.symbolicator symbolsForStack: stack];
-      NSArray *addrs = [process.symbolicator addressesForStack: stack];
+      NSArray *syms = [process.symbolicator expandedSymbolsForStack: stack];
       for (NSUInteger i = 0; i < [syms count]; i++)
         {
-          [_symbols addObject: [syms objectAtIndex: i]];
-          [_addresses addObject: [addrs objectAtIndex: i]];
+          GSPSymbol *symbol = [syms objectAtIndex: i];
+          [_symbols addObject: symbol];
+          [_addresses addObject: @(symbol.address)];
           [_lines addObject: [NSNull null]];
         }
       if (PDIsOn(_sourceLines))
@@ -167,7 +183,8 @@
 {
   for (NSUInteger i = 0; i < [_addresses count]; i++)
     {
-      NSString *loc = [_process.symbolicator sourceLocationForFrame:
+      GSPSymbol *symbol = _symbols[i];
+      NSString *loc = symbol.sourceLocation ?: [_process.symbolicator sourceLocationForFrame:
         [[_addresses objectAtIndex: i] unsignedLongLongValue] index: 0];
       [_lines replaceObjectAtIndex: i withObject: loc ? (id)loc : (id)[NSNull null]];
     }
@@ -177,7 +194,8 @@
 {
   NSInteger row = [_frames clickedRow];
   if (row < 0 || row >= (NSInteger)_addresses.count) return;
-  NSString *location = [_process.symbolicator sourceLocationForFrame:
+  GSPSymbol *symbol = _symbols[row];
+  NSString *location = symbol.sourceLocation ?: [_process.symbolicator sourceLocationForFrame:
     [_addresses[row] unsignedLongLongValue] index: 0];
   if (![GSPSymbolicator sourceFileAndLine: location mappings: @{}])
     {
@@ -210,8 +228,8 @@
   if ([ident isEqual: @"library"])
     return s.imageName ?: @"";
   if ([ident isEqual: @"source"])
-    return line == [NSNull null] ? @"" : line;
-  return s.name;
+    return line == [NSNull null] ? @"" : [line lastPathComponent];
+  return s.displayName;
 }
 
 - (void) tableView: (NSTableView *)tv willDisplayCell: (id)cell

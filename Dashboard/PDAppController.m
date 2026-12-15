@@ -2,6 +2,13 @@
 #import "PDAppController.h"
 #import "PDTraceWindowController.h"
 #import "PDRecordPanel.h"
+#import "PDWelcomeArguments.h"
+#import "PDWelcomeProcessProvider.h"
+#if defined(__linux__)
+#import "PDWelcomeWindowController.h"
+#endif
+#include <stdio.h>
+#include <stdlib.h>
 #import "PDTimelineView.h"
 #import <GSPerformance/GSPerformance.h>
 #import "GPStandardUpdaterController.h"
@@ -19,6 +26,10 @@
 @implementation PDAppController
 {
   NSMutableArray *_windows;
+  PDWelcomeHistory *_welcomeHistory;
+#if defined(__linux__)
+  PDWelcomeWindowController *_welcomeWindow;
+#endif
   BOOL _openedAtLaunch;
   NSFileHandle *_terminationPipe;
   /* nil unless packaged: the packager writes the updater's configuration */
@@ -33,6 +44,8 @@
   if ((self = [super init]) != nil)
     {
       _windows = [NSMutableArray array];
+      _welcomeHistory = [[PDWelcomeHistory alloc] initWithDefaults: [NSUserDefaults standardUserDefaults]
+        fileExists: ^BOOL(NSString *path) { return [[NSFileManager defaultManager] fileExistsAtPath: path]; }];
 #if PD_ENABLE_SIGNPOSTS
       _openTraceLog = os_log_create("org.gnustep.PerformanceDashboard",
         OS_LOG_CATEGORY_POINTS_OF_INTEREST);
@@ -73,7 +86,7 @@ add_item(NSMenu *menu, NSString *title, SEL action, NSString *key, id target)
   add_item(file, @"New Recording…", @selector(newRecording:), @"n", self);
   add_item(file, @"Open…", @selector(openTrace:), @"o", self);
   NSMenu *recent = [[NSMenu alloc] initWithTitle: @"Open Recent"];
-  for (NSString *path in [[NSUserDefaults standardUserDefaults] arrayForKey: @"PDRecentTraces"])
+  for (NSString *path in [_welcomeHistory recentTraces])
     {
       NSMenuItem *r = add_item(recent, [path lastPathComponent], @selector(openRecent:), nil, self);
       [r setRepresentedObject: path];
@@ -176,6 +189,27 @@ termination_signal(int sig)
 #if !defined(_WIN32)
   [self installTerminationHandler];
 #endif
+  /* Explicit recording aliases bypass the picker, but retain the same options
+     and GUI task launch path as interactive recordings. Legacy -PDRecordTarget
+     defaults below continue to work when no alias was supplied. */
+#if defined(__linux__)
+  BOOL handled = NO;
+  NSError *argumentError = nil;
+  GSPRecordingOptions *aliased = [PDWelcomeArguments optionsFromArguments:
+    [PDWelcomeArguments processArguments] provider: [PDWelcomeProcessProvider new]
+    handled: &handled error: &argumentError];
+  if (handled)
+    {
+      if (aliased == nil)
+        {
+          fprintf(stderr, "Performance Dashboard: %s\n", [[argumentError localizedDescription] UTF8String]);
+          exit(2);
+        }
+      [self startUpdater];
+      [self startRecordingWithOptions: aliased rememberTarget: NO];
+      return;
+    }
+#endif
   [self startUpdater];
   /* Automation (tests, screenshots): -PDRecordTarget path
      [-PDRecordTemplate name] [-PDRecordArguments "a b"] [-PDRecordTimeLimit s] */
@@ -191,7 +225,7 @@ termination_signal(int sig)
       NSString *args = [d stringForKey: @"PDRecordArguments"];
       o.arguments = [args length] ? [args componentsSeparatedByString: @" "] : [NSArray array];
       o.timeLimit = [d doubleForKey: @"PDRecordTimeLimit"];
-      [self startRecordingWithOptions: o];
+      [self startRecordingWithOptions: o rememberTarget: NO];
       return;
     }
   NSString *open = [d stringForKey: @"PDOpenTrace"];
@@ -200,12 +234,14 @@ termination_signal(int sig)
       [self openTraceAtPath: open];
       return;
     }
-  if (!_openedAtLaunch)
+  if (!_openedAtLaunch && _welcomeHistory.showAtLaunch)
     [self performSelector: @selector(newRecording:) withObject: nil afterDelay: 0];
 }
 
 - (BOOL) application: (NSApplication *)app openFile: (NSString *)file
 {
+  if ([PDWelcomeArguments hasRecordingAliases])
+    return YES; /* Explicit recording takes precedence over document arguments. */
   _openedAtLaunch = YES;
   return [self openTraceAtPath: file];
 }
@@ -236,13 +272,7 @@ termination_signal(int sig)
 
 - (void) remember: (NSString *)path
 {
-  NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-  NSMutableArray *recent = [[d arrayForKey: @"PDRecentTraces"] mutableCopy] ?: [NSMutableArray array];
-  [recent removeObject: path];
-  [recent insertObject: path atIndex: 0];
-  while ([recent count] > 10)
-    [recent removeLastObject];
-  [d setObject: recent forKey: @"PDRecentTraces"];
+  [_welcomeHistory noteTrace: path];
 }
 
 - (BOOL) openTraceAtPath: (NSString *)path
@@ -308,24 +338,63 @@ termination_signal(int sig)
 
 - (void) startRecordingWithOptions: (GSPRecordingOptions *)o
 {
+  [self startRecordingWithOptions: o rememberTarget: YES];
+}
+- (void) startRecordingWithOptions: (GSPRecordingOptions *)o rememberTarget: (BOOL)remember
+{
+  if (remember)
+    [_welcomeHistory noteTarget: o mode: o.attachPID ? PDWelcomeAttach : PDWelcomeLaunch];
   PDTraceWindowController *wc = [[PDTraceWindowController alloc] initWithRecordingOptions: o];
   [_windows addObject: wc];
   [wc showWindow: self];
   [wc startRecording: nil];
 }
 
+- (NSSet *) activeRecordingPIDs
+{
+  NSMutableSet *pids = [NSMutableSet set];
+  for (PDTraceWindowController *window in _windows)
+    if (window.recordingTargetPID > 0)
+      [pids addObject: [NSNumber numberWithInt: window.recordingTargetPID]];
+  return pids;
+}
+#if defined(__linux__)
+- (void) showWelcomeForMode: (PDWelcomeTargetMode)mode
+{
+  if (_welcomeWindow == nil)
+    {
+      PDWelcomeModel *model = [[PDWelcomeModel alloc] initWithProvider: [PDWelcomeProcessProvider new]
+        history: _welcomeHistory];
+      _welcomeWindow = [[PDWelcomeWindowController alloc] initWithModel: model appController: self];
+    }
+  if (_welcomeWindow == nil)
+    {
+      NSRunAlertPanel(@"Cannot Open New Recording", @"The welcome layout could not be loaded. See the application log.",
+        @"OK", nil, nil);
+      return;
+    }
+  [_welcomeWindow showForMode: mode];
+}
+#endif
 - (void) newRecording: (id)sender
 {
+#if defined(__linux__)
+  [self showWelcomeForMode: PDWelcomeLaunch];
+#else
   GSPRecordingOptions *o = [PDRecordPanel runPanelWithTemplate: nil];
   if (o != nil)
     [self startRecordingWithOptions: o];
+#endif
 }
-
 - (void) attachToProcess: (id)sender
 {
+#if defined(__linux__)
+  [self showWelcomeForMode: PDWelcomeAttach];
+#else
   GSPRecordingOptions *o = [PDAttachPanel runPanel];
   if (o != nil)
     [self startRecordingWithOptions: o];
+#endif
 }
 
 - (void) startUpdater
@@ -351,9 +420,15 @@ termination_signal(int sig)
 
 - (void) showAbout: (id)sender
 {
+  NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
+  id value = [info objectForKey: @"CFBundleShortVersionString"];
+  if (![value isKindOfClass: [NSString class]] || ![value length])
+    value = [info objectForKey: @"ApplicationRelease"];
+  NSString *version = [value isKindOfClass: [NSString class]] && [value length]
+    ? value : @"unknown";
   NSRunAlertPanel(@"Performance Dashboard",
-    @"Version 0.1.5\n\nA performance analysis tool for GNUstep applications: Time Profiler, Hangs, Points of Interest, os_log, Allocations, Leaks and Zombies.\n\nAgent: %@",
-    @"OK", nil, nil, [GSPRecorder agentLibraryPath] ?: @"not found");
+    @"Version %@\n\nA performance analysis tool for GNUstep applications: Time Profiler, Hangs, Points of Interest, os_log, Allocations, Leaks and Zombies.\n\nAgent: %@",
+    @"OK", nil, nil, version, [GSPRecorder agentLibraryPath] ?: @"not found");
 }
 
 - (void) installHelper: (id)sender

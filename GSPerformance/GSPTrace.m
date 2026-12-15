@@ -22,6 +22,14 @@
 
 NSString * const GSPTraceErrorDomain = @"GSPTraceErrorDomain";
 
+/* The time of the record that set the current name.  A thread's
+   registration record is buffered on the thread and can reach the stream
+   after the writer's rename record for it, so names are ordered by record
+   time, not stream order: the latest wins.  */
+@interface GSPThreadInfo ()
+@property (nonatomic) GSPTime nameTime;
+@end
+
 @implementation GSPThreadInfo
 - (NSString *) displayName
 {
@@ -66,6 +74,7 @@ NSString * const GSPTraceErrorDomain = @"GSPTraceErrorDomain";
 /* Raw signpost record kept until intervals are matched. */
 typedef struct raw_signpost
 {
+  uint64_t ordinal; /* stable stream order for equal timestamps */
   GSPTime time;
   uint64_t spid;
   uint32_t tid;
@@ -73,6 +82,13 @@ typedef struct raw_signpost
   uint32_t subsystem, category, name;
   uint32_t messageIndex;   /* into _messages, or UINT32_MAX */
 } raw_signpost;
+
+typedef struct raw_blocked
+{
+  GSPTime time;
+  uint32_t tid;
+  gsp_blocked_payload payload;
+} raw_blocked;
 
 typedef struct pending_ref
 {
@@ -103,9 +119,12 @@ typedef struct pending_ref
 
   NSMutableDictionary *_threads;
   NSMutableArray *_images;
+  NSUInteger _imageIdentityComparisons;
+  BOOL _imageIdentityOverflow;
   NSMutableDictionary *_strings;   /* NSNumber -> NSString */
   NSMutableDictionary *_methods;
   NSMutableArray *_signposts;
+  NSMutableArray *_unmatchedSignpostEnds;
   NSMutableArray *_logs;
   NSMutableArray *_snapshots;
   NSMutableArray *_zombies;
@@ -116,6 +135,15 @@ typedef struct pending_ref
   uint32_t *_agentStacks;          /* agent stack id -> local index */
   uint32_t _agentStackCap;
 
+  GSPThreadStateEvent *_threadStates;
+  NSUInteger _threadStateCount, _threadStateCap;
+  uint32_t _stateInterval;
+  raw_blocked *_blocked;
+  NSUInteger _blockedCount, _blockedCap;
+  BOOL _blockedEnabled, _blockedBudgetRecorded;
+  uint32_t _blockedBudget;
+  GSPSampleMetadata *_sampleMetadata;
+  NSUInteger _metadataCount, _metadataCap;
   GSPSample *_samples;
   NSUInteger _sampleCount, _sampleCap;
   GSPAllocationEvent *_allocs;
@@ -135,12 +163,23 @@ typedef struct pending_ref
 
   int _pid, _ppid;
   NSString *_exe;
-  GSPTime _start, _end;
-  BOOL _clean, _fromPerf;
+  GSPTime _start, _end, _startRealtime;
+  BOOL _clean, _fromPerf, _allocatorFallbackRecorded;
+  NSUInteger _signalSampleCount, _allocatorFallbackSampleCount;
+  /* AArch64 LR leaf callers (GSP_FRAMES_LR_CALLER): samples flagged, and the
+     fold that drops a stale LR frame. _lrRaw holds each folded sample's
+     original stack (UINT32_MAX = untouched), indexed like _samples, which
+     only resolve reorders: resolve restores the raw stacks first. */
+  BOOL _lrCallerRecorded, _lrFoldReady, _lrFolding;
+  NSUInteger _lrCallerSampleCount, _lrFoldedStackCount, _lrFoldedSampleCount;
+  uint32_t *_lrRaw;
+  NSUInteger _lrRawCount;
   uint32_t _interval, _wallInterval;
   uint64_t _dropped;
   NSMutableArray *_diagnostics;
-  BOOL _leakScanUnavailable;
+  BOOL _leakScanUnavailable, _threadStatesUnavailable;
+  GSPTime _threadStatesDisabledTime;
+  NSString *_threadStatesDisableReason;
   BOOL _samplesSorted;
 @public
   BOOL _changed;
@@ -156,6 +195,7 @@ typedef struct pending_ref
       _strings = [NSMutableDictionary dictionary];
       _methods = [NSMutableDictionary dictionary];
       _signposts = [NSMutableArray array];
+      _unmatchedSignpostEnds = [NSMutableArray array];
       _logs = [NSMutableArray array];
       _snapshots = [NSMutableArray array];
       _diagnostics = [NSMutableArray array];
@@ -172,6 +212,10 @@ typedef struct pending_ref
 {
   free(_agentStacks);
   free(_samples);
+  free(_lrRaw);
+  free(_sampleMetadata);
+  free(_blocked);
+  free(_threadStates);
   free(_allocs);
   free(_tags);
   free(_refs);
@@ -185,23 +229,142 @@ typedef struct pending_ref
 - (int) ppid { return _ppid; }
 - (NSString *) executablePath { return _exe; }
 - (GSPTime) startTime { return _start; }
+- (GSPTime) startRealtimeTime { return _startRealtime; }
 - (GSPTime) endTime { return _end; }
 - (BOOL) finishedCleanly { return _clean; }
 - (BOOL) fromPerf { return _fromPerf; }
+- (BOOL) blockedWallSamplesEnabled { return _blockedEnabled; }
+- (BOOL) allocatorFallbackRecorded { return _allocatorFallbackRecorded; }
+- (BOOL) leafCallerRecorded { return _lrCallerRecorded; }
+- (NSUInteger) leafCallerSampleCount { return _lrCallerSampleCount; }
+- (NSUInteger) foldedLeafCallerStackCount { [self foldLeafCallers]; return _lrFoldedStackCount; }
+- (NSUInteger) foldedLeafCallerSampleCount { [self foldLeafCallers]; return _lrFoldedSampleCount; }
+- (NSUInteger) signalSampleCount { return _signalSampleCount; }
+- (NSUInteger) allocatorFallbackSampleCount { return _allocatorFallbackSampleCount; }
 - (uint32_t) sampleIntervalMicroseconds { return _interval; }
+- (GSPTime) threadStatesDisabledTime { return _threadStatesDisabledTime; }
+- (NSString *) threadStatesDisableReason { return _threadStatesDisableReason; }
+- (BOOL) threadStatesUnavailable { return _threadStatesUnavailable; }
+- (uint32_t) threadStateIntervalMicroseconds { return _stateInterval; }
+- (const GSPThreadStateEvent *) threadStates { return _threadStates; }
+- (NSUInteger) threadStateCount { return _threadStateCount; }
 - (uint32_t) wallIntervalMicroseconds { return _wallInterval; }
+- (BOOL) blockedUnwindBudgetRecorded { return _blockedBudgetRecorded; }
+- (uint32_t) blockedUnwindBudget { return _blockedBudget; }
 - (uint64_t) droppedSamples { return _dropped; }
 - (NSArray *) diagnostics { return [_diagnostics copy]; }
 - (BOOL) leakScanUnavailable { return _leakScanUnavailable; }
 - (NSDictionary *) threads { return _threads; }
 - (NSArray *) images { return _images; }
 - (NSArray *) signposts { return _signposts; }
+- (NSArray *) unmatchedSignpostEnds { return _unmatchedSignpostEnds; }
 - (NSArray *) logMessages { return _logs; }
 - (NSArray *) leakSnapshots { return _snapshots; }
 - (NSArray *) zombies { return _zombies; }
 - (NSDictionary *) methodNames { return _methods; }
 - (GSPStackTable *) stacks { return _stacks; }
-- (const GSPSample *) samples { return _samples; }
+- (const GSPSample *) samples { [self foldLeafCallers]; return _samples; }
+
+/* Same image and symbol start, both known: frame 0 as an exact PC, frame 1
+   as a return address. Anything unresolved keeps both frames. */
+static BOOL
+same_known_function(GSPSymbol *a, GSPSymbol *b)
+{
+  return a != nil && b != nil && !a.isUnknown && !b.isUnknown
+    && a.start != 0 && a.start == b.start
+    && a.imagePath != nil && [a.imagePath isEqualToString: b.imagePath];
+}
+
+/* An AArch64 sample whose frame 1 came from LR (GSP_FRAMES_LR_CALLER) keeps
+   it only when it lies outside frame 0's function: a function that has made
+   a call since its prologue leaves LR pointing into itself. Lazy and
+   idempotent; runs before any consumer reads sample stacks (the samples and
+   symbolicator accessors), decides once per distinct flagged stack, and is
+   redone after resolve, whose new symbolicator may resolve more frames. The
+   raw flagged stacks stay in the table; the sample keeps its flag. */
+- (void) foldLeafCallers
+{
+  if (_lrFoldReady || _lrFolding)
+    return;
+  _lrFoldReady = YES;
+  if (_lrCallerSampleCount == 0)
+    return;
+  _lrFolding = YES;
+  if (_symbolicator == nil)
+    _symbolicator = [[GSPSymbolicator alloc] initWithProcess: self];
+  GSPSymbolicator *sym = _symbolicator;
+  NSMutableDictionary *decided = [NSMutableDictionary dictionary];
+  NSMutableSet *folded = [NSMutableSet set];
+  free(_lrRaw);
+  _lrRaw = NULL;
+  _lrRawCount = 0;
+  _lrFoldedSampleCount = 0;
+  for (NSUInteger i = 0; i < _sampleCount; i++)
+    {
+      GSPSample *s = &_samples[i];
+      if (s->kind == GSP_SAMPLE_BLOCKED || !(s->reserved & GSP_FRAMES_LR_CALLER))
+        continue;
+      NSNumber *key = [NSNumber numberWithUnsignedInt: s->stack];
+      NSNumber *result = [decided objectForKey: key];
+      if (result == nil)
+        {
+          NSUInteger n = 0;
+          const uint64_t *f = [_stacks framesForStack: s->stack count: &n];
+          uint32_t to = s->stack;
+          /* Drop exactly frame 1, never truncate: parsed stacks hold at
+             most 256 frames, but a longer one is left unfolded. */
+          if (f != NULL && n >= 2 && n <= 256
+              && same_known_function([sym symbolForFrame: f[0] index: 0],
+                                     [sym symbolForFrame: f[1] index: 1]))
+            {
+              uint64_t copy[256];
+              NSUInteger m = 0;
+              for (NSUInteger j = 0; j < n; j++)
+                if (j != 1)
+                  copy[m++] = f[j];
+              to = [_stacks internFrames: copy count: m];
+            }
+          result = [NSNumber numberWithUnsignedInt: to];
+          [decided setObject: result forKey: key];
+        }
+      uint32_t to = [result unsignedIntValue];
+      if (to == s->stack)
+        continue;
+      if (_lrRaw == NULL)
+        {
+          _lrRaw = malloc(_sampleCount * sizeof(uint32_t));
+          if (_lrRaw == NULL)
+            break;
+          memset(_lrRaw, 0xff, _sampleCount * sizeof(uint32_t));
+          _lrRawCount = _sampleCount;
+        }
+      [folded addObject: key];
+      _lrRaw[i] = s->stack;
+      s->stack = to;
+      _lrFoldedSampleCount++;
+    }
+  _lrFoldedStackCount = [folded count];
+  _lrFolding = NO;
+}
+
+- (void) restoreLeafCallers
+{
+  for (NSUInteger i = 0; i < _lrRawCount && i < _sampleCount; i++)
+    if (_lrRaw[i] != UINT32_MAX)
+      _samples[i].stack = _lrRaw[i];
+  free(_lrRaw);
+  _lrRaw = NULL;
+  _lrRawCount = 0;
+  _lrFoldedStackCount = _lrFoldedSampleCount = 0;
+  _lrFoldReady = NO;
+}
+- (GSPSampleMetadata) metadataForSample: (const GSPSample *)sample
+{
+  if (sample->kind == GSP_SAMPLE_BLOCKED)
+    return sample->reserved && sample->reserved <= _metadataCount
+      ? _sampleMetadata[sample->reserved - 1] : (GSPSampleMetadata){ .syscallNumber = -1 };
+  return (GSPSampleMetadata){ .flags = sample->reserved, .syscallNumber = -1 };
+}
 - (NSUInteger) sampleCount { return _sampleCount; }
 - (const GSPAllocationEvent *) allocationEvents { return _allocs; }
 - (NSUInteger) allocationEventCount { return _allocCount; }
@@ -216,6 +379,7 @@ typedef struct pending_ref
 {
   if (_symbolicator == nil)
     _symbolicator = [[GSPSymbolicator alloc] initWithProcess: self];
+  [self foldLeafCallers];
   return _symbolicator;
 }
 
@@ -318,10 +482,47 @@ payload_string(const uint8_t *p, size_t max)
                    forKey: [NSNumber numberWithUnsignedInt: r->aux]];
       break;
 
+    case GSP_REC_BLOCKED_SAMPLE:
+      if (_blockedEnabled && plen >= sizeof(gsp_blocked_payload))
+        {
+          gsp_blocked_payload payload;
+          memcpy(&payload, p, sizeof(payload));
+          if (!payload.duration_ns || payload.duration_ns > 40000000
+              || (payload.flags != GSP_BLOCKED_FULL
+                  && payload.flags != (GSP_BLOCKED_FULL | GSP_FRAMES_TRUNCATED)
+                  && payload.flags != GSP_BLOCKED_PARTIAL)
+              || payload.wait_kind > GSP_WAIT_CHILD || payload.syscall_nr < -1
+              || ((payload.flags & GSP_BLOCKED_FULL) && !payload.stack))
+            break;
+          GROW(_blocked, _blockedCount, _blockedCap, raw_blocked);
+          _blocked[_blockedCount++] = (raw_blocked){ r->time, r->tid, payload };
+          [self threadFor: r->tid time: r->time];
+        }
+      break;
+
+    case GSP_REC_THREAD_STATE:
+      if (plen >= sizeof(gsp_thread_state_payload))
+        {
+          gsp_thread_state_payload state;
+          memcpy(&state, p, sizeof(state));
+          if (state.first_ns > r->time || state.reserved != 0
+              || r->aux > 127 || (r->aux == GSP_STATE_EXITED && state.polls))
+            break;
+          GROW(_threadStates, _threadStateCount, _threadStateCap, GSPThreadStateEvent);
+          _threadStates[_threadStateCount++] = (GSPThreadStateEvent){
+            r->time, state.first_ns, r->tid, state.polls, r->aux };
+          [self threadFor: r->tid time: state.first_ns];
+        }
+      break;
+
     case GSP_REC_THREAD:
       {
         GSPThreadInfo *t = [self threadFor: r->tid time: r->time];
-        t.name = payload_string(p, plen);
+        if (r->time >= t.nameTime)
+          {
+            t.name = payload_string(p, plen);
+            t.nameTime = r->time;
+          }
         t.isMain = (r->aux & GSP_THREAD_MAIN) != 0;
         t.startTime = r->time;
       }
@@ -329,6 +530,19 @@ payload_string(const uint8_t *p, size_t max)
 
     case GSP_REC_THREAD_END:
       [self threadFor: r->tid time: r->time].endTime = r->time;
+      break;
+
+    case GSP_REC_THREAD_NAME:
+      {
+        /* A rename after registration (v0.1.11+); older readers skip it. */
+        NSString *name = payload_string(p, plen);
+        GSPThreadInfo *t = [self threadFor: r->tid time: r->time];
+        if ([name length] && r->time >= t.nameTime)
+          {
+            t.name = name;
+            t.nameTime = r->time;
+          }
+      }
       break;
 
     case GSP_REC_IMAGE:
@@ -340,6 +554,44 @@ payload_string(const uint8_t *p, size_t max)
           im.start = ip->start;
           im.end = ip->end;
           im.path = payload_string(p + sizeof(*ip), plen - sizeof(*ip));
+          if (r->aux & GSP_IMAGE_BUILD_ID_AUX)
+            {
+              size_t pathBytes = strnlen((const char *)p + sizeof(*ip), plen - sizeof(*ip));
+              size_t offset = sizeof(*ip) + pathBytes + 1;
+              im.buildIDInvalid = YES;
+              if (offset <= plen && sizeof(gsp_image_build_id) <= plen - offset)
+                {
+                  gsp_image_build_id id;
+                  memcpy(&id, p + offset, sizeof(id));
+                  if (id.magic == GSP_IMAGE_BUILD_ID_MAGIC && id.version == 1
+                      && id.length > 0 && id.length <= GSP_IMAGE_BUILD_ID_MAX
+                      && id.length <= plen - offset - sizeof(id))
+                    {
+                      im.buildID = [NSData dataWithBytes: p + offset + sizeof(id) length: id.length];
+                      im.buildIDInvalid = NO;
+                    }
+                }
+            }
+          /* Bound work across the entire stream. Once the budget is spent,
+             conservatively refuse all image attribution, including old images. */
+          if (!_imageIdentityOverflow)
+            for (GSPImage *old in _images)
+              {
+                if (_imageIdentityComparisons++ >= (NSUInteger)4096 * 4096 / 2)
+                  {
+                    _imageIdentityOverflow = YES;
+                    for (GSPImage *known in _images)
+                      known.identityAmbiguous = YES;
+                    break;
+                  }
+                if (im.start < old.end && old.start < im.end
+                    && (im.buildIDInvalid || old.buildIDInvalid
+                        || im.base != old.base || ![im.path isEqual: old.path]
+                        || ![(im.buildID ?: [NSData data]) isEqual: (old.buildID ?: [NSData data])]))
+                  { im.identityAmbiguous = YES; old.identityAmbiguous = YES; }
+              }
+          if (_imageIdentityOverflow)
+            im.identityAmbiguous = YES;
           [_images addObject: im];
         }
       break;
@@ -368,7 +620,20 @@ payload_string(const uint8_t *p, size_t max)
               s->stack = local;
               s->kind = (uint16_t)r->aux;
               s->weight = fp->weight ? fp->weight : 1;
-              s->reserved = 0;
+              /* The one gate for LR leaf callers: flag 8 counts, and the
+                 reader folds it, only in a stream that declares it. */
+              uint32_t flags = r->flags;
+              if (!_lrCallerRecorded)
+                flags &= ~(uint32_t)GSP_FRAMES_LR_CALLER;
+              s->reserved = flags;
+              _signalSampleCount++;
+              if (r->flags & GSP_FRAMES_FP_FALLBACK)
+                _allocatorFallbackSampleCount++;
+              if (flags & GSP_FRAMES_LR_CALLER)
+                {
+                  _lrCallerSampleCount++;
+                  _lrFoldReady = NO;
+                }
               [self threadFor: r->tid time: r->time];
               _samplesSorted = NO;
             }
@@ -482,6 +747,7 @@ payload_string(const uint8_t *p, size_t max)
             {
               GROW(_rawSignposts, _rawCount, _rawCap, raw_signpost);
               raw_signpost *rs = &_rawSignposts[_rawCount++];
+              rs->ordinal = _rawCount;
               rs->time = r->time;
               rs->spid = sp->signpost_id;
               rs->tid = r->tid;
@@ -577,6 +843,12 @@ payload_string(const uint8_t *p, size_t max)
       break;
 
     case GSP_REC_DIAGNOSTIC:
+      if (r->aux == GSP_DIAGNOSTIC_THREAD_STATES_UNAVAILABLE)
+        {
+          _threadStatesUnavailable = YES;
+          _threadStatesDisabledTime = r->time;
+          _threadStatesDisableReason = payload_string(p, plen);
+        }
       if (r->aux == GSP_DIAGNOSTIC_LEAK_SCAN_UNAVAILABLE)
         _leakScanUnavailable = YES;
       {
@@ -601,6 +873,14 @@ payload_string(const uint8_t *p, size_t max)
   s.leaks = [NSMutableArray array];
   [_snapshots addObject: s];
   return s;
+}
+
+static int
+compare_states(const void *a, const void *b)
+{
+  const GSPThreadStateEvent *x = a, *y = b;
+  if (x->time != y->time) return x->time < y->time ? -1 : 1;
+  return (x->tid > y->tid) - (x->tid < y->tid);
 }
 
 static int
@@ -646,6 +926,34 @@ compare_refs(const void *a, const void *b)
 {
   NSUInteger keep = 0;
 
+  /* Samples are about to be extended and re-sorted: put back raw LR stacks
+     while _lrRaw still matches their order; the next access folds again. */
+  [self restoreLeafCallers];
+
+  /* Blocked records reference cached agent stack IDs. Defer unresolved
+     definitions without keeping indices into the sample array (which sorts). */
+  NSUInteger blockedKeep = 0;
+  for (NSUInteger i = 0; i < _blockedCount; i++)
+    {
+      raw_blocked *raw = &_blocked[i];
+      uint32_t local = [self localStack: raw->payload.stack];
+      if (raw->payload.stack && !local)
+        { _blocked[blockedKeep++] = *raw; continue; }
+      NSUInteger frames = 0;
+      [_stacks framesForStack: local count: &frames];
+      if (raw->payload.flags == GSP_BLOCKED_PARTIAL && frames > 1) continue;
+      if (_metadataCount >= UINT32_MAX) continue;
+      GROW(_sampleMetadata, _metadataCount, _metadataCap, GSPSampleMetadata);
+      _sampleMetadata[_metadataCount++] = (GSPSampleMetadata){
+        .flags = raw->payload.flags, .durationNS = raw->payload.duration_ns,
+        .waitKind = raw->payload.wait_kind, .syscallNumber = raw->payload.syscall_nr };
+      GROW(_samples, _sampleCount, _sampleCap, GSPSample);
+      _samples[_sampleCount++] = (GSPSample){ .time = raw->time, .tid = raw->tid,
+        .stack = local, .kind = GSP_SAMPLE_BLOCKED, .weight = 1,
+        .reserved = (uint32_t)_metadataCount };
+      _samplesSorted = NO;
+    }
+  _blockedCount = blockedKeep;
   /* stack references */
   for (NSUInteger i = 0; i < _pendingCount; i++)
     {
@@ -741,6 +1049,8 @@ compare_refs(const void *a, const void *b)
   if (!_samplesSorted && _sampleCount > 1)
     qsort(_samples, _sampleCount, sizeof(GSPSample), compare_samples);
   _samplesSorted = YES;
+  if (_threadStateCount > 1)
+    qsort(_threadStates, _threadStateCount, sizeof(GSPThreadStateEvent), compare_states);
 
   /* leaks */
   NSMutableArray *stillPending = [NSMutableArray array];
@@ -801,6 +1111,7 @@ compare_refs(const void *a, const void *b)
       : (a.start > b.start ? NSOrderedDescending : NSOrderedSame);
   }];
   [_symbolicator invalidate];
+  _lrFoldReady = NO;
 }
 
 static int
@@ -809,14 +1120,15 @@ compare_raw_signposts(const void *a, const void *b)
   const raw_signpost *x = a, *y = b;
   if (x->time != y->time)
     return x->time < y->time ? -1 : 1;
-  /* at equal times, ends before begins so zero-length nesting works */
-  return (int)y->kind - (int)x->kind;
+  /* Preserve file order: a zero-duration begin/end pair must still match. */
+  return x->ordinal < y->ordinal ? -1 : x->ordinal > y->ordinal;
 }
 
 - (void) matchSignposts
 {
   NSMutableDictionary *open = [NSMutableDictionary dictionary];
   NSMutableArray *result = [NSMutableArray array];
+  [_unmatchedSignpostEnds removeAllObjects];
 
   if (_rawCount > 1)
     qsort(_rawSignposts, _rawCount, sizeof(raw_signpost), compare_raw_signposts);
@@ -856,7 +1168,13 @@ compare_raw_signposts(const void *a, const void *b)
           NSMutableArray *stack = [open objectForKey: key];
           GSPSignpost *s = [stack lastObject];
           if (s == nil)
-            continue;   /* end without begin (recording started late) */
+            {
+              GSPSignpost *unmatched = [self signpostFrom: r];
+              unmatched.endTime = r->time;
+              unmatched.endMessage = msg;
+              [_unmatchedSignpostEnds addObject: unmatched];
+              continue;
+            }
           [stack removeLastObject];
           s.endTime = r->time;
           s.endMessage = msg;
@@ -930,7 +1248,7 @@ compare_raw_signposts(const void *a, const void *b)
       return nil;
     }
   GSPProcess *process = self;
-  if (_haveHeader && length >= sizeof(gsp_file_header))
+  if (_haveHeader && length >= GSP_FILE_HEADER_V1_SIZE)
     {
       const gsp_file_header *header = (const gsp_file_header *)bytes;
       if (memcmp(header->magic, GSP_MAGIC, 8) == 0
@@ -952,7 +1270,8 @@ compare_raw_signposts(const void *a, const void *b)
   if (!_haveHeader)
     {
       const gsp_file_header *h = (const gsp_file_header *)bytes;
-      if (length < sizeof(gsp_file_header) || memcmp(h->magic, GSP_MAGIC, 8) != 0
+      if (length < GSP_FILE_HEADER_V1_SIZE || h->header_size < GSP_FILE_HEADER_V1_SIZE
+          || h->header_size > length || memcmp(h->magic, GSP_MAGIC, 8) != 0
           || h->version != GSP_FORMAT_VERSION)
         {
           if (error)
@@ -966,10 +1285,19 @@ compare_raw_signposts(const void *a, const void *b)
       _pid = (int)h->pid;
       _ppid = (int)h->ppid;
       _start = h->start_ns;
+      _startRealtime = h->start_realtime_ns;
       _end = h->start_ns;
       _interval = h->sample_interval_us;
       _wallInterval = h->wall_interval_us;
+      _stateInterval = h->header_size >= sizeof(gsp_file_header)
+        ? h->thread_state_interval_us : 0;
       _fromPerf = (h->flags & GSP_STREAM_FROM_PERF) != 0;
+      _allocatorFallbackRecorded = (h->flags & GSP_STREAM_ALLOCATOR_FALLBACK) != 0;
+      _lrCallerRecorded = (h->flags & GSP_STREAM_LR_CALLER) != 0;
+      _blockedEnabled = (h->flags & GSP_STREAM_BLOCKED_STACKS) != 0;
+      _blockedBudgetRecorded = _blockedEnabled && h->header_size >= sizeof(gsp_file_header)
+        && (h->flags & GSP_STREAM_BLOCKED_BUDGET) != 0;
+      _blockedBudget = _blockedBudgetRecorded ? h->blocked_unwind_budget : 0;
       _exe = payload_string((const uint8_t *)h->exe, sizeof(h->exe));
       _offset = h->header_size;
       _haveHeader = YES;
@@ -1085,6 +1413,19 @@ compare_raw_signposts(const void *a, const void *b)
 - (NSString *) path { return _path; }
 - (BOOL) changedOnLastReload { return _changed; }
 - (NSDictionary *) info { return _info; }
+- (NSString *) machine
+{
+  id arch = [_info objectForKey: @"TargetArchitecture"];   /* v0.1.11+ */
+  if ([arch isKindOfClass: [NSString class]] && [arch length])
+    return arch;
+  /* Older traces: the recording host's uname -m, the last word of Host.
+     Right for the native targets those recorders supported. */
+  id host = [_info objectForKey: @"Host"];
+  if (![host isKindOfClass: [NSString class]])
+    return nil;
+  NSString *last = [[host componentsSeparatedByString: @" "] lastObject];
+  return [last length] ? last : nil;
+}
 - (NSArray *) processes { return _processes; }
 
 - (GSPProcess *) processWithPID: (int)pid
@@ -1154,6 +1495,11 @@ compare_raw_signposts(const void *a, const void *b)
 - (NSArray *) qualityWarningsIncludingIncomplete: (BOOL)includeIncomplete
 {
   NSMutableArray *warnings = [NSMutableArray array];
+  if (includeIncomplete && [[_info objectForKey: @"CaptureStatus"] isEqual: @"incomplete"])
+    [warnings addObject: [_info objectForKey: @"CaptureError"] ?: @"Recording incomplete."];
+  else if (includeIncomplete && [_info objectForKey: @"MinimumFreeBytes"]
+           && [[_info objectForKey: @"Recording"] boolValue])
+    [warnings addObject: @"Recorder completion was not verified: trace metadata was not finalized."];
   for (GSPProcess *p in self.processes)
     {
       if (includeIncomplete && !p.finishedCleanly)

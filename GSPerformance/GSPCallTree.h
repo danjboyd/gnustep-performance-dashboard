@@ -15,7 +15,11 @@ typedef NS_OPTIONS(NSUInteger, GSPCallTreeOptions)
   GSPCallTreeSeparateByThread = 1 << 1,
   GSPCallTreeHideSystemLibraries = 1 << 2,
   GSPCallTreeFlattenRecursion = 1 << 3,
-  GSPCallTreeTopFunctions = 1 << 4
+  GSPCallTreeTopFunctions = 1 << 4,
+  GSPCallTreeBySourceLine = 1 << 5,
+  /* Physical stack frames only, without [inline] expansion: the frames a
+     portable (name-only embedded) symbol snapshot can reproduce.  */
+  GSPCallTreePhysicalFrames = 1 << 6
 };
 
 @interface GSPCallTreeNode : NSObject
@@ -48,6 +52,7 @@ typedef struct GSPWeightedStack
 @interface GSPCallTree : NSObject
 
 @property (nonatomic) GSPCallTreeOptions options;
+@property (nonatomic) BOOL showsSourceLines; /* representative location unless grouped by line */
 @property (nonatomic, copy) NSSet *chargedToCaller;  /* symbol names */
 @property (nonatomic, copy) NSSet *pruned;           /* symbol names: drop samples */
 @property (nonatomic, copy) NSString *focusSymbol;   /* only stacks through it, rooted there */

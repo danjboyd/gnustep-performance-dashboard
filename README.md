@@ -1,9 +1,8 @@
 # Performance Dashboard
 
-A performance analysis tool for GNUstep applications, modelled on Apple's
-Instruments: record a program, then explore where its time and memory go on a
-timeline of tracks, with call trees, allocation statistics, leak checks,
-signposts and hang detection.
+A performance analysis tool for GNUstep applications. Record a program, then
+explore where its time and memory go on a timeline of tracks, with call trees,
+allocation statistics, leak checks, signposts and hang detection.
 
 ![Time Profiler with Hangs and Points of Interest](docs/screenshots/hangs-time-profiler.png)
 
@@ -18,34 +17,42 @@ It has three parts:
   `<os/log.h>`), so applications can mark intervals that show up as Points of
   Interest.
 
-**[v0.1.4 for Debian 13 amd64](https://github.com/danjboyd/gnustep-performance-dashboard/releases/tag/v0.1.4)**
-is the Linux release documented here, for **x86_64** hosts. It adds native
-exec-wrapper recording, responsive large-trace loading, lower allocation-trace
-memory use and improved investigation-window layout. Allocation generations,
-recording comparisons, hang evidence and source navigation are included from
-v0.1.3. v0.1.1 and v0.1.2 were unpublished internal milestones.
+Download the **[latest release for Linux x86_64](https://github.com/danjboyd/gnustep-performance-dashboard/releases/latest)**
+for Debian 13 with an X11 desktop (or XWayland). The desktop AppImage is
+**x86_64 only**. Linux aarch64 has CLI/agent support from source; Windows
+recording remains experimental and Windows packages are deferred. Other
+distributions are unverified. The release page lists its tested scope,
+checksums, provenance and corresponding source. See the
+[release process](docs/release.md) and [Windows notes](docs/windows.md).
 
-Windows recording remains experimental; Windows packages are deferred.
-Other architectures and distributions are unverified. See the
-[v0.1.4 release notes](docs/releases/v0.1.4.md),
-[release process](docs/release.md), and [Windows notes](docs/windows.md).
+Alongside CPU call trees, allocation generations and recording comparisons,
+the tools provide Linux thread-state views and opt-in blocked/running wall
+attribution, signpost rollups, Display Cycle event-to-paint analysis, and
+local debug-symbol and source-line lookup. Interleaved A/B benchmarks compare
+repeatable workloads with a noise gate. The packaged app supports signed
+in-app updates through **Check for Updates…**. See
+[Profiling your app](docs/profiling.md) for the recording options and limits.
 
 ## Installing
 
-The v0.1.4 release asset is `PerformanceDashboard-0.1.4-x86_64.AppImage`.
-It bundles GNUstep and the Adwaita theme. The supported host is Debian 13
-amd64 with an X11 desktop (or XWayland); other distributions are unverified.
+Current stable: [v0.1.15](https://github.com/danjboyd/gnustep-performance-dashboard/releases/tag/v0.1.15). Download `PerformanceDashboard-0.1.15-x86_64.AppImage` (sha256 `cedaa59ad02b7f4c97f53d6d2352d6e58693b00b31a7f14801be1b0de2b2557c`) for Debian 13 amd64 with X11 or XWayland; see [Installing](#installing). Linux aarch64 is CLI/agent from source only.
+
+Download the `PerformanceDashboard-*-x86_64.AppImage` asset from the
+[latest release](https://github.com/danjboyd/gnustep-performance-dashboard/releases/latest).
+It bundles an application-owned GNUstep runtime and the Adwaita theme.
+The supported desktop host is Debian 13 amd64 with X11 (or XWayland).
 For a minimal installation, install the desktop runtime and recording tools:
 
 ```sh
-sudo apt install libxft2 libxt6t64 libcairo2 libglib2.0-0t64 libdbus-1-3 libunwind8 binutils fonts-dejavu-core
+sudo apt install libxft2 libxt6t64 libcairo2 libglib2.0-0t64 \
+  libdbus-1-3 libunwind8 binutils fonts-dejavu-core
 ```
 
 Make the AppImage executable and run it:
 
 ```sh
-chmod +x PerformanceDashboard-0.1.4-x86_64.AppImage
-./PerformanceDashboard-0.1.4-x86_64.AppImage
+chmod +x PerformanceDashboard-*-x86_64.AppImage
+./PerformanceDashboard-*-x86_64.AppImage
 ```
 
 If FUSE is unavailable, run with `APPIMAGE_EXTRACT_AND_RUN=1` in the
@@ -67,12 +74,13 @@ while preserving the target application’s own GNUstep runtime.
 See [Profiling your app](docs/profiling.md) for compiler compatibility,
 symbols, repeatable recordings and sharing traces.
 
-## Instruments
+## Recording types
 
 | Instrument | What it records |
 |---|---|
 | Time Profiler | Call stacks of running threads, sampled every 1 ms of CPU time. Call tree with Separate by Thread, Invert Call Tree, Hide System Libraries, Flatten Recursion, Top Functions, plus charge-to-caller, prune and focus. |
 | Hangs | Main-thread wall-clock samples; finds periods of 250 ms or more when the run loop could not handle events (Microhang / Hang / Severe Hang) and the stack responsible. |
+| Display Cycle | GNUstep Linux event-to-paint latency, display passes, view drawing and invalidations, including a report of redraw storms. |
 | Points of Interest | `os_signpost` intervals and events. |
 | os_log | `os_log` messages. |
 | Allocations | Every `malloc`/`calloc`/`realloc`/`free` with its call stack; Objective-C instances are labelled with their class. Statistics (persistent / transient), allocation list, call trees, live-heap graph. |
@@ -83,7 +91,8 @@ symbols, repeatable recordings and sharing traces.
 | System Time Profiler | Attach to a running process and sample it with `perf_event`, including kernel stacks (needs the profiling helper, see below). |
 
 Templates combine them: Time Profiler, Allocations, Leaks, Zombies, Hangs,
-File Activity, Network, Logging, System Time Profiler and Blank (`gstrace list templates`).
+File Activity, Network, Logging, Display Cycle, System Time Profiler and Blank
+(`gstrace list templates`).
 
 ## Building
 
@@ -96,14 +105,27 @@ labels and Zombies with that runtime remain unverified.
 In a shell where `GNUstep.sh` has been sourced:
 
 ```sh
+export TRELLIS_ROOT=/path/to/gnustep-trellis
 make             # runtime, framework, gstrace, gstrace-helper, PerformanceDashboard.app
 make check       # unit tests (tools-xctest) and end-to-end recordings
 make install     # GNUstep Local domain; honours DESTDIR
 ```
 
+The Linux welcome window uses the separate Trellis libraries. Use the exact
+`gnustep-trellis` revision in `packaging/release-inputs.json`; the app builds
+that checkout with ARC and `hot_reload=no`. Packaging acquires and checks the
+pin automatically, or accepts `TRELLIS_ROOT` pointing at that clean revision.
+Trellis source is included in the Linux corresponding-source inventory.
+`make install` does not install this external dependency: install Trellis's
+shared libraries into the same GNUstep installation first. The Linux package
+build stages both libraries automatically and rewrites their runtime paths.
+
 The unit tests need [tools-xctest](https://github.com/danjboyd/tools-xctest);
 the end-to-end suite runs the AppKit fixture under `Xvfb` when it is available
 (`SKIP_GUI=1` skips it).
+On Linux the suite also checks recording-argument isolation and runs the native
+welcome controller probe in Adwaita and Sombre on its owned private display.
+Themes can be supplied through `ADWAITA_TEST_THEME` and `SOMBRE_TEST_THEME`.
 
 ## Using the app
 
@@ -137,7 +159,9 @@ gstrace report trace.gstrace calltree --invert --hide-system --min-percent 1
 gstrace report trace.gstrace hangs --lines             # with source lines
 gstrace report trace.gstrace allocations [--by-stack --persistent]
 gstrace report trace.gstrace leaks [--by-stack] [--hide-known]
-gstrace report trace.gstrace signposts --limit 20
+gstrace report trace.gstrace signposts --rollup --exclusive
+gstrace report trace.gstrace threads                   # Linux wait/state summary
+gstrace report trace.gstrace display                   # event-to-paint and redraws
 gstrace report trace.gstrace zombies
 gstrace report trace.gstrace files [--events | --by-stack]
 gstrace report trace.gstrace network [--events]
@@ -145,16 +169,70 @@ gstrace report trace.gstrace network [--events]
 gstrace export trace.gstrace --format chrome -o trace.json    # Perfetto UI
 gstrace export trace.gstrace --format speedscope -o p.speedscope.json
 gstrace export trace.gstrace --format collapsed | flamegraph.pl > fg.svg
+# allocation flame graph, weighted by total allocated bytes
+gstrace export trace.gstrace --format collapsed --table allocations | flamegraph.pl > alloc.svg
+# bytes still alive at the end, by allocating call path
+gstrace report trace.gstrace calltree --weight bytes --persistent
+gstrace export trace.gstrace --format collapsed --table allocations --weight count --persistent
 gstrace export trace.gstrace --format csv --table allocations
 
 gstrace symbolicate trace.gstrace --embed   # store symbol names in the bundle
+
+# Interleave five pairs of repeatable workloads; gate CPU growth above 10%.
+gstrace bench --pairs 5 --order abba --kind cpu --fail-above 10 \
+  --output comparison -- ./baseline --vs ./candidate
 
 gstrace diff before.gstrace after.gstrace                  # CPU per function
 gstrace diff before.gstrace after.gstrace --kind allocations --fail-above 10
                          # kinds: cpu, allocations, leaks, signposts, files, network
 ```
 
-`--range 1.5-3.0` (seconds) and `--thread <tid>` restrict reports.
+`--range 1.5-3.0` (seconds from trace start) and `--thread <tid>` restrict reports.
+To separate workload activity from setup or teardown, start with a time range
+and inspect symbol coverage before narrowing the call tree:
+
+```sh
+gstrace report trace.gstrace top --range 1.5-3.0 --symbol-summary
+gstrace report trace.gstrace calltree --focus '-[Worker render]' --hide-system
+gstrace report trace.gstrace calltree --prune '-[Worker setUp]'
+```
+
+These are existing options. `--focus` keeps stacks containing the exact symbol
+name; `--prune` drops matching stacks. `--hide-system` removes system-library
+frames, so avoid hiding a frame you intend to focus on. Inclusive weights in
+parent/child rows overlap; do not sum them. `--symbol-summary` reports whole
+process coverage, even when the table uses a time range or other filters; its
+CPU-weighted denominator excludes wall samples.
+
+On Linux, optional `GSP_DEBUG_ROOTS=/path/to/debug-store:/path/to/runtime.debug`
+adds local debug files or build-ID directories. Separate symbols are accepted
+only when their ELF build ID matches the local image, or an ID-less image’s
+.gnu_debuglink CRC32 matches. Mismatches retain the normal fallback. No symbols are downloaded automatically.
+New Linux captures retain loaded GNU build IDs and require matching local
+images/symbols; `gstrace info` lists capture coverage and unresolved-module
+IDs. Legacy traces through v0.1.6 lack recording-time IDs; a matching local
+path does not prove that the file still contains the recorded bytes.
+IDs identify builds; they do not supply symbols. Obtain matching debug symbols
+from the producer of that exact runtime build and verify its ID before placing
+it in a local debug root. A rebuild from the same source can have a different
+ID and is not a substitute. See [runtime symbol design](docs/v018-runtime-symbols.md).
+
+Linux launch recordings have no default size or duration cap. They request
+a graceful stop if available space on the trace filesystem falls below
+the larger of 1 GiB and 5% of its capacity. `--min-free 2G` overrides this
+floor; `--min-free 0` disables it. `--max-size 128M` adds an optional size
+threshold. Bare values are bytes; uppercase K, M and G mean powers of 1024.
+The size counts regular bundle files, including streams, temporary streams,
+metadata and captured output, without following symlinks. Buffered data and
+finalization can exceed a threshold: these settings are stop requests, not
+disk reservations or strict quotas. Size thresholds with `--follow-children`
+are currently refused. Explicit storage thresholds are unavailable for attach.
+
+`gstrace info` separates the stop trigger, the child's exit disposition and
+capture completion. A writer error makes the capture incomplete even when
+an END record was written; recoverable data is retained. Recording failures
+return 1 if the child otherwise succeeded. A nonzero child exit or signal
+keeps its original exit code, including 137 after forced SIGKILL.
 
 ## Signposts
 
@@ -173,7 +251,12 @@ os_log(OS_LOG_DEFAULT, "loaded %d items", n);
 ```
 
 Link with `-lgsperf`. When the program is not being recorded these calls do
-nothing, so they can stay in release builds.
+nothing, so they can stay in release builds. On Linux, defining
+`GSP_SIGNPOST_DYNAMIC` to 1 before the include drops the link dependency:
+the program finds `libgsperf` beside gstrace's recording agent when it is
+recorded, and runs unchanged without it. `gstrace env` prints the compiler
+and loader settings for both ways; see
+[Build a target with libgsperf](docs/profiling.md#build-a-target-with-libgsperf).
 
 ## Privileges
 

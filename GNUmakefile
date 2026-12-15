@@ -16,6 +16,12 @@ else
 SUBDIRS = Runtime GSPerformance Tools/gstrace Tools/gstrace-helper Dashboard
 endif
 
+# HEADLESS=1 selects the native CLI/agent suite without building the AppKit app.
+ifeq ($(HEADLESS),1)
+SUBDIRS := $(filter-out Dashboard,$(SUBDIRS))
+export SKIP_GUI = 1
+endif
+
 all install clean:
 	@for d in $(SUBDIRS); do \
 	  $(MAKE) -C $$d $@ || exit 1; \
@@ -24,4 +30,10 @@ all install clean:
 check: all
 	sh Tests/run.sh
 
-.PHONY: all install clean check
+# Timing-sensitive signals are opt-in; never enabled by ordinary make check.
+check-wall-eintr:
+	@mkdir -p Tests/out
+	$(CC) -std=gnu11 -Wall -Wextra -Werror Tests/fixtures/wall-eintr.c -pthread -lrt -o Tests/out/wall-eintr
+	Tests/out/wall-eintr
+
+.PHONY: all install clean check check-wall-eintr

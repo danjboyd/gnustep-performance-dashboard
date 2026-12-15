@@ -8,6 +8,7 @@
    to find periods when the main run loop was not waiting for events.  */
 
 #include "gsp_internal.h"
+#include "gsp_build_id.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -48,7 +49,9 @@ sample_handler(int sig, siginfo_t *info, void *uc)
   }
   gsp_emit_signal(t, GSP_REC_SAMPLE,
                   sig == GSP_SIG_CPU ? GSP_SAMPLE_CPU : GSP_SAMPLE_WALL,
-                  n >= gsp_cfg.max_frames ? GSP_FRAMES_TRUNCATED : 0,
+                  (n >= gsp_cfg.max_frames ? GSP_FRAMES_TRUNCATED : 0)
+                  | (gsp_unwind_alloc_fallback ? GSP_FRAMES_FP_FALLBACK : 0)
+                  | (gsp_unwind_lr_frame ? GSP_FRAMES_LR_CALLER : 0),
                   gsp_now(), buf, sizeof(*fp) + n * 8, NULL, 0);
   gsp_in_agent--;
   errno = saved;
@@ -145,7 +148,10 @@ static void *
 thread_trampoline(void *p)
 {
   trampoline tr = *(trampoline *)p;
-  __libc_free(p);
+  {
+    GSP_ALLOCATOR_SCOPE;
+    __libc_free(p);
+  }
   gsp_thread_current();
   return tr.fn(tr.arg);
 }
@@ -160,14 +166,20 @@ pthread_create(pthread_t *thread, const pthread_attr_t *attr,
     gsp_real_pthread_create = dlsym(RTLD_NEXT, "pthread_create");
   if (!atomic_load(&gsp_recording) || gsp_is_internal)
     return gsp_real_pthread_create(thread, attr, fn, arg);
-  tr = __libc_malloc(sizeof(*tr));
+  {
+    GSP_ALLOCATOR_SCOPE;
+    tr = __libc_malloc(sizeof(*tr));
+  }
   if (tr == NULL)
     return gsp_real_pthread_create(thread, attr, fn, arg);
   tr->fn = fn;
   tr->arg = arg;
   int r = gsp_real_pthread_create(thread, attr, thread_trampoline, tr);
   if (r != 0)
-    __libc_free(tr);
+    {
+      GSP_ALLOCATOR_SCOPE;
+      __libc_free(tr);
+    }
   return r;
 }
 
@@ -175,14 +187,24 @@ pthread_create(pthread_t *thread, const pthread_attr_t *attr,
 /* images                                                              */
 
 #define MAX_IMAGES 4096
-static uintptr_t emitted_bases[MAX_IMAGES];
+typedef struct image_identity
+{
+  uint64_t start;
+  uint64_t path_hash;
+  uint32_t path_length;
+  uint16_t build_id_size;
+  uint8_t build_id[GSP_IMAGE_BUILD_ID_MAX];
+} image_identity;
+static image_identity emitted_images[MAX_IMAGES];
 static int emitted_count;
 static pthread_mutex_t images_lock = PTHREAD_MUTEX_INITIALIZER;
 
 typedef struct image_info
 {
   uint64_t base, start, end;
-  char path[1024];
+  char path[1024 + sizeof(gsp_image_build_id) + GSP_IMAGE_BUILD_ID_MAX];
+  uint16_t build_id_size;
+  uint8_t build_id[GSP_IMAGE_BUILD_ID_MAX];
 } image_info;
 
 typedef struct image_scan
@@ -190,6 +212,47 @@ typedef struct image_scan
   image_info *found;
   int count, max;
 } image_scan;
+
+/* Only inspect mapped, readable PT_NOTE ranges during the normal image scan,
+   never from a signal handler. No allocation, file access or new dependency. */
+static void
+loaded_build_id(const struct dl_phdr_info *pi, image_info *image)
+{
+  image->build_id_size = 0;
+  for (unsigned i = 0; i < pi->dlpi_phnum; i++)
+    {
+      const ElfW(Phdr) *note = &pi->dlpi_phdr[i];
+      if (note->p_type != PT_NOTE || note->p_memsz < 12
+          || note->p_vaddr > UINTPTR_MAX - pi->dlpi_addr)
+        continue;
+      uintptr_t start = pi->dlpi_addr + note->p_vaddr;
+      if (note->p_memsz > UINTPTR_MAX - start)
+        continue;
+      uintptr_t end = start + note->p_memsz;
+      bool readable = false;
+      for (unsigned j = 0; j < pi->dlpi_phnum; j++)
+        {
+          const ElfW(Phdr) *load = &pi->dlpi_phdr[j];
+          if (load->p_type != PT_LOAD || !(load->p_flags & PF_R)
+              || load->p_vaddr > UINTPTR_MAX - pi->dlpi_addr)
+            continue;
+          uintptr_t lo = pi->dlpi_addr + load->p_vaddr;
+          if (load->p_memsz <= UINTPTR_MAX - lo
+              && gsp_note_range_within(start, end - start, lo, load->p_memsz))
+            readable = true;
+        }
+      if (!readable)
+        continue;
+      /* PF_R describes the ELF load segment, not later mprotect changes. */
+      if (note->p_memsz > SIZE_MAX)
+        continue;
+      image->build_id_size = (uint16_t)gsp_note_build_id((const void *)start,
+        (size_t)note->p_memsz, note->p_align == 8 ? 8 : 4,
+        image->build_id, sizeof(image->build_id));
+      if (image->build_id_size)
+        return;
+    }
+}
 
 static int
 image_cb(struct dl_phdr_info *pi, size_t size, void *data)
@@ -212,26 +275,40 @@ image_cb(struct dl_phdr_info *pi, size_t size, void *data)
     }
   if (hi == 0)
     return 0;
-  for (int i = 0; i < emitted_count; i++)
-    if (emitted_bases[i] == lo)
-      return 0;
   if (scan->count >= scan->max || emitted_count >= MAX_IMAGES)
     return 0;
-  image_info *im = &scan->found[scan->count++];
+  image_info *im = &scan->found[scan->count];
+  loaded_build_id(pi, im);
   im->base = pi->dlpi_addr;
   im->start = lo;
   im->end = hi;
   if (pi->dlpi_name && pi->dlpi_name[0])
     {
-      strncpy(im->path, pi->dlpi_name, sizeof(im->path) - 1);
-      im->path[sizeof(im->path) - 1] = 0;
+      strncpy(im->path, pi->dlpi_name, 1023);
+      im->path[1023] = 0;
     }
   else
     {
-      ssize_t n = readlink("/proc/self/exe", im->path, sizeof(im->path) - 1);
+      ssize_t n = readlink("/proc/self/exe", im->path, 1023);
       im->path[n > 0 ? n : 0] = 0;
     }
-  emitted_bases[emitted_count++] = lo;
+  uint32_t path_length = (uint32_t)strlen(im->path);
+  uint64_t path_hash = UINT64_C(14695981039346656037);
+  for (uint32_t i = 0; i < path_length; i++)
+    path_hash = (path_hash ^ (uint8_t)im->path[i]) * UINT64_C(1099511628211);
+  for (int i = 0; i < emitted_count; i++)
+    if (emitted_images[i].start == lo && emitted_images[i].path_hash == path_hash
+        && emitted_images[i].path_length == path_length
+        && emitted_images[i].build_id_size == im->build_id_size
+        && memcmp(emitted_images[i].build_id, im->build_id, im->build_id_size) == 0)
+      return 0;
+  image_identity *identity = &emitted_images[emitted_count++];
+  identity->start = lo;
+  identity->path_hash = path_hash;
+  identity->path_length = path_length;
+  identity->build_id_size = im->build_id_size;
+  memcpy(identity->build_id, im->build_id, im->build_id_size);
+  scan->count++;
   return 0;
 }
 
@@ -243,15 +320,25 @@ emit_new_images(gsp_thread *t, bool writer)
 
   pthread_mutex_lock(&images_lock);
   dl_iterate_phdr(image_cb, &scan);
+  gsp_unwind_refresh_images();
   for (int i = 0; i < scan.count; i++)
     {
       gsp_image_payload p = { found[i].base, found[i].start, found[i].end };
       size_t len = strlen(found[i].path) + 1;
+      uint32_t aux = 0;
+      if (found[i].build_id_size)
+        {
+          gsp_image_build_id id = { GSP_IMAGE_BUILD_ID_MAGIC, 1, found[i].build_id_size };
+          memcpy(found[i].path + len, &id, sizeof(id));
+          memcpy(found[i].path + len + sizeof(id), found[i].build_id, id.length);
+          len += sizeof(id) + id.length;
+          aux = GSP_IMAGE_BUILD_ID_AUX;
+        }
       if (writer)
-        gsp_writer_emit(GSP_REC_IMAGE, 0, gsp_now(), (uint32_t)gsp_gettid(),
+        gsp_writer_emit(GSP_REC_IMAGE, aux, gsp_now(), (uint32_t)gsp_gettid(),
                         &p, sizeof(p), found[i].path, len);
       else
-        gsp_emit_normal(t, GSP_REC_IMAGE, 0, 0, gsp_now(),
+        gsp_emit_normal(t, GSP_REC_IMAGE, aux, 0, gsp_now(),
                         &p, sizeof(p), found[i].path, len);
     }
   pthread_mutex_unlock(&images_lock);

@@ -2,12 +2,386 @@
 
 ## Unreleased
 
-- Embedded symbol snapshots preserve unnamed frame labels, so moving a trace
-  between hosts does not change its call-tree labels by consulting different
-  local libraries. Existing readers can open the same sidecar format.
-- Release preparation adds signed Windows toolchain pins, source inventory
-  checks, and combined artifact validation. Windows binary release acceptance
-  remains in progress; see [the v0.1.1 plan](docs/v0.1.1-plan.md).
+## 0.1.15
+
+- Hang analysis recognizes direct win32u message waits as idle when their stack includes the Windows GNUstep run loop.
+- Reports accept `--thread main`, thread names and unique prefixes, and list
+  available threads for unknown or ambiguous selectors.
+- Call trees focused with `--focus` and `--invert` retain the focused symbol
+  and its callers.
+- `gstrace info` and JSON summaries expose each process's recorded monotonic
+  and real-time clock origins in nanoseconds.
+- Method dumping validates compiler selector-table membership before naming
+  methods reached through changing runtime lists, and reports withheld names
+  when image metadata is unavailable.
+- aarch64 samples recover a leaf's immediate caller: a sample in a leaf
+  function without a frame record (the default build) takes the caller from
+  the link register, so `-mno-omit-leaf-frame-pointer` is no longer needed.
+  When the link register is stale (the function has already made a call),
+  readers drop that frame. `gstrace info` counts both.
+- Release builds (Linux): the CSD builder installs Debian packages from one
+  pinned snapshot.debian.org serial instead of the live archive, so Debian
+  updates, glibc included, reach the product only when the serial is bumped
+  together with the libc symbol table. The first serial still serves the
+  glibc (2.41-12+deb13u6) that v0.1.14 shipped.
+- Release checks: the aarch64 recording stress run bounds each recording and
+  keeps its diagnostics before ending a hung one; crash evidence decodes a
+  core's mapped-file note without readelf; the suite's CPU and route
+  regression gates use fixed inputs for their controls.
+- The release regression check reads skipped and not-applicable checks from
+  explicit records.
+
+## 0.1.14
+
+- Thread States: waits on a condition variable or semaphore are now their
+  own kind, "condition wait", instead of "lock". A worker pool waiting for
+  its next request (Arlen's boomhauer: all of its 229 s of "lock" was
+  `-[NSCondition waitUntilDate:]`) no longer looks lock-bound. "lock" keeps
+  mutexes (NSLock) and futex waits seen without a stack. A condition wait is
+  not automatically idle: a consumer on a starved queue waits the same way.
+  Traces are unchanged; older traces show the new kind when opened.
+- Recording (aarch64): a sample could crash the target with SIGSEGV inside
+  libunwind, which the sampler called from its signal handler; libunwind's
+  aarch64 unwinder reads memory unchecked while it steps and 1.6 cannot
+  follow pointer-authentication frames. aarch64 samples now walk frame
+  pointers within the thread's stack. Seen once in aarch64 CI; x86_64 is
+  unchanged. A suite check proves the aarch64 handler never calls libunwind.
+  A sample in an aarch64 leaf function without a frame record now omits the
+  leaf's caller; build with `-mno-omit-leaf-frame-pointer` for full stacks.
+- Recording: any GNUstep app recorded with v0.1.13 or earlier could, rarely,
+  crash with SIGSEGV soon after start. The agent's Objective-C method dump
+  read a method list that libobjc2's `class_addMethod` had linked in but not
+  yet filled in. GNUstep's behaviours do this from `+initialize`, for example
+  for NSMutableArray. The dump now names only the methods the compiler
+  emitted. It checks every list link before following it, and skips, and
+  reports, a class whose table is changing. Measured locally on x86_64:
+  1 crash in 500 recordings of the `httpish` fixture and 1 in 300 of
+  `objcwork` (with the CPU pinned and loaded) before this change. Method
+  names are unchanged on those fixtures and on the Dashboard app.
+- Tests: the bundled sample trace is re-recorded with a build tree outside
+  any home directory, so no symbol, image or source path in it names a
+  user's home folder. The viewer checks that pin its content still pass.
+- Thread states: the base blocked-unwind budget (`GSP_BLOCKED_UNWIND_BUDGET`)
+  now defaults to 16 new caller walks per writer pass instead of 4; the range
+  `0..64` and the adaptive maximum are unchanged. On the `httpish` server
+  fixture, blocked time with no caller stack falls from 6.2% to 1.3%, at no
+  measurable cost to request latency, and the `cburn` bench passes its 1% gate.
+  Set `GSP_BLOCKED_UNWIND_BUDGET=4` for the old behaviour.
+- Diff: a paired row's spread is the MAD of its per-pair differences about
+  the Hodges-Lehmann change, not about their median. Before, two outlying
+  pairs could pull the change while three pairs near zero kept the MAD
+  tiny: a row with no real change read noise 11 on a null bench.
+- Diff: CPU function rows get a noise floor that counts their samples,
+  0.6745 √n samples capped at 3, so a row of a few samples no longer reads
+  sampling luck as noise 4–8. The `(total)` row, which CPU diffs gate on,
+  keeps the plain floor. On a null CPU bench of the httpish fixture, rows
+  reading as a regression fell from 6 to 2 with both changes.
+- Docs: gate time-bounded or bimodal workloads on signposts or a paired
+  bench, not on unpaired CPU run sets.
+- Signposts without a link dependency (Linux): define `GSP_SIGNPOST_DYNAMIC`
+  to 1 before including `<os/signpost.h>` and do not link `-lgsperf`. The
+  program has no `libgsperf` in its `DT_NEEDED`, runs unchanged without it,
+  and under gstrace loads `libgsperf.so.0` from beside the recording agent
+  (by full path, never through `LD_LIBRARY_PATH`), which gstrace now copies
+  along with the agent. `gsp_signpost_prepare()` loads it at startup.
+  libgsperf adds `gsp_log_emitv`.
+- AppImage: `usr/runtime/libgsperf` holds `libgsperf` and its headers and
+  nothing else, so a target can use it without the AppImage's GNUstep
+  libraries in `usr/runtime/lib`, which broke a target's backend load.
+  `gstrace env` prints the compiler flags, the link flags and the one
+  `LD_LIBRARY_PATH` entry. The app's Resources carry a link to
+  `libgsperf.so.0` beside its copy of the agent. A gate checks the layout on
+  every stage and on the final AppImage in the CSD review.
+- AppImage: the libc symbol table is rebuilt for Debian 13's glibc security
+  update 2.41-12+deb13u6 (amd64, build ID e907bd20…e3f5), which the
+  builder image now installs; v0.1.13's table was for deb13u5. Its recipe
+  pins the new `libc6-dbg` and glibc source files.
+- `gstrace env` is Linux only. On other platforms it prints "gstrace env is
+  not available on this platform" and exits 2; the Windows build compiled
+  the Linux-only lookup before and failed. A suite check flags known
+  Linux-only calls in gstrace's shared source that Windows would compile.
+- Updates: a relaunch after an in-app update keeps the app's original
+  command line: its theme, the documents it was opened with, and arguments
+  with spaces, quotes, shell characters or Unicode. Before, the relaunched
+  app lost them. The Dashboard captures its launch arguments at startup
+  (the vendored gnustep-packager updater at c74947f), and the update helper
+  passes them through a file only the user can read (0600, in a 0700
+  directory). If they cannot be captured, the app still starts and a
+  relaunch gets no arguments. Checked on Linux on 14 update cases with a
+  test-only signing key; on a bad feed the installed image is untouched.
+  The Windows relaunch path is not qualified.
+- `<os/signpost.h>`: a signpost call with no format no longer warns under
+  GCC's `-Wall` (zero-length format).
+- Diff: CPU and call-path rows fold `~export+0xN` locators to `~export`,
+  so offsets that differ between the two sides no longer split one row into
+  a "gone" row and a "new" row. `--keep-locators` keeps them apart. On a
+  null httpish bench, locator rows fell from 15 to 9.
+- Diff: a value below zero keeps its minus sign. A paired After of -1.5 ms
+  printed as `1.50 ms` before; a value that rounds to zero prints unsigned.
+
+## 0.1.13
+
+- Thread states: a thread blocked in `accept` or `accept4` is reported as
+  **idle accept**, a wait kind of its own, in `info`'s "S/D by wait",
+  `report threads` and the app's Thread States lane (light blue), instead of
+  counting as socket/poll. A server's idle workers no longer look like
+  threads reading requests. Reader only; traces are unchanged.
+- Reports: a partial blocked leaf with no syscall now reads `in-kernel wait,
+  syscall unknown: woke before its syscall was read` (the thread was waiting
+  when its state was read and had woken before the separate syscall read).
+  With a PC, it reads `in-kernel wait outside a syscall, e.g. a page fault`.
+  Reader only; traces are unchanged.
+- Symbols: frames in libc's unexported functions, such as
+  `__syscall_cancel_arch` and `start_thread`, get plain names from a
+  packaged table when the host's `libc.so.6` is the exact build the table
+  was made for, instead of `~export+0xN`. The table holds names, offsets and
+  sizes from Debian's `libc6-dbg`; it is keyed by build ID and found through
+  `GSP_LIBC_SYMBOLS` or `share/gsperformance/libc-symbols` (or
+  `runtime/share/gsperformance/libc-symbols`) under the executable's first
+  three ancestors; the AppImage stages it in `usr/runtime/share`, since the
+  packager writes `usr/share` itself. Any other libc keeps the locator. `gstrace info` counts these
+  frames as resolved and names the table's glibc version. Packaging:
+  `packaging/linux/build-libc-symbols.py` builds the table from its recipe
+  `packaging/linux/libc-symbols.json`; `check-csd-package.py libc-symbols`
+  gates it; the glibc source package goes into the corresponding-source
+  archive. The table covers Debian 13's libc6 2.41-12+deb13u5 (amd64,
+  build ID 93f70d1a…f871). The glibc source files (20,854,088 bytes,
+  already compressed) make the sources archive about 20.9 MB larger than
+  v0.1.12's.
+- Symbols: an exported function split across several unwind entries is
+  named by its symbol's size wherever the address falls inside it. glibc's
+  clone gives its child entry unwind entries of its own, so where threads
+  start through `clone` rather than `clone3` (a container whose seccomp
+  policy has no `clone3`), the frame under every `start_thread` read
+  `~clone+0x3a`; it now reads `clone`.
+- Thread names recorded during one writer pass were applied in stream
+  order, so a thread could keep its pre-rename name; the reader now orders
+  names by record time. Traces from any version read correctly with this
+  reader; v0.1.11 and v0.1.12 readers may still show the old name for such
+  threads.
+- App: the Thread States legend keeps an 8-point right margin before
+  wrapping an entry.
+- Packaging checks: `Tests/gate2-closure.py` measures gate 2's ELF closure
+  with the review job's own function, runs end to end in the suite, and
+  counts a skipped run as a skip. With the libc table staged, the closure is
+  unchanged (76 ELF files).
+- Tests: the bench drift checks use 20 intervals per run. A run's signpost
+  value is the nearest-rank p95 of its intervals, which at 9 intervals is
+  the slowest one, so one descheduled interval could fail the abba check.
+  The generation-race check keeps running until the race happens, or
+  reports a skip.
+  The suite now also runs the static checks the CI workflows run before
+  any build (including `csd-postprepare-checks`), and that check's fixture
+  stages the libc symbol table with a review record that matches its recipe.
+  Where `python3-yaml` is not installed, the checks that read workflow YAML
+  count as skips.
+  The libc table e2e accepts an unresolved libc frame only when its unwind
+  entry overlaps no FUNC range of the table or `.dynsym` (a leaf sample in
+  `.plt`, which nothing can name); it used to require none at all.
+- Docs: the v0.1.11 vs v0.1.12 recorder baseline on httpish (no route
+  slower beyond noise) is in `docs/v0112-server-dogfood.md`.
+
+## 0.1.12
+
+- Packaging: the AppImage ships a static `llvm-symbolizer` in `runtime/bin`,
+  with an `llvm-addr2line` link, so inline names from clang's DWARF 5 are
+  correct without installing LLVM. `scripts/build-llvm-symbolizer.py` builds a static
+  `llvm-symbolizer` (LLVM 19.1.7, libc/libm/ld.so only, GLIBC_2.38 at most)
+  from the signed release tarball, to its recipe
+  `packaging/linux/llvm-symbolizer.json`, and writes a build receipt.
+  `check-csd-package.py symbolizer` gates the staged tool, its symlink and
+  notices against the recipe and receipt. The corresponding-source collector
+  and verifier reference its tarball instead of copying it: only for an
+  allowlisted licence, and only at the SHA-256 the receipt verified. They add
+  Debian zlib and zstd sources for its static libraries. The CSD review job
+  builds it (cached by the recipe's digest), requires it to be the build the
+  review manifest records, and stages it through `package-stage.sh`. The job
+  then gates it again in the extracted final AppImage and checks header
+  inline names through it. The v0.1.12 review manifest binds its recipe,
+  signer key, notices, receipt digests, licence allowlist and staged files.
+
+- Source lines on Linux prefer an `llvm-addr2line` that ships with the
+  program, found from the program's own path. It sits beside `gstrace` or
+  in the `runtime/bin` of the package around the app. Next come the host's
+  tools, as before. `GSP_ADDR2LINE` still overrides both. Nothing is
+  exported into the environment, so profiled targets don't inherit the
+  choice.
+
+- Tests: the repeat-noise check now gates on `gstrace bench` (abba,
+  paired) instead of sequential run sets. Its sequential-set diff is still
+  logged, but drift between sets does not fail it. On a laptop, two sets
+  of one workload drifted 19.4% and hid a 25% slowdown. The bench drift
+  checks take 9 intervals per run, so one descheduled interval no longer
+  moves a run's mean by a percent.
+- Tests: the Trellis acceptance pre-check's `--caller` and `--callee` name
+  functions, so `X` also matches an inlined `X [inline]` frame.
+
+- `report display`: each pass counts the invalidations on its thread since
+  the previous pass ended, which it redraws; before, it counted only those
+  during the pass, so passes driven by layout between them all showed 0. A
+  headless Trellis loop now shows 67 per storming pass. Invalidations after
+  the last pass are `invalidations_without_pass`. Without any main-thread
+  event handling the header says `unattributed: no event-dispatch hook in
+  this run`.
+- Source lines: a frame whose debug information gives line 0 (code the
+  compiler merged or generated, common at `-O2`) shows
+  `[file.m: no line number]` instead of `[source unavailable]`, which now
+  means no usable debug information. In an inline chain, a frame without a
+  line no longer shows the line of the function inlined into it, marked
+  `[representative]`; it shows its own label. Inline frames are expanded
+  with or without `--lines`, so an expanded frame with no line now says why
+  in every report, where it used to show nothing beside the frames that
+  resolved.
+- The app shows every run of a run set: a run menu in the control bar picks
+  the run (unusable runs are marked), the window title says "run n of m",
+  and **Compare Runs…** diffs it against another run of the set.
+- `gstrace bench [options] -- <before...> --vs <after...>` records two
+  commands interleaved (abba by default; alternate or seeded random) into
+  two run sets that share a Bench identifier, then diffs them pair by pair.
+  The paired change is the Hodges-Lehmann estimate of the per-pair
+  differences. A steady drift cancels: on a fixture drifting 1% per run,
+  abba shows 0.0%, alternate +1.0%, and sequential run sets +4.9%.
+  `diff --paired`/`--unpaired` choose the comparison for bench sets.
+- The app has a Thread States lane: one row per thread, with sleeping time
+  coloured by wait kind (lock, socket/poll, sleep, other) where blocked
+  observations exist, plus a legend and hover details. The timeline's tracks
+  now scroll vertically (wheel over the track names, or Shift+wheel), so
+  traces with many threads keep every row reachable.
+- Frames in unexported functions of libraries with only `.dynsym`, such as
+  Debian's libc without debug symbols, are labelled `~export+0xN` after the
+  nearest preceding exported function instead of `libc.so.6+0x9a700`. The `~`
+  marks the name as approximate, and such frames still count as unresolved.
+  There is no network lookup.
+- With `--wall-threads blocked`, a thread's blocked time is split by what it
+  waited for: lock, socket/poll, sleep, or other (anything unknown, including
+  plain read/write). This uses the interposed wait or the leaf syscall. It
+  appears in `report threads` and, as shares of the S/D state, in `info`.
+- `gstrace diff --fail-above-abs <value><unit>` (for example `0.5ms` or
+  `64KiB`) also requires each gated change to exceed an absolute amount, so
+  sub-millisecond routes do not fail on large percentages of tiny changes.
+  It works for single traces and run sets, where the noise test still
+  applies, and the gate's error names the rows that failed.
+- Blocked stacks (`--wall-threads blocked`): the per-pass budget of new
+  stack walks now follows demand (`GSP_BLOCKED_UNWIND_BUDGET` is the base,
+  `GSP_BLOCKED_UNWIND_MAX` the ceiling, default 64), and each pass stops
+  starting walks after `GSP_BLOCKED_WALK_US` (default 1000 µs). On a server
+  fixture, blocked time with no caller stack fell from 62% to 6% with no
+  throughput change. `report threads` gives each thread's blocked time with
+  and without a stack, and the blocked call tree lists stackless time by
+  thread.
+- Partial blocked leaves without a syscall number say why instead of
+  `syscall -1`: `no syscall: in-kernel wait, e.g. a page fault` when the
+  kernel had the thread blocked outside any syscall, and `no syscall: thread
+  had woken when read` when it had woken before its syscall was read (so no
+  PC either). The trace format is unchanged.
+- `report calltree` and `report top` take `--within <interval name>
+  [--message <m>]`, keeping only samples (or, with `--weight`, allocations)
+  taken inside those intervals on the interval's own thread. For example,
+  this finds where a server's `/db` requests wait, excluding its other routes.
+- `report calltree` and `report top` take `--weight bytes|count
+  [--persistent]` to weigh allocation stacks instead of samples (count
+  allocations or their bytes; `--persistent` keeps those still alive at the
+  end of the range). `export --format collapsed --table allocations` takes
+  the same `--weight` and `--persistent`; its default stays total allocated
+  bytes.
+- `report signposts --rollup` and `diff --kind signposts` take
+  `--group-by name|message|message-prefix:<sep>`, giving one row per
+  interval message, such as a server's route, or per message prefix
+  (`/db/users/3` with `/` is `/db`). In the diff, `--fail-above` gates each
+  route separately and the error names the routes that failed.
+
+## 0.1.11
+
+- `gstrace record --repeat n [--warmup k] [--keep-going]` records the same
+  command n times into one run set (run 1 is the bundle; runs 2..n are in
+  `runs/`, described by `RunSet.plist`). A run counts as usable only when it
+  exited 0, captured completely, was not stopped by Ctrl-C/SIGTERM and matches
+  the set's launch. `gstrace diff` compares run sets by median and raw MAD,
+  lists a row only when its median moves, and `--fail-above` then also
+  requires the change to exceed `--noise-k` (default 3) times the noise,
+  floored at one sampling quantum or 0.5% of the median. Fewer than 3 usable
+  runs a side exits 3. `report --run n` and `diff --run n` pick single runs.
+  Versions before 0.1.11 read only run 1 of a run set.
+- Threads named after they start (`-[NSThread setName:]`, as thread pools
+  do) are reported under their names in `report threads`, `--thread <name>`
+  and the app's thread list, through a new rename record that older readers
+  skip. Partial blocked leaves name their syscall (`futex, syscall 202`),
+  using the target's architecture, now recorded as `TargetArchitecture` from
+  its ELF header and shown by `gstrace info`.
+- The agent reads its settings straight from the environment, so settings
+  such as `GSP_LEAK_EXPLAIN` also take effect inside a bash target.
+- Source lines on Linux use `llvm-addr2line` when installed (override with
+  `GSP_ADDR2LINE`): binutils `addr2line` 2.44 misnames a header `static inline`
+  in clang DWARF 5 builds after its caller. `make -C Runtime` with no target
+  builds the runtime instead of only creating `obj/`.
+- `gstrace export --format collapsed --table allocations` folds allocation
+  stacks weighted by total allocated bytes (every allocation in the
+  recording, freed or not).
+- CSV and collapsed exports stream to the output as they are produced, so
+  memory no longer grows with the number of rows (5.6 M allocation rows:
+  28.9 s and 2.8 GB before, 4.1 s and the trace's own 1.27 GB after). With
+  `--output`, the export is written beside the destination and renamed at
+  the end, so an interrupted export leaves no partial file.
+
+Changes:
+
+- An unknown `--table` for a CSV export exits 2 (usage error) instead of 1.
+  `--table` with another format, which was ignored, also exits 2.
+- A collapsed export with nothing to fold, such as the default CPU table of
+  an Allocations-only trace, is an error (exit 1) instead of an empty file.
+
+Known limits: run sets are recorded one after the other, so drift between
+sets (heat, page cache, other load) is not modelled; use `--fail-above` of
+5% or more. See [the v0.1.11 release notes](docs/releases/v0.1.11.md).
+
+## 0.1.10
+
+- Add source-line self time/bytes and inline-frame expansion, with persistent
+  batched addr2line sessions and bounded failure handling.
+  `gstrace export --format json --physical-frames` gives top functions
+  without the expansion, which a trace moved to another host can reproduce.
+- Add signpost rollups, exclusive intervals, CSV output and p95 comparisons.
+- Add the opt-in Linux Display Cycle instrument and `report display`, including
+  class attribution, invalidation counts and event-to-paint latency.
+- Explain launch failures with a bounded in-memory stderr tail; restrict
+  `--force` to marked, supported trace bundles.
+- Attribute allocations to the allocating call; finish captures for sh/bash
+  wrappers and `_exit`; reinstall display hooks replaced by GNUstep themes.
+- Preserve allocator/sanitizer and foreign-thread sampling safety, and disclose
+  frame-pointer fallback counts. A replaced hook can lose up to 20 ms of events.
+- Leak scans never treat the agent's own memory as a root. A thread's TLS
+  window or stack range that crossed into one of its mappings made every
+  block look referenced, so a leak check could report no leaks.
+- "source lines unavailable" notes appear only for reports that ask for
+  `--lines`, on stderr.
+- Display Cycle recordings from the AppImage work: the recorder copied only
+  the agent out of the AppImage mount, so the agent could not find its
+  display companion beside it and reported "hooks-unavailable". The
+  companion is now copied into the same directory, atomically.
+
+## 0.1.9
+
+- Add opt-in Linux blocked-thread stacks with `--wall-threads blocked`,
+  separate FULL/PARTIAL attribution, and a bounded rotating unwind budget.
+  Deeper waits after `siglongjmp` can retain stale FULL attribution; deeper
+  raw-syscall recursion remains uncertified.
+- Add Linux thread-state poll observations and thread selectors. Attribute
+  sampled running and observed blocked work to server threads; retain the
+  existing main-thread Hangs semantics.
+- Resolve authoritative DT_DEBUG loader state in affected non-PIE targets
+  and avoid sampler allocator/live-mutex deadlocks with counted fallbacks.
+- Support the Linux aarch64 CLI and recording agent. No aarch64 AppImage is
+  included in this release's Linux x86_64 asset set.
+- Verify hosted inventories and feeds against explicit architecture, platform,
+  hashes and payload identities; retain the seven-file x86_64 release set.
+- Avoid sampler re-entry into allocator and live-mutex critical sections with
+  counted frame-pointer fallbacks. See the release notes for remaining limits.
+- Known limit: With Allocations recorded, threads created through another
+  pthread_create interposer (e.g. sanitizers) can deadlock on their first
+  allocation; fixed in v0.1.10.
+
+See [the v0.1.9 release notes](docs/releases/v0.1.9.md) for scope, limitations
+and planned assets. Release integration does not authorize publication.
 
 ## 0.1.0
 

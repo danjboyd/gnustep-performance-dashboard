@@ -8,15 +8,49 @@ mkdir -p "$OUT"
 # GNUstep IPC socket paths must fit even in deeply nested worktrees.
 private_tmp=$(mktemp -d /tmp/pd-open-trace.XXXXXX)
 export TMP="$private_tmp" DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
-clang $(gnustep-config --objc-flags) -fobjc-arc -Wno-protocol \
+# The app links the Trellis welcome window (TRELLIS_ROOT, as for make).
+TRELLIS_ROOT=${TRELLIS_ROOT:-$ROOT/out/gnustep-trellis}
+clang $(gnustep-config --objc-flags) -fobjc-arc -fblocks -Wno-protocol \
   -Wno-deprecated-declarations -DPD_ENABLE_SIGNPOSTS=1 -I. -IRuntime/include \
+  -I"$TRELLIS_ROOT/Source/Engine" -I"$TRELLIS_ROOT/Source/View" \
   -Ithird_party/gnustep-packager-updater/objc/GPUpdaterCore/Headers \
   -Ithird_party/gnustep-packager-updater/objc/GPUpdaterUI/Headers \
   Tests/GUI/OpenTraceChecks.m Dashboard/PD*.m \
-  -LGSPerformance/obj -lGSPerformance \
+  -LGSPerformance/obj -lGSPerformance -L"$TRELLIS_ROOT/obj" -lTrellis -lTrellisEngine \
   -Lthird_party/gnustep-packager-updater/objc/GPUpdaterUI -lGPUpdaterUI \
   -Lthird_party/gnustep-packager-updater/objc/GPUpdaterCore -lGPUpdaterCore \
-  $(gnustep-config --gui-libs) -Wl,-rpath,"$ROOT/GSPerformance/obj" -o "$OUT/checks"
+  $(gnustep-config --gui-libs) -Wl,-rpath,"$ROOT/GSPerformance/obj" -Wl,-rpath,"$TRELLIS_ROOT/obj" -o "$OUT/checks"
+# A trace whose worker threads are named after they start (rename records).
+renamed=""
+states=""
+runset=""
+if [ -x Tools/gstrace/obj/gstrace ] && [ -f Runtime/obj/libgsperf.so ]; then
+  clang $(gnustep-config --objc-flags) -fobjc-arc -O1 -IRuntime/include Tests/fixtures/httpish.m \
+    -o "$OUT/httpish" $(gnustep-config --base-libs) -LRuntime/obj -lgsperf -Wl,-rpath,"$ROOT/Runtime/obj"
+  Tools/gstrace/obj/gstrace record --force --min-free 0 -o "$OUT/renamed.gstrace" \
+    --instrument time-profiler --launch "$OUT/httpish" 1 3 2 >"$OUT/renamed-record.log" 2>&1
+  renamed="$OUT/renamed.gstrace"
+  # Thread states with blocked observations, for the Thread States lane.
+  Tools/gstrace/obj/gstrace record --force --min-free 0 -o "$OUT/states.gstrace" \
+    --wall-threads blocked --thread-states --instrument time-profiler \
+    --launch "$OUT/httpish" 1.5 4 6 >"$OUT/states-record.log" 2>&1
+  states="$OUT/states.gstrace"
+  # A run set of three, with run 3 marked as failed (exit 1), for the run picker.
+  cc -O0 -g Tests/fixtures/cburn.c -o "$OUT/cburn" -lpthread
+  rm -rf "$OUT/runs.gstrace"
+  Tools/gstrace/obj/gstrace record --min-free 0 -o "$OUT/runs.gstrace" --repeat 3 --warmup 0 \
+    --instrument time-profiler --launch "$OUT/cburn" >"$OUT/runs-record.log" 2>&1
+  python3 -I -c 'import plistlib, sys
+path = sys.argv[1] + "/RunSet.plist"
+with open(path, "rb") as f: plist = plistlib.load(f)
+plist["Runs"][2]["ExitCode"] = 1
+with open(path, "wb") as f: plistlib.dump(plist, f)' "$OUT/runs.gstrace"
+  runset="$OUT/runs.gstrace"
+fi
+# PD_OPEN_TRACE_STATES_TRACE overrides the lane's trace (e.g. a large one to time).
+states=${PD_OPEN_TRACE_STATES_TRACE:-$states}
+# PD_OPEN_TRACE_RUNSET_TRACE replays a saved run set (e.g. two identical runs).
+runset=${PD_OPEN_TRACE_RUNSET_TRACE:-$runset}
 display_file=$(mktemp)
 Xvfb -displayfd 3 -screen 0 1280x900x24 -nolisten tcp -ac 3>"$display_file" >"$OUT/xvfb.log" 2>&1 &
 xpid=$!
@@ -34,6 +68,9 @@ for theme in Adwaita Sombre; do
   } >"$OUT/config-$theme"
   chmod 600 "$OUT/config-$theme"
   env GNUSTEP_CONFIG_FILE="$OUT/config-$theme" PD_OPEN_TRACE_SAMPLE="$ROOT/Tests/data/sample.gstrace" \
+    PD_OPEN_TRACE_RENAMED="$renamed" PD_OPEN_TRACE_RENAMED_WORKERS=3 PD_OPEN_TRACE_STATES="$states" PD_OPEN_TRACE_STATES_PNG="$OUT/states-$theme.png" \
+    PD_OPEN_TRACE_RUNSET="$runset" PD_OPEN_TRACE_RUNSET_PNG="$OUT/runs-$theme" \
     "$OUT/checks" -GSTheme "$theme" >"$OUT/$theme.log" 2>&1 || { cat "$OUT/$theme.log"; exit 1; }
+  grep -h 'Thread States redraw' "$OUT/$theme.log" || :
   tail -1 "$OUT/$theme.log"
 done

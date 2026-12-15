@@ -7,6 +7,11 @@
 #import "GSPSymbolicator.h"
 
 #include <GSPerformance/gsp_format.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 static NSError *
 export_error(NSString *message)
@@ -41,6 +46,196 @@ csv_escape(NSString *s)
           [s stringByReplacingOccurrencesOfString: @"\"" withString: @"\"\""]];
 }
 
+/* Where csv and collapsed text goes: a FILE (written as produced, so memory
+   stays flat) or an NSMutableData (for exportTrace:, which returns the
+   bytes).  One writer serves both, so the bytes cannot differ, and nothing
+   needs open_memstream, which Windows does not have. */
+typedef struct
+{
+  FILE *file;
+  __unsafe_unretained NSMutableData *data;
+  BOOL failed;
+  int savedErrno;
+} GSPSink;
+
+static BOOL
+sink_write(GSPSink *k, const char *bytes, size_t length)
+{
+  if (k->failed)
+    return NO;
+  if (k->data != nil)
+    [k->data appendBytes: bytes length: length];
+  else if (length > 0 && fwrite(bytes, 1, length, k->file) != length)
+    {
+      k->failed = YES;
+      k->savedErrno = errno;
+    }
+  return !k->failed;
+}
+
+static BOOL
+sink_puts(GSPSink *k, const char *text)
+{
+  return sink_write(k, text, strlen(text));
+}
+
+static BOOL
+sink_printf(GSPSink *k, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
+static BOOL
+sink_printf(GSPSink *k, const char *format, ...)
+{
+  char stackbuf[512];
+  va_list ap, again;
+  va_start(ap, format);
+  va_copy(again, ap);
+  int n = vsnprintf(stackbuf, sizeof stackbuf, format, ap);
+  va_end(ap);
+  BOOL ok;
+  if (n < 0)
+    {
+      k->failed = YES;
+      k->savedErrno = errno;
+      ok = NO;
+    }
+  else if ((size_t)n < sizeof stackbuf)
+    ok = sink_write(k, stackbuf, (size_t)n);
+  else
+    {
+      char *big = malloc((size_t)n + 1);
+      if (big == NULL)
+        {
+          k->failed = YES;
+          k->savedErrno = ENOMEM;
+          ok = NO;
+        }
+      else
+        {
+          vsnprintf(big, (size_t)n + 1, format, again);
+          ok = sink_write(k, big, (size_t)n);
+          free(big);
+        }
+    }
+  va_end(again);
+  return ok;
+}
+
+/* Output so far reaches the file now (a no-op in memory). */
+static void
+sink_flush(GSPSink *k)
+{
+  if (k->file != NULL && !k->failed && fflush(k->file) != 0)
+    {
+      k->failed = YES;
+      k->savedErrno = errno;
+    }
+}
+
+static BOOL
+sink_check(GSPSink *k, NSError **error)
+{
+  if (!k->failed && k->file != NULL && ferror(k->file))
+    {
+      k->failed = YES;
+      k->savedErrno = errno;
+    }
+  if (!k->failed)
+    return YES;
+  if (error)
+    *error = export_error([NSString stringWithFormat: @"write failed: %s", strerror(k->savedErrno)]);
+  return NO;
+}
+
+static BOOL
+put(GSPSink *k, NSString *s)
+{
+  return sink_puts(k, [s UTF8String]);
+}
+
+static BOOL
+emit(GSPSink *k, NSString *format, ...)
+{
+  va_list ap;
+  va_start(ap, format);
+  NSString *s = [[NSString alloc] initWithFormat: format arguments: ap];
+  va_end(ap);
+  return put(k, s);
+}
+
+/* Per-stack text, computed once per stack id rather than once per row. */
+@interface GSPStackText : NSObject
+- (instancetype) initWithProcess: (GSPProcess *)p;
+- (const char *) responsible: (uint32_t)stack;   /* CSV-escaped leaf name */
+- (const char *) stack: (uint32_t)stack;         /* CSV-escaped "leaf <- ... <- root" */
+- (NSString *) folded: (uint32_t)stack;          /* "root;...;leaf", no spaces */
+@end
+
+@implementation GSPStackText
+{
+  GSPProcess *_process;
+  NSMutableDictionary *_responsible, *_stack, *_folded;
+}
+- (instancetype) initWithProcess: (GSPProcess *)p
+{
+  if ((self = [super init]))
+    {
+      _process = p;
+      _responsible = [NSMutableDictionary dictionary];
+      _stack = [NSMutableDictionary dictionary];
+      _folded = [NSMutableDictionary dictionary];
+    }
+  return self;
+}
+- (const char *) responsible: (uint32_t)stack
+{
+  NSNumber *key = @(stack);
+  NSData *v = _responsible[key];
+  if (!v)
+    {
+      NSArray *names = symbol_names(_process, stack, NO);
+      const char *c = [csv_escape([names count] ? [names objectAtIndex: 0] : @"") UTF8String];
+      v = [NSData dataWithBytes: c length: strlen(c) + 1];
+      _responsible[key] = v;
+    }
+  return v.bytes;
+}
+- (const char *) stack: (uint32_t)stack
+{
+  NSNumber *key = @(stack);
+  NSData *v = _stack[key];
+  if (!v)
+    {
+      const char *c = [csv_escape([symbol_names(_process, stack, NO) componentsJoinedByString: @" <- "])
+                        UTF8String];
+      v = [NSData dataWithBytes: c length: strlen(c) + 1];
+      _stack[key] = v;
+    }
+  return v.bytes;
+}
+- (NSString *) folded: (uint32_t)stack
+{
+  NSNumber *key = @(stack);
+  NSString *v = _folded[key];
+  if (!v)
+    {
+      v = [[symbol_names(_process, stack, YES) componentsJoinedByString: @";"]
+            stringByReplacingOccurrencesOfString: @" " withString: @"_"];
+      if ([v length] == 0)
+        v = @"[unknown]";
+      _folded[key] = v;
+    }
+  return v;
+}
+@end
+
+static BOOL
+has_frames(GSPProcess *p, uint32_t stack)
+{
+  NSUInteger n = 0;
+  [p.stacks framesForStack: stack count: &n];
+  return n > 0;
+}
+
 @implementation GSPExporter
 
 + (NSArray *) formats
@@ -52,10 +247,16 @@ csv_escape(NSString *s)
 + (NSArray *) csvTables
 {
   return [NSArray arrayWithObjects: @"samples", @"allocations", @"signposts",
-          @"hangs", @"leaks", @"logs", @"io", nil];
+          @"hangs", @"leaks", @"logs", @"io", @"signpost-rollup", nil];
 }
 
 + (NSDictionary *) summaryOfTrace: (GSPTrace *)trace process: (GSPProcess *)p
+{
+  return [self summaryOfTrace: trace process: p options: 0];
+}
+
++ (NSDictionary *) summaryOfTrace: (GSPTrace *)trace process: (GSPProcess *)p
+                          options: (GSPExportOptions)options
 {
   NSMutableDictionary *d = [NSMutableDictionary dictionary];
   GSPTime s = trace.startTime;
@@ -65,6 +266,8 @@ csv_escape(NSString *s)
   [d setObject: [NSNumber numberWithDouble: trace.duration] forKey: @"duration"];
   [d setObject: [NSNumber numberWithInt: p.pid] forKey: @"pid"];
   [d setObject: p.executablePath ?: @"" forKey: @"executable"];
+  [d setObject: [NSNumber numberWithUnsignedLongLong: p.startTime] forKey: @"start_ns"];
+  [d setObject: [NSNumber numberWithUnsignedLongLong: p.startRealtimeTime] forKey: @"start_realtime_ns"];
   [d setObject: [NSNumber numberWithBool: p.finishedCleanly] forKey: @"finishedCleanly"];
   [d setObject: [trace qualityWarningsIncludingIncomplete: YES] forKey: @"warnings"];
   [d setObject: [NSNumber numberWithBool: p.leakScanUnavailable] forKey: @"leakScanUnavailable"];
@@ -82,7 +285,7 @@ csv_escape(NSString *s)
     {
       if (p.samples[i].kind == GSP_SAMPLE_WALL)
         wall++;
-      else
+      else if (gsp_sample_is_cpu(p.samples[i].kind))
         cpu += p.samples[i].weight;
     }
   [d setObject: [NSNumber numberWithUnsignedLongLong: cpu] forKey: @"cpuSamples"];
@@ -90,10 +293,27 @@ csv_escape(NSString *s)
     (double)cpu * (p.sampleIntervalMicroseconds ?: 1000) / 1e6] forKey: @"cpuSeconds"];
   [d setObject: [NSNumber numberWithUnsignedLongLong: wall] forKey: @"wallSamples"];
 
+  if (p.blockedWallSamplesEnabled)
+    {
+      if (p.blockedUnwindBudgetRecorded)
+        [d setObject: @(p.blockedUnwindBudget) forKey: @"blockedUnwindBudgetPerPass"];
+      uint64_t full = 0, partial = 0;
+      for (NSUInteger i = 0; i < p.sampleCount; i++)
+        if (p.samples[i].kind == GSP_SAMPLE_BLOCKED)
+          {
+            GSPSampleMetadata metadata = [p metadataForSample: &p.samples[i]];
+            if (metadata.flags & GSP_BLOCKED_PARTIAL) partial += metadata.durationNS;
+            else full += metadata.durationNS;
+          }
+      [d setObject: @{@"fullDurationNS": @(full), @"partialLeafDurationNS": @(partial)}
+            forKey: @"blockedWall"];
+    }
+
   if (p.sampleCount)
     {
       GSPCallTree *tree = [GSPCallTree cpuTreeForProcess: p start: 0 end: 0
-        threads: nil options: GSPCallTreeTopFunctions];
+        threads: nil options: GSPCallTreeTopFunctions
+          | ((options & GSPExportPhysicalFrames) ? GSPCallTreePhysicalFrames : 0)];
       NSMutableArray *top = [NSMutableArray array];
       NSArray *kids = [tree.root.children sortedArrayUsingComparator:
         ^NSComparisonResult(GSPCallTreeNode *a, GSPCallTreeNode *b) {
@@ -276,7 +496,7 @@ json_data(id obj, NSError **error)
   for (NSUInteger i = 0; i < p.sampleCount; i++)
     {
       const GSPSample *s = &p.samples[i];
-      if (s->kind == GSP_SAMPLE_WALL)
+      if (!gsp_sample_is_cpu(s->kind))
         continue;
       NSNumber *key = [NSNumber numberWithUnsignedInt: s->stack];
       NSString *leaf = [stackLeaf objectForKey: key];
@@ -347,7 +567,7 @@ json_data(id obj, NSError **error)
       for (NSUInteger i = 0; i < p.sampleCount; i++)
         {
           const GSPSample *s = &p.samples[i];
-          if (s->tid != t.tid || s->kind == GSP_SAMPLE_WALL)
+          if (s->tid != t.tid || !gsp_sample_is_cpu(s->kind))
             continue;
           NSMutableArray *idx = [NSMutableArray array];
           for (NSString *name in symbol_names(p, s->stack, YES))
@@ -384,114 +604,217 @@ json_data(id obj, NSError **error)
   return json_data(root, error);
 }
 
-+ (NSData *) collapsed: (GSPProcess *)p
+/* Folded stacks.  samples: CPU sample weight per stack.  allocations: total
+   allocated bytes per stack (every allocation in the recording, freed or
+   not); this is the v0.1.11 meaning and stays the default.  weight "count"
+   counts allocations instead of bytes; persistent keeps only allocations
+   still alive at the end of the recording. */
++ (BOOL) writeCollapsed: (GSPProcess *)p table: (NSString *)table
+                 weight: (NSString *)weight persistent: (BOOL)persistent
+                 toSink: (GSPSink *)f error: (NSError **)error
 {
-  NSMutableDictionary *counts = [NSMutableDictionary dictionary];
-  for (NSUInteger i = 0; i < p.sampleCount; i++)
+  BOOL byCount = [weight isEqual: @"count"];
+  if ((weight || persistent) && ![table isEqual: @"allocations"])
     {
-      const GSPSample *s = &p.samples[i];
-      if (s->kind == GSP_SAMPLE_WALL)
-        continue;
-      NSString *line = [[symbol_names(p, s->stack, YES) componentsJoinedByString: @";"]
-        stringByReplacingOccurrencesOfString: @" " withString: @"_"];
-      if ([line length] == 0)
-        line = @"[unknown]";
-      NSNumber *c = [counts objectForKey: line];
-      [counts setObject: [NSNumber numberWithUnsignedLongLong:
-        [c unsignedLongLongValue] + s->weight] forKey: line];
+      if (error)
+        *error = export_error(@"--weight and --persistent apply to collapsed --table allocations");
+      return NO;
     }
-  NSMutableString *out = [NSMutableString string];
-  for (NSString *k in [[counts allKeys] sortedArrayUsingSelector: @selector(compare:)])
-    [out appendFormat: @"%@ %@\n", k, [counts objectForKey: k]];
-  return [out dataUsingEncoding: NSUTF8StringEncoding];
-}
-
-+ (NSData *) csv: (GSPTrace *)trace process: (GSPProcess *)p table: (NSString *)table
-           error: (NSError **)error
-{
-  NSMutableString *out = [NSMutableString string];
-
-  if ([table isEqual: @"samples"])
+  if (weight && !byCount && ![weight isEqual: @"bytes"])
     {
-      [out appendString: @"time,tid,kind,weight,stack\n"];
+      if (error)
+        *error = export_error(@"--weight must be bytes or count");
+      return NO;
+    }
+  GSPStackText *text = [[GSPStackText alloc] initWithProcess: p];
+  NSMutableDictionary *counts = [NSMutableDictionary dictionary];
+  NSMutableDictionary *byStack = [NSMutableDictionary dictionary];
+  BOOL any = NO;
+  if (table == nil || [table isEqual: @"samples"])
+    {
       for (NSUInteger i = 0; i < p.sampleCount; i++)
         {
           const GSPSample *s = &p.samples[i];
-          [out appendFormat: @"%.6f,%u,%@,%u,%@\n", [trace relativeTime: s->time],
-            s->tid, s->kind == GSP_SAMPLE_WALL ? @"wall" : @"cpu", s->weight,
-            csv_escape([symbol_names(p, s->stack, NO) componentsJoinedByString: @" <- "])];
+          if (!gsp_sample_is_cpu(s->kind))
+            continue;
+          any = YES;
+          NSNumber *key = @(s->stack);
+          byStack[key] = @([byStack[key] unsignedLongLongValue] + s->weight);
+        }
+      if (!any)
+        {
+          if (error)
+            *error = export_error(p.allocationEventCount
+              ? @"No CPU samples in this trace; for allocation stacks use --table allocations"
+              : @"No CPU samples in this trace; nothing to fold");
+          return NO;
         }
     }
   else if ([table isEqual: @"allocations"])
     {
       GSPAllocationAnalysis *a = [[GSPAllocationAnalysis alloc] initWithProcess: p];
-      [out appendString: @"time,free_time,address,size,category,tid,responsible\n"];
       for (NSUInteger i = 0; i < a.recordCount; i++)
         {
           const GSPAllocationRecord *r = &a.records[i];
-          NSArray *names = symbol_names(p, r->stack, NO);
-          [out appendFormat: @"%.6f,%@,0x%llx,%llu,%@,%u,%@\n",
-            [trace relativeTime: r->allocTime],
-            r->freeTime ? [NSString stringWithFormat: @"%.6f", [trace relativeTime: r->freeTime]] : @"",
-            (unsigned long long)r->address, (unsigned long long)r->size,
-            csv_escape([a.categoryNames objectAtIndex: r->category]), r->tid,
-            csv_escape([names count] ? [names objectAtIndex: 0] : @"")];
+          if (persistent && r->freeTime)   /* still alive at the end of the recording */
+            continue;
+          NSNumber *key = @(r->stack);
+          byStack[key] = @([byStack[key] unsignedLongLongValue] + (byCount ? 1 : r->size));
+        }
+      for (NSNumber *key in byStack)
+        if (has_frames(p, [key unsignedIntValue])) { any = YES; break; }
+      if (!any)
+        {
+          if (error)
+            *error = export_error(a.recordCount
+              ? @"No allocation stacks in this trace (allocations were recorded without stacks)"
+              : @"No allocations in this trace; record with --template Allocations");
+          return NO;
+        }
+    }
+  else
+    {
+      if (error)
+        *error = export_error([NSString stringWithFormat:
+          @"Unknown table \"%@\" for collapsed; choose samples or allocations", table]);
+      return NO;
+    }
+  for (NSNumber *key in byStack)
+    {
+      NSString *line = [text folded: [key unsignedIntValue]];
+      counts[line] = @([counts[line] unsignedLongLongValue] + [byStack[key] unsignedLongLongValue]);
+    }
+  for (NSString *k in [[counts allKeys] sortedArrayUsingSelector: @selector(compare:)])
+    if (!sink_printf(f, "%s %llu\n", [k UTF8String], [counts[k] unsignedLongLongValue]))
+      break;
+  return sink_check(f, error);
+}
+
+/* CSV rows go straight to the stream as they are produced, so memory does
+   not grow with the number of rows and output starts at once. */
++ (BOOL) writeCSV: (GSPTrace *)trace process: (GSPProcess *)p table: (NSString *)table
+           toSink: (GSPSink *)f error: (NSError **)error
+{
+  GSPStackText *text = [[GSPStackText alloc] initWithProcess: p];
+  GSPTime origin = [trace startTime];
+#define REL(t) ((t) < origin ? -(double)(origin - (t)) / 1e9 : (double)((t) - origin) / 1e9)
+  if ([table isEqual: @"samples"])
+    {
+      BOOL extended = p.blockedWallSamplesEnabled;
+      sink_puts(f, extended ? "time,tid,kind,weight,stack,duration_ns,flags,wait_kind,syscall_nr\n"
+                            : "time,tid,kind,weight,stack\n");
+      for (NSUInteger i = 0; i < p.sampleCount && !f->failed; i++)
+        @autoreleasepool
+        {
+          const GSPSample *s = &p.samples[i];
+          GSPSampleMetadata metadata = [p metadataForSample: s];
+          const char *kind = s->kind == GSP_SAMPLE_BLOCKED
+            ? ((metadata.flags & GSP_BLOCKED_PARTIAL) ? "wall-blocked-partial" : "wall-blocked-full")
+            : s->kind == GSP_SAMPLE_WALL ? "wall" : "cpu";
+          sink_printf(f, "%.6f,%u,%s,%u,%s", REL(s->time), s->tid, kind, s->weight, [text stack: s->stack]);
+          if (extended)
+            sink_printf(f, ",%llu,%u,%u,%d", (unsigned long long)metadata.durationNS,
+              metadata.flags, metadata.waitKind, metadata.syscallNumber);
+          sink_write(f, "\n", 1);
+        }
+    }
+  else if ([table isEqual: @"allocations"])
+    {
+      sink_puts(f, "time,free_time,address,size,category,tid,responsible\n");
+      sink_flush(f);
+      GSPAllocationAnalysis *a = [[GSPAllocationAnalysis alloc] initWithProcess: p];
+      NSMutableArray *categories = [NSMutableArray array];
+      for (NSString *name in a.categoryNames)
+        [categories addObject: [NSData dataWithBytes: [csv_escape(name) UTF8String]
+                                              length: strlen([csv_escape(name) UTF8String]) + 1]];
+      for (NSUInteger i = 0; i < a.recordCount && !f->failed; i++)
+        @autoreleasepool
+        {
+          const GSPAllocationRecord *r = &a.records[i];
+          sink_printf(f, "%.6f,", REL(r->allocTime));
+          if (r->freeTime)
+            sink_printf(f, "%.6f", REL(r->freeTime));
+          sink_printf(f, ",0x%llx,%llu,%s,%u,%s\n", (unsigned long long)r->address,
+            (unsigned long long)r->size, (const char *)[(NSData *)categories[r->category] bytes], r->tid,
+            [text responsible: r->stack]);
+        }
+    }
+  else if ([table isEqual: @"signpost-rollup"])
+    {
+      put(f, @"subsystem,category,name,count,total_ns,mean_ns,p50_ns,p95_ns,max_ns,min_ns,cpu_recorded,cpu_all_ms,cpu_own_ms,allocations_recorded,allocation_count,allocation_bytes,clipped_count,unmatched_begin_count,unmatched_end_count,truncated_count,events_json\n");
+      GSPSignpostRollupAnalysis *analysis = [[GSPSignpostRollupAnalysis alloc] initWithTrace: trace
+        process: p start: 0 end: 0 threads: nil exclusive: NO];
+      for (GSPSignpostRollup *row in analysis.rows)
+        {
+          NSData *json = [NSJSONSerialization dataWithJSONObject: row.eventCounts options: 0 error: NULL];
+          NSString *events = [[NSString alloc] initWithData: json encoding: NSUTF8StringEncoding];
+          emit(f, @"%@,%@,%@,%llu,%llu,%.3f,%llu,%llu,%llu,%llu,%d,%@,%@,%d,%@,%@,%llu,%llu,%llu,%llu,%@\n",
+            csv_escape(row.subsystem), csv_escape(row.category), csv_escape(row.name),
+            (unsigned long long)row.count, (unsigned long long)row.totalNS, row.meanNS,
+            (unsigned long long)row.p50NS, (unsigned long long)row.p95NS,
+            (unsigned long long)row.maxNS, (unsigned long long)row.minNS, analysis.cpuRecorded,
+            analysis.cpuRecorded ? [NSString stringWithFormat: @"%.3f", row.cpuAllMilliseconds] : @"",
+            analysis.cpuRecorded ? [NSString stringWithFormat: @"%.3f", row.cpuOwnMilliseconds] : @"", analysis.allocationsRecorded,
+            analysis.allocationsRecorded ? [NSString stringWithFormat: @"%llu", (unsigned long long)row.allocationCount] : @"",
+            analysis.allocationsRecorded ? [NSString stringWithFormat: @"%llu", (unsigned long long)row.allocationBytes] : @"",
+            (unsigned long long)row.clippedCount, (unsigned long long)row.truncatedCount,
+            (unsigned long long)row.unmatchedEndCount, (unsigned long long)row.truncatedCount, csv_escape(events ?: @"{}"));
         }
     }
   else if ([table isEqual: @"signposts"])
     {
-      [out appendString: @"start,duration,name,subsystem,category,id,event,begin_message,end_message\n"];
+      put(f, @"start,duration,name,subsystem,category,id,event,begin_message,end_message\n");
       for (GSPSignpost *s in p.signposts)
-        [out appendFormat: @"%.6f,%.6f,%@,%@,%@,%llu,%d,%@,%@\n",
+        emit(f, @"%.6f,%.6f,%@,%@,%@,%llu,%d,%@,%@\n",
           [trace relativeTime: s.beginTime], (double)s.duration / 1e9,
           csv_escape(s.name), csv_escape(s.subsystem), csv_escape(s.category),
           (unsigned long long)s.signpostID, s.isEvent,
-          csv_escape(s.beginMessage), csv_escape(s.endMessage)];
+          csv_escape(s.beginMessage), csv_escape(s.endMessage));
     }
   else if ([table isEqual: @"hangs"])
     {
       GSPHangAnalysis *h = [[GSPHangAnalysis alloc] initWithProcess: p thresholdSeconds: 0.25];
-      [out appendString: @"start,duration,severity,stack\n"];
+      put(f, @"start,duration,severity,stack\n");
       for (GSPHang *hang in h.hangs)
-        [out appendFormat: @"%.6f,%.6f,%@,%@\n", [trace relativeTime: hang.startTime],
+        emit(f, @"%.6f,%.6f,%@,%@\n", [trace relativeTime: hang.startTime],
           hang.duration, hang.severityName,
           csv_escape([symbol_names(p, hang.representativeStack, NO)
-                       componentsJoinedByString: @" <- "])];
+                       componentsJoinedByString: @" <- "]));
     }
   else if ([table isEqual: @"leaks"])
     {
-      [out appendString: @"snapshot,address,size,category,responsible\n"];
+      put(f, @"snapshot,address,size,category,responsible\n");
       for (GSPLeakSnapshot *snap in p.leakSnapshots)
         for (GSPLeak *l in snap.leaks)
           {
             NSArray *names = symbol_names(p, l.stack, NO);
-            [out appendFormat: @"%u,0x%llx,%llu,%@,%@\n", snap.ordinal,
+            emit(f, @"%u,0x%llx,%llu,%@,%@\n", snap.ordinal,
               (unsigned long long)l.address, (unsigned long long)l.size,
               csv_escape(l.className ?: [GSPAllocationAnalysis mallocCategoryNameForSize: l.size]),
-              csv_escape([names count] ? [names objectAtIndex: 0] : @"")];
+              csv_escape([names count] ? [names objectAtIndex: 0] : @""));
           }
     }
   else if ([table isEqual: @"io"])
     {
       GSPIOAnalysis *io = [[GSPIOAnalysis alloc] initWithProcess: p];
-      [out appendString: @"time,duration,operation,result,name,network,tid,responsible\n"];
+      put(f, @"time,duration,operation,result,name,network,tid,responsible\n");
       for (NSUInteger i = 0; i < p.ioEventCount; i++)
         {
           const GSPIOEvent *e = &p.ioEvents[i];
           NSArray *names = symbol_names(p, e->stack, NO);
-          [out appendFormat: @"%.6f,%.9f,%@,%lld,%@,%d,%u,%@\n", [trace relativeTime: e->time],
+          emit(f, @"%.6f,%.9f,%@,%lld,%@,%d,%u,%@\n", [trace relativeTime: e->time],
             e->duration / 1e9, [GSPIOAnalysis operationName: e->op], (long long)e->result,
             csv_escape([io nameOfEvent: i]), [io isNetworkEvent: i], e->tid,
-            csv_escape([names count] ? [names objectAtIndex: 0] : @"")];
+            csv_escape([names count] ? [names objectAtIndex: 0] : @""));
         }
     }
   else if ([table isEqual: @"logs"])
     {
-      [out appendString: @"time,tid,level,subsystem,category,message\n"];
+      put(f, @"time,tid,level,subsystem,category,message\n");
       for (GSPLogMessage *m in p.logMessages)
-        [out appendFormat: @"%.6f,%u,%d,%@,%@,%@\n", [trace relativeTime: m.time],
+        emit(f, @"%.6f,%u,%d,%@,%@,%@\n", [trace relativeTime: m.time],
           m.tid, m.level, csv_escape(m.subsystem), csv_escape(m.category),
-          csv_escape(m.message)];
+          csv_escape(m.message));
     }
   else
     {
@@ -499,27 +822,95 @@ json_data(id obj, NSError **error)
         *error = export_error([NSString stringWithFormat:
           @"Unknown table \"%@\"; choose one of: %@", table,
           [[self csvTables] componentsJoinedByString: @", "]]);
-      return nil;
+      return NO;
     }
-  return [out dataUsingEncoding: NSUTF8StringEncoding];
+#undef REL
+  return sink_check(f, error);
+}
+
++ (BOOL) writeAllocationStacks: (GSPTrace *)trace process: (GSPProcess *)process
+                        weight: (NSString *)weight persistent: (BOOL)persistent
+                      toStream: (FILE *)stream error: (NSError **)error
+{
+  GSPSink sink = { stream, nil, NO, 0 };
+  return [self writeCollapsed: process ?: trace.targetProcess table: @"allocations"
+                       weight: weight persistent: persistent toSink: &sink error: error];
+}
+
++ (BOOL) writeTrace: (GSPTrace *)trace process: (GSPProcess *)process
+             format: (NSString *)format table: (NSString *)table
+           toStream: (FILE *)stream error: (NSError **)error
+{
+  return [self writeTrace: trace process: process format: format table: table
+                  options: 0 toStream: stream error: error];
+}
+
++ (BOOL) writeTrace: (GSPTrace *)trace process: (GSPProcess *)process
+             format: (NSString *)format table: (NSString *)table
+            options: (GSPExportOptions)options
+           toStream: (FILE *)stream error: (NSError **)error
+{
+  if (process == nil)
+    process = trace.targetProcess;
+  if ([format isEqual: @"collapsed"] || [format isEqual: @"csv"])
+    {
+      GSPSink sink = { stream, nil, NO, 0 };
+      return [self writeTables: trace process: process format: format table: table
+                        toSink: &sink error: error];
+    }
+  NSData *d = [self exportTrace: trace process: process format: format table: table
+                         options: options error: error];
+  if (d == nil)
+    return NO;
+  if (fwrite([d bytes], 1, [d length], stream) != [d length])
+    {
+      if (error)
+        *error = export_error([NSString stringWithFormat: @"write failed: %s", strerror(errno)]);
+      return NO;
+    }
+  return YES;
+}
+
+/* csv and collapsed, the formats written as they are produced. */
++ (BOOL) writeTables: (GSPTrace *)trace process: (GSPProcess *)process
+              format: (NSString *)format table: (NSString *)table
+              toSink: (GSPSink *)sink error: (NSError **)error
+{
+  if ([format isEqual: @"collapsed"])
+    return [self writeCollapsed: process table: table weight: nil persistent: NO
+                         toSink: sink error: error];
+  return [self writeCSV: trace process: process table: table ?: @"samples" toSink: sink error: error];
 }
 
 + (NSData *) exportTrace: (GSPTrace *)trace process: (GSPProcess *)process
                   format: (NSString *)format table: (NSString *)table
                    error: (NSError **)error
 {
+  return [self exportTrace: trace process: process format: format table: table
+                   options: 0 error: error];
+}
+
++ (NSData *) exportTrace: (GSPTrace *)trace process: (GSPProcess *)process
+                  format: (NSString *)format table: (NSString *)table
+                 options: (GSPExportOptions)options error: (NSError **)error
+{
   if (process == nil)
     process = trace.targetProcess;
   if ([format isEqual: @"json"])
-    return json_data([self summaryOfTrace: trace process: process], error);
+    return json_data([self summaryOfTrace: trace process: process options: options], error);
   if ([format isEqual: @"chrome"] || [format isEqual: @"perfetto"])
     return [self chromeTrace: trace process: process error: error];
   if ([format isEqual: @"speedscope"])
     return [self speedscope: trace process: process error: error];
-  if ([format isEqual: @"collapsed"])
-    return [self collapsed: process];
-  if ([format isEqual: @"csv"])
-    return [self csv: trace process: process table: table ?: @"samples" error: error];
+  if ([format isEqual: @"collapsed"] || [format isEqual: @"csv"])
+    {
+      NSMutableData *d = [NSMutableData data];
+      GSPSink sink = { NULL, d, NO, 0 };
+      if (![self writeTables: trace process: process format: format table: table
+                      toSink: &sink error: error])
+        return nil;
+      return d;
+    }
   if (error)
     *error = export_error([NSString stringWithFormat:
       @"Unknown format \"%@\"; choose one of: %@", format,

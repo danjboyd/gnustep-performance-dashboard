@@ -5,6 +5,10 @@
 #import <objc/runtime.h>
 #import "Dashboard/PDAppController.h"
 #import "Dashboard/PDTraceWindowController.h"
+#import "Dashboard/PDInvestigationWindowController.h"
+#import "Dashboard/PDTrackRenderer.h"
+#import "Dashboard/PDTimelineView.h"
+#import "Dashboard/PDTheme.h"
 #include <os/signpost.h>
 #include <stdarg.h>
 #include <string.h>
@@ -153,6 +157,264 @@ int main(int argc, const char **argv)
       method_setImplementation(read, originalRead);
       check(closedCompleted && !closed.isLoading,
         @"closed loading window does not publish the worker's completed model");
+      /* Threads renamed after they started (-[NSThread setName:]) show
+         under their new names in the thread menu (v0.1.11 rename records). */
+      const char *renamed = getenv("PD_OPEN_TRACE_RENAMED");
+      if (renamed && *renamed)
+        {
+          NSError *error = nil;
+          PDTraceWindowController *named = [[PDTraceWindowController alloc]
+            initWithTracePath: [NSString stringWithUTF8String: renamed] error: &error];
+          NSPopUpButton *menu = [[named valueForKey: @"_detail"] valueForKey: @"_threads"];
+          NSArray *titles = [menu itemTitles];
+          /* Every worker, not just some: a rename can reach the stream
+             before the thread's registration and must still win. */
+          const char *expected = getenv("PD_OPEN_TRACE_RENAMED_WORKERS");
+          NSUInteger workers = 0, unnamed = 0, want = expected ? (NSUInteger)atoi(expected) : 3;
+          for (NSString *title in titles)
+            {
+              if ([title hasPrefix: @"http-worker-"]) workers++;
+              if ([title hasPrefix: @"httpish "]) unnamed++;
+            }
+          check(named != nil && workers == want && unnamed == 0,
+            [NSString stringWithFormat: @"renamed threads appear by name in the thread menu (%@)",
+              [titles componentsJoinedByString: @", "]]);
+          [[named window] close];
+        }
+      /* Thread States lane: sleeping time coloured by wait kind, a legend,
+         a hover description, and a bounded redraw. */
+      const char *states = getenv("PD_OPEN_TRACE_STATES");
+      if (states && *states)
+        {
+          NSError *error = nil;
+          PDTraceWindowController *w = [[PDTraceWindowController alloc]
+            initWithTracePath: [NSString stringWithUTF8String: states] error: &error];
+          PDTrackRenderer *renderer = [w valueForKey: @"_renderer"];
+          PDTimelineView *timeline = [w valueForKey: @"_timeline"];
+          NSArray *tracks = renderer.trackIdentifiers;
+          NSUInteger header = [tracks indexOfObject: @"states"];
+          NSInteger worker = -1, client = -1;
+          for (NSUInteger i = 0; i < tracks.count; i++)
+            {
+              NSString *title = [renderer timeline: timeline titleOfTrack: i];
+              if ([tracks[i] hasPrefix: @"states:"] && [title rangeOfString: @"http-worker-0"].location != NSNotFound) worker = (NSInteger)i;
+              if ([tracks[i] hasPrefix: @"states:"] && [title rangeOfString: @"load-client-0"].location != NSNotFound) client = (NSInteger)i;
+            }
+          check(w != nil && header != NSNotFound && worker >= 0 && client >= 0
+                && [[renderer timeline: timeline titleOfTrack: header] isEqual: @"Thread States"]
+                && [[renderer timeline: timeline subtitleOfTrack: header] isEqual: @"sleeping split by wait kind"],
+            @"Thread States lane with a legend row and one row per thread");
+          /* Hover text names the wait kind: the workers' lock, the clients' sockets. */
+          NSCountedSet *workerKinds = [NSCountedSet set], *clientKinds = [NSCountedSet set];
+          for (double t = 0.05; t < timeline.duration; t += 0.003)
+            {
+              NSString *a = [renderer timeline: timeline describeTrack: (NSUInteger)worker atTime: t];
+              NSString *b = [renderer timeline: timeline describeTrack: (NSUInteger)client atTime: t];
+              if (a) [workerKinds addObject: [[a componentsSeparatedByString: @" ("] firstObject]];
+              if (b) [clientKinds addObject: [[b componentsSeparatedByString: @" ("] firstObject]];
+            }
+          NSString *(^top)(NSCountedSet *) = ^NSString *(NSCountedSet *set) {
+            NSString *best = nil;
+            for (NSString *k in set) if (!best || [set countForObject: k] > [set countForObject: best]) best = k;
+            return best;
+          };
+          check([top(workerKinds) hasPrefix: @"sleeping: lock"] && [top(clientKinds) hasPrefix: @"sleeping: socket/poll"],
+            [NSString stringWithFormat: @"hover names the wait kind (worker mostly %@, client mostly %@)",
+              top(workerKinds), top(clientKinds)]);
+          /* Pixels: the worker row shows the lock colour, the client row the socket colour. */
+          [[w window] setFrame: NSMakeRect(0, 0, 1200, 880) display: YES];
+          [[w window] orderFront: nil];
+          [timeline zoomToFit: nil];
+          [[w window] display];
+          NSUInteger (^countColour)(NSInteger, NSColor *) = ^NSUInteger (NSInteger track, NSColor *want) {
+            CGFloat y = [PDTimelineView rulerHeight];
+            for (NSInteger i = 0; i < track; i++) y += [renderer timeline: timeline heightOfTrack: (NSUInteger)i];
+            CGFloat h = [renderer timeline: timeline heightOfTrack: (NSUInteger)track];
+            [timeline scrollToTrack: (NSUInteger)track];
+            [[w window] display];
+            y -= timeline.trackOffset;
+            NSRect visible = [timeline visibleRect];
+            [timeline lockFocus];
+            [timeline drawRect: visible];
+            NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithFocusedViewRect: visible];
+            [timeline unlockFocus];
+            if (getenv("PD_OPEN_TRACE_STATES_PNG") && track == worker)
+              [[rep representationUsingType: NSPNGFileType properties: @{}]
+                writeToFile: [NSString stringWithUTF8String: getenv("PD_OPEN_TRACE_STATES_PNG")] atomically: YES];
+            NSColor *c = [want colorUsingColorSpaceName: NSCalibratedRGBColorSpace];
+            NSUInteger hits = 0;
+            NSInteger row = (NSInteger)(y - NSMinY(visible) + h / 2);
+            if (row < 0 || row >= rep.pixelsHigh)
+              return (NSUInteger)0;
+            for (NSInteger x = (NSInteger)[PDTimelineView headerWidth]; x < rep.pixelsWide; x++)
+              {
+                NSColor *p = [[rep colorAtX: x y: row] colorUsingColorSpaceName: NSCalibratedRGBColorSpace];
+                if (fabs(p.redComponent - c.redComponent) < 0.04 && fabs(p.greenComponent - c.greenComponent) < 0.04
+                    && fabs(p.blueComponent - c.blueComponent) < 0.04)
+                  hits++;
+              }
+            return hits;
+          };
+          NSUInteger lockPixels = countColour(worker, [PDTheme threadStateColor: PDStateFirstWait + [GSPWaitCategories() indexOfObject: @"lock"]]);
+          NSUInteger socketPixels = countColour(client, [PDTheme threadStateColor: PDStateFirstWait + [GSPWaitCategories() indexOfObject: @"socket/poll"]]);
+          check(lockPixels > 50 && socketPixels > 50,
+            [NSString stringWithFormat: @"rows are coloured by wait kind (%lu lock px on a worker, %lu socket px on a client)",
+              (unsigned long)lockPixels, (unsigned long)socketPixels]);
+          /* Redraw cost: worst of repeated full redraws, zoomed out and in. */
+          /* A frame is the visible part; also time drawing every track at once
+             (all rows, as if the window were tall enough). */
+          double worst = 0, worstAll = 0;
+          [timeline scrollToTrack: header];   /* frames that include the lane */
+          for (int zoom = 0; zoom < 4; zoom++)
+            {
+              if (zoom == 0) [timeline zoomToFit: nil]; else [timeline zoomIn: nil];
+              for (int k = 0; k < 5; k++)
+                {
+                  NSDate *t0 = [NSDate date];
+                  [timeline display];
+                  worst = MAX(worst, -[t0 timeIntervalSinceNow]);
+                  /* every track: a view tall enough to show them all */
+                  NSRect saved = [timeline frame];
+                  CGFloat offset = timeline.trackOffset, tall = [PDTimelineView rulerHeight] + 15;
+                  for (NSUInteger i = 0; i < tracks.count; i++) tall += [renderer timeline: timeline heightOfTrack: i];
+                  [timeline setFrameSize: NSMakeSize(saved.size.width, tall)];
+                  timeline.trackOffset = 0;
+                  t0 = [NSDate date];
+                  [timeline lockFocus];
+                  [timeline drawRect: [timeline bounds]];
+                  [timeline unlockFocus];
+                  worstAll = MAX(worstAll, -[t0 timeIntervalSinceNow]);
+                  [timeline setFrame: saved];
+                  timeline.trackOffset = offset;
+                }
+            }
+          /* The lane's own share: drawing only its rows, zoomed out (most merging). */
+          double lane = 0, others = 0;
+          [timeline zoomToFit: nil];
+          NSRect strip = NSMakeRect([PDTimelineView headerWidth], 0, NSWidth([timeline bounds]) - [PDTimelineView headerWidth], 20);
+          [timeline lockFocus];
+          for (NSUInteger i = 0; i < tracks.count; i++)
+            {
+              NSDate *t0 = [NSDate date];
+              [renderer timeline: timeline drawTrack: i inRect: strip from: 0 to: timeline.duration];
+              double spent = -[t0 timeIntervalSinceNow];
+              if ([tracks[i] hasPrefix: @"states"]) lane += spent; else others += spent;
+            }
+          [timeline unlockFocus];
+          printf("Thread States redraw: worst %.1f ms visible frame, %.1f ms all %lu tracks, over 20 redraws at 4 zooms (%.1f s trace);"
+                 " zoomed out, the lane's %lu rows take %.1f ms and the other tracks %.1f ms\n",
+                 worst * 1e3, worstAll * 1e3, (unsigned long)tracks.count, timeline.duration,
+                 (unsigned long)(tracks.count - header), lane * 1e3, others * 1e3);
+          worst = MAX(worst, worstAll);
+          double limit = getenv("PD_OPEN_TRACE_STATES_MAX_MS") ? atof(getenv("PD_OPEN_TRACE_STATES_MAX_MS")) : 250;
+          check(worst * 1e3 < limit, [NSString stringWithFormat: @"timeline redraw with the lane stays under %.0f ms (worst %.1f ms)",
+                                        limit, worst * 1e3]);
+          [[w window] close];
+        }
+      /* Run sets: choose a run, "run N of M" in the title, diff two runs.  */
+      const char *runset = getenv("PD_OPEN_TRACE_RUNSET");
+      if (runset && *runset)
+        {
+          NSError *error = nil;
+          PDTraceWindowController *w = [[PDTraceWindowController alloc]
+            initWithTracePath: [NSString stringWithUTF8String: runset] error: &error];
+          NSPopUpButton *runs = [w valueForKey: @"_runPopup"];
+          NSButton *compare = [w valueForKey: @"_compareRunsButton"];
+          NSPopUpButton *caption = [w valueForKey: @"_targetPicker"];
+          GSPTrace *first = [w valueForKey: @"_trace"];
+          check(w != nil && ![runs isHidden] && ![compare isHidden] && runs.numberOfItems == 3
+                && [runs.titleOfSelectedItem hasPrefix: @"Run 1 · "]
+                && [[runs itemTitleAtIndex: 2] hasSuffix: @" (not usable)"],
+            [NSString stringWithFormat: @"run picker lists the three runs, run 1 first, run 3 not usable (%@)",
+              [runs.itemTitles componentsJoinedByString: @" | "]]);
+          check([w.window.title hasSuffix: @" — run 1 of 3"]
+                && [[caption itemTitleAtIndex: 0] hasSuffix: @"run 1 of 3 (2 usable)"],
+            [NSString stringWithFormat: @"title and caption say run 1 of 3 (%@; %@)", w.window.title,
+              [caption itemTitleAtIndex: 0]]);
+          void (^choose)(NSPopUpButton *, NSInteger) = ^(NSPopUpButton *popup, NSInteger index) {
+            [popup selectItemAtIndex: index];
+            [NSApp sendAction: popup.action to: popup.target from: popup];
+          };
+          choose(runs, 1);
+          GSPTrace *second = [w valueForKey: @"_trace"];
+          PDTrackRenderer *renderer = [w valueForKey: @"_renderer"];
+          check(second != first && [second.path hasSuffix: @"/runs/2.gstrace"] && renderer.trace == second
+                && renderer.process == second.targetProcess && [w.window.title hasSuffix: @" — run 2 of 3"]
+                && [[caption itemTitleAtIndex: 0] hasSuffix: @"run 2 of 3 (2 usable)"],
+            [NSString stringWithFormat: @"choosing run 2 shows its trace, titled run 2 of 3 (%@)", w.window.title]);
+          [[w window] setFrame: NSMakeRect(0, 0, 1200, 860) display: YES];
+          [[w window] orderFront: nil];
+          [[w window] display];
+          NSView *bar = [compare superview];
+          check(NSMaxX(compare.frame) <= NSMinX(runs.frame) && NSMaxX(caption.frame) <= NSMinX(compare.frame)
+                && NSMaxX(runs.frame) <= NSWidth(bar.bounds) - 310,
+            @"Compare Runs, the run picker and the caption do not overlap");
+          check(NSWidth(compare.frame) >= [[compare cell] cellSize].width,
+            [NSString stringWithFormat: @"Compare Runs fits its title (%.0f >= %.0f px)",
+              NSWidth(compare.frame), [[compare cell] cellSize].width]);
+          /* Diff two runs: the first other usable run is the baseline.  */
+          [NSApp sendAction: compare.action to: compare.target from: compare];
+          PDInvestigationWindowController *c = [w valueForKey: @"_comparisonWindow"];
+          NSPopUpButton *baselines = [c valueForKey: @"_baselineRun"];
+          NSArray *rows = [c valueForKey: @"_rows"];
+          /* The window lists changed functions only, and cburn's fixed work
+             can give two runs identical sample counts (no rows, about one
+             set in seven).  So the oracle is the library's own whole-trace
+             comparison of the same two runs: exactly its rows, in order,
+             with samples on both sides.  */
+          NSMutableArray *shown = [NSMutableArray array], *expected = [NSMutableArray array];
+          for (NSDictionary *row in rows) [shown addObject: row[@"cells"][0]];
+          BOOL hotChanged = NO;
+          for (GSPComparisonRow *r in [GSPComparison compare: first with: second kind: GSPCompareCPU])
+            {
+              [expected addObject: r.name];
+              if ([r.name hasPrefix: @"hot_inner "]) hotChanged = YES;
+            }
+          GSPComparisonRow *total = [GSPComparison totalFor: first with: second kind: GSPCompareCPU];
+          check(c != nil && baselines.numberOfItems == 3 && [c valueForKey: @"_baseline"] == first
+                && [baselines.titleOfSelectedItem hasPrefix: @"Baseline: Run 1 · "]
+                && [c.window.title isEqual: @"Compare Run 1 → Run 2"]
+                && total.before > 0 && total.after > 0 && [shown isEqual: expected]
+                && (rows.count == 0 || [rows[0][@"cells"] count] == 5),
+            [NSString stringWithFormat: @"Compare Runs diffs run 1 against run 2 at once (%@, %lu rows, %lu expected; "
+              @"CPU %.3f s → %.3f s; status: %@)", c.window.title, (unsigned long)rows.count,
+              (unsigned long)expected.count, total.before, total.after, [[c valueForKey: @"_status"] stringValue]]);
+          BOOL hot = NO;
+          for (NSString *name in shown)
+            if ([name hasPrefix: @"hot_inner "]) hot = YES;
+          check(hot == hotChanged, [NSString stringWithFormat:
+            @"the run diff lists the fixture's hot function exactly when its time changed (%@)",
+            hotChanged ? @"changed" : @"identical runs"]);
+          choose(baselines, 2);
+          GSPTrace *third = [c valueForKey: @"_baseline"];
+          check([third.path hasSuffix: @"/runs/3.gstrace"] && [c.window.title isEqual: @"Compare Run 3 → Run 2"]
+                && [[[c valueForKey: @"_status"] stringValue] hasPrefix: @"The baseline run is not usable"],
+            [NSString stringWithFormat: @"another run can be the baseline (%@)", c.window.title]);
+          const char *png = getenv("PD_OPEN_TRACE_RUNSET_PNG");
+          void (^shot)(NSWindow *, NSString *) = ^(NSWindow *window, NSString *suffix) {
+            if (!png) return;
+            [window orderFront: nil];
+            [window display];
+            NSView *view = window.contentView;
+            [view lockFocus];
+            NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithFocusedViewRect: view.bounds];
+            [view unlockFocus];
+            [[rep representationUsingType: NSPNGFileType properties: @{}]
+              writeToFile: [NSString stringWithFormat: @"%s-%@.png", png, suffix] atomically: YES];
+          };
+          shot(w.window, @"window");
+          shot(c.window, @"compare");
+          /* Back to run 1: the loaded trace is reused; the comparison of
+             run 2 closes with it.  */
+          choose(runs, 0);
+          check([w valueForKey: @"_trace"] == first && [w valueForKey: @"_comparisonWindow"] == nil
+                && [w.window.title hasSuffix: @" — run 1 of 3"],
+            @"returning to run 1 reuses its trace and closes the comparison of run 2");
+          choose(runs, 2);
+          check([[caption itemTitleAtIndex: 0] hasSuffix: @"run 3 of 3 (not usable: the target exited with status 1)"],
+            [NSString stringWithFormat: @"an unusable run can be shown and says why (%@)", [caption itemTitleAtIndex: 0]]);
+          [[w window] close];
+        }
       printf("All %u OpenTrace checks passed.\n", checks);
       exit(0);
     }

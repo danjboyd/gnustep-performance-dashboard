@@ -50,6 +50,10 @@
 - (void) zoomToFit: (id)sender;
 - (void) zoomToSelection: (id)sender;
 - (void) reloadData;
+/* Vertical scroll of the tracks (the ruler stays put): the wheel over the
+   track names, or Shift+wheel, scrolls; scrollToTrack: brings one into view. */
+@property (nonatomic) CGFloat trackOffset;
+- (void) scrollToTrack: (NSUInteger)track;
 
 + (CGFloat) headerWidth;
 + (CGFloat) rulerHeight;

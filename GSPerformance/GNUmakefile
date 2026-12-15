@@ -1,4 +1,7 @@
 include $(GNUSTEP_MAKEFILES)/common.make
+include ../scripts/package-version.make
+
+ADDITIONAL_OBJCFLAGS += $(PD_PRODUCT_VERSION_CPPFLAGS)
 
 LIBRARY_NAME = libGSPerformance
 VERSION = 0.1.5
@@ -7,12 +10,18 @@ libGSPerformance_OBJC_FILES = \
   GSPTrace.m \
   GSPStackTable.m \
   GSPSymbolicator.m \
+  GSPSourceResolver.m \
   GSPCallTree.m \
   GSPAnalysis.m \
+  GSPDisplayAnalysis.m \
+  GSPSignpostRollup.m \
   GSPInstruments.m \
   GSPRecorder.m \
+  GSPChildTask.m \
   GSPExporter.m \
-  GSPComparison.m
+  GSPComparison.m \
+  GSPRunSet.m \
+  GSPSyscallNames.m
 
 libGSPerformance_HEADER_FILES = \
   GSPerformance.h \
@@ -24,7 +33,9 @@ libGSPerformance_HEADER_FILES = \
   GSPInstruments.h \
   GSPRecorder.h \
   GSPExporter.h \
-  GSPComparison.h
+  GSPComparison.h \
+  GSPRunSet.h \
+  GSPSyscallNames.h
 
 libGSPerformance_HEADER_FILES_INSTALL_DIR = GSPerformance
 

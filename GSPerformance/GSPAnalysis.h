@@ -164,6 +164,66 @@ typedef struct GSPAllocationRecord
 @property (nonatomic) BOOL isEvent;
 @end
 
+/* Durations stay in integer ns; p50/p95 use nearest-rank percentiles.
+   CPU values are weighted sampled ms, not scheduled elapsed time. */
+@interface GSPSignpostRollup : NSObject
+@property (nonatomic, copy) NSString *subsystem, *category, *name;
+/* With message grouping: the interval's message (or its prefix); nil when
+   rows are grouped by name only.  Part of identity when set. */
+@property (nonatomic, copy) NSString *group;
+@property (nonatomic) uint64_t count, totalNS, minNS, maxNS, p50NS, p95NS;
+@property (nonatomic, readonly) double meanNS;
+@property (nonatomic) uint64_t clippedCount, truncatedCount, unmatchedEndCount;
+@property (nonatomic) double cpuAllMilliseconds, cpuOwnMilliseconds;
+@property (nonatomic) uint64_t allocationCount, allocationBytes;
+@property (nonatomic, copy) NSDictionary *eventCounts;
+@property (nonatomic, readonly) NSArray *identity;
+@end
+
+/* How rollup rows are keyed, after subsystem, category and name:
+     nil or "name"               name only (the default)
+     "message"                   also the interval's begin message (end
+                                 message when the begin has none)
+     "message-prefix:<sep>"      also the message up to the first <sep>
+                                 after its first character ("/db/users/3"
+                                 with "/" is "/db"; the whole message when
+                                 there is no <sep>)
+   An interval without a message is grouped as "(no message)". */
+/* What a blocked thread was waiting for, from a blocked observation: the
+   interposed wait's kind when its stack was walked (FULL), else the syscall
+   at the leaf (PARTIAL).  One of GSPWaitCategories(): "lock" (mutexes,
+   and futex waits seen without a stack, which may also be conditions),
+   "condition wait" (condition variables and semaphores: waiting for a
+   signal, which may be idle or starved), "socket/poll" (recv, connect, poll,
+   select, epoll), "idle accept" (accept/accept4: a server thread waiting
+   for its next connection, not serving one), "sleep" (nanosleep), or
+   "other", which includes read/write on any file descriptor and anything
+   unknown; never a guess. */
+NSArray *GSPWaitCategories(void);
+NSString *GSPWaitCategory(uint32_t waitKind, int32_t syscallNumber, NSString *machine);
+/* Blocked time in nanoseconds per thread and wait category: tid (NSNumber)
+   -> category -> NSNumber, from the process's blocked samples. */
+NSDictionary *GSPBlockedTimeByWait(GSPTrace *trace, GSPProcess *process);
+
+BOOL GSPSignpostGroupingIsValid(NSString *grouping);
+NSString *GSPSignpostGroupForMessage(NSString *grouping, NSString *message);
+
+@interface GSPSignpostRollupAnalysis : NSObject
+- (instancetype) initWithTrace: (GSPTrace *)trace process: (GSPProcess *)process
+                         start: (GSPTime)start end: (GSPTime)end
+                       threads: (NSSet *)threads exclusive: (BOOL)exclusive;
+- (instancetype) initWithTrace: (GSPTrace *)trace process: (GSPProcess *)process
+                         start: (GSPTime)start end: (GSPTime)end
+                       threads: (NSSet *)threads exclusive: (BOOL)exclusive
+                      grouping: (NSString *)grouping;
+@property (nonatomic, readonly) NSString *grouping;   /* nil = by name */
+@property (nonatomic, readonly) NSArray *rows; /* default total descending */
+@property (nonatomic, readonly) BOOL allocationsRecorded, cpuRecorded;
+@property (nonatomic, readonly) uint64_t clippedCount, truncatedCount, unmatchedEndCount;
+@property (nonatomic, readonly) uint64_t overallP95NS;
+- (NSArray *) rowsSortedBy: (NSString *)sort; /* total, count, p95, max */
+@end
+
 @interface GSPSignpostAnalysis : NSObject
 + (NSArray *) summariesForSignposts: (NSArray *)signposts;  /* GSPSignpostSummary */
 + (NSArray *) signposts: (NSArray *)signposts from: (GSPTime)start to: (GSPTime)end;
@@ -219,3 +279,33 @@ NSArray *GSPZombieHistory(GSPProcess *process, GSPZombieEvent *zombie);
 
 /* Formatting helpers shared by the CLI and the app. */
 NSString *GSPFormatDuration(double seconds);
+
+/* GNUstep base display-method measurements, not isolated drawRect timing.
+   Only complete intervals fully inside [start,end) are summarized. Latencies
+   pair each main-thread event with its next pass starting after event handling.
+   Dictionary rows contain exact nanoseconds and requested rectangle area. */
+/* Zero end selects the whole process. Only complete intervals fully in
+   [start,end) contribute; diagnostics describe the whole process. Arrays
+   contain dictionaries with raw ns, call counts and requested rect area. */
+@interface GSPDisplayAnalysis : NSObject
+@property (nonatomic, readonly) NSArray *latencies;
+@property (nonatomic, readonly) NSArray *passes;
+@property (nonatomic, readonly) NSArray *viewClasses;
+@property (nonatomic, readonly) NSDictionary *latencyStatistics;
+@property (nonatomic, readonly) NSDictionary *unattributedStatistics;
+@property (nonatomic, readonly) NSUInteger eventsWithoutPaint;
+@property (nonatomic, readonly) NSUInteger incompleteIntervals;
+@property (nonatomic, readonly) NSUInteger overrideCount;
+@property (nonatomic, readonly) NSString *hookStatus;
+/* A pass's "invalidations" are those on its thread since the previous pass
+   on that thread ended (or the range start), through its own end: views are
+   invalidated during layout between passes, and the next pass redraws them.
+   Invalidations after a thread's last pass, or on a thread with no pass,
+   are counted here instead.  */
+@property (nonatomic, readonly) NSUInteger invalidationsWithoutPass;
+/* Whether the process recorded any main-thread event handling (sendEvent:)
+   at all; without it, every main-thread pass is unattributed by design. */
+@property (nonatomic, readonly) BOOL eventHookObserved;
+- (instancetype) initWithProcess: (GSPProcess *)process from: (GSPTime)start
+                             to: (GSPTime)end threads: (NSSet *)threads;
+@end

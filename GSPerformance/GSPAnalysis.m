@@ -59,7 +59,11 @@ wait_symbols(void)
             @"epoll_pwait2", @"select", @"pselect", @"pselect6", @"syscall",
             @"WaitForMultipleObjects", @"WaitForMultipleObjectsEx",
             @"MsgWaitForMultipleObjects", @"MsgWaitForMultipleObjectsEx",
-            @"GetMessageW", @"GetMessageA", @"NtWaitForMultipleObjects", nil];
+            @"GetMessageW", @"GetMessageA", @"NtWaitForMultipleObjects",
+            @"NtUserMsgWaitForMultipleObjectsEx", @"ZwUserMsgWaitForMultipleObjectsEx",
+            @"NtUserGetMessage", @"ZwUserGetMessage",
+            @"NtUserWaitMessage", @"ZwUserWaitMessage",
+            @"NtUserPeekMessage", @"ZwUserPeekMessage", nil];
   return set;
 }
 

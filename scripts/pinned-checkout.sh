@@ -6,7 +6,7 @@
 #   scripts/pinned-checkout.sh --verify NAME DIR # DIR must be a clean tree at the pin
 #   scripts/pinned-checkout.sh --field NAME KEY  # print url, tag or revision
 #
-# NAME is adwaita or gnustep-packager (--field also reads
+# NAME is adwaita, gnustep-packager or gnustep-trellis (--field also reads
 # appimagetool, a download: url, version, sha256). When the pin has a tag,
 # the tag is fetched and must point at the revision, so a moved tag fails
 # rather than building something else. The checkout prints DIR.
@@ -42,7 +42,9 @@ if [[ "$mode" == verify ]]; then
   [[ -d "$dir" ]] || die "$name: no tree at $dir"
   head="$(git -C "$dir" rev-parse HEAD 2>/dev/null)" || die "$name: $dir is not a git checkout"
   [[ "$head" == "$revision" ]] || die "$name: $dir is at ${head:0:9}, the pin is ${tag:-$revision} (${revision:0:9})"
-  [[ -z "$(git -C "$dir" status --porcelain --untracked-files=no)" ]] || die "$name: $dir has local changes"
+  untracked=no
+  [[ "$name" != gnustep-trellis ]] || untracked=all
+  [[ -z "$(git -C "$dir" status --porcelain --untracked-files="$untracked")" ]] || die "$name: $dir has local changes or unreviewed files"
   exit 0
 fi
 

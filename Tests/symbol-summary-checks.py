@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import struct
 import subprocess
 import sys
@@ -25,7 +26,7 @@ def stack(frames, weight=0):
 def fixture(path, cpu=False, empty=False):
     path.mkdir()
     header = struct.pack("<8sIIIIQQIIII256s", b"GSPTRACE", 1, 312, 4242, 0,
-                         1000000000, 0, 8, 1, 1000, 10000, b"/fixture/application")
+                         1000000000, 1796923722123456789, 8, 1, 1000, 10000, b"/fixture/application")
     data = header + record(4, struct.pack("<QQQ", 0x1000000, 0x1000100, 0x1001000)+b"/missing/libpartial.so\0")
     data += record(6, stack([0xdeadbeef]), 99)  # deliberately unreferenced
     if not empty:
@@ -53,6 +54,9 @@ with tempfile.TemporaryDirectory(prefix="pd-symbol-cli-") as tmp:
         path=root/("cpu.gstrace" if cpu else "alloc.gstrace")
         fixture(path,cpu)
         info=run("info",path)
+        assert "  start_ns: 1000000000" in info and "  start_realtime_ns: 1796923722123456789" in info
+        origin=json.loads(run("export",path,"--format","json"))
+        assert origin["start_ns"] == 1000000000 and origin["start_realtime_ns"] == 1796923722123456789
         assert "2 of 3 frames unresolved across 1 distinct referenced stacks" in info,info
         assert "libpartial.so: 1 of 2 unresolved" in info,info
         assert "[unknown image]: 1 of 1 unresolved" in info,info
@@ -64,7 +68,8 @@ with tempfile.TemporaryDirectory(prefix="pd-symbol-cli-") as tmp:
         csv=run("export",path,"--format","csv","--table","allocations")
         assert csv.startswith("time,free_time,address,size,category,tid,responsible\n"),csv
         assert "Symbols:" not in csv
-        run("symbolicate",path,"--embed")
+        embedded=run("symbolicate",path,"--embed")
+        assert re.search(r"symbols-4242\.plist: [1-9][0-9]* symbols", embedded), embedded
         after=run("info",path)
         assert [l for l in info.splitlines() if "Symbols:" in l]==[l for l in after.splitlines() if "Symbols:" in l]
         # GNUstep writes its legacy text plist; the unit test checks parsed keys.

@@ -12,7 +12,9 @@
 #   runtime/System/Library        GNUstep resources, the back bundle, and the
 #                                 Adwaita theme (Themes/Adwaita.theme)
 #   runtime/bin                   GNUstep tools (defaults, gpbs, gdnc,
-#                                 make_services) and gstrace
+#                                 make_services), gstrace and, when given,
+#                                 the static llvm-symbolizer with its
+#                                 llvm-addr2line symlink
 #   runtime/etc/GNUstep           a relocatable GNUstep.conf
 #   metadata/                     icon and license notices
 #
@@ -24,6 +26,10 @@
 #   LIBS_BACK_BUNDLE   a built libgnustep-back-032.bundle (default: built by
 #                      scripts/build-libs-back.sh from the pinned revision
 #                      and patches in packaging/linux/libs-back)
+#   PD_LLVM_SYMBOLIZER_DIR
+#                      output of scripts/build-llvm-symbolizer.py: the static
+#                      llvm-symbolizer and its build-receipt.json (required
+#                      in the custom CSD path, optional otherwise)
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then
@@ -37,6 +43,7 @@ app_source="$repo_root/Dashboard/PerformanceDashboard.app"
 gnustep_root="${GNUSTEP_CLI_ROOT:-$HOME/.local/share/gnustep-cli}"
 gnustep_library="$gnustep_root/Local/Library"
 gnustep_tools="$gnustep_root/Local/Tools"
+export TRELLIS_ROOT="${TRELLIS_ROOT:-$repo_root/out/gnustep-trellis}"
 
 require() {
   if [[ ! -e "$1" ]]; then
@@ -44,6 +51,26 @@ require() {
     exit 1
   fi
 }
+
+# An opt-in custom CSD candidate must bind exact inputs before any fallback
+# build or stage mutation. Other releases retain their existing path.
+if [[ -f "$gnustep_root/gnustep-toolchain-provenance.json" && -z "${PD_CSD_TOOLCHAIN_LOCK:-}" ]]; then
+  printf 'package-stage: custom SDK requires explicit PD_CSD_TOOLCHAIN_LOCK mode\n' >&2
+  exit 1
+fi
+if [[ -n "${PD_CSD_TOOLCHAIN_LOCK:-}" ]]; then
+  : "${LIBS_BACK_BUNDLE:?custom CSD requires the SDK backend bundle}"
+  : "${ADWAITA_THEME:?custom CSD requires a same-SDK rebuilt theme}"
+  : "${PD_CSD_BACKEND_SHA256:?custom CSD requires the backend SHA-256}"
+  : "${PD_CSD_ADWAITA_SHA256:?custom CSD requires the theme SHA-256}"
+  : "${PD_CSD_ADWAITA_BUILD_RECEIPT:?custom CSD requires a theme build receipt}"
+  python3 "$repo_root/scripts/check-csd-package.py" inputs \
+    --review-inputs "$repo_root/$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["reviewInputs"])' "$repo_root/packaging/linux/csd-ci-inputs.json")" \
+    --lock "$PD_CSD_TOOLCHAIN_LOCK" --sdk "$gnustep_root" \
+    --backend "$LIBS_BACK_BUNDLE" --backend-sha256 "$PD_CSD_BACKEND_SHA256" \
+    --theme "$ADWAITA_THEME" --theme-sha256 "$PD_CSD_ADWAITA_SHA256" \
+    --theme-receipt "$PD_CSD_ADWAITA_BUILD_RECEIPT"
+fi
 
 # The pinned toolchain's activation supplies its runtime library path as
 # well as the GNUstep build environment used by the theme and back builds.
@@ -56,7 +83,12 @@ set -u
 if [[ ! -x "$app_source/PerformanceDashboard" ]]; then
   "$repo_root/scripts/package-build.sh"
 fi
-for built in "$app_source/Resources/libgsperf-agent.so" "$app_source/Resources/gstrace-helper" \
+python3 "$repo_root/scripts/app-version.py" check --bundle "$app_source"
+"$repo_root/scripts/pinned-checkout.sh" --verify gnustep-trellis "$TRELLIS_ROOT"
+require "$TRELLIS_ROOT/obj/pd-build-receipt.json" "scripts/package-build.sh Trellis build receipt"
+python3 "$repo_root/scripts/trellis-package.py" source "$TRELLIS_ROOT"
+require "$app_source/Resources/WelcomeWindow.trellis" "welcome layout resource"
+for built in "$app_source/Resources/gsp-launch" "$app_source/Resources/libgsperf-agent.so" "$app_source/Resources/libgsperf-display.so" "$app_source/Resources/gstrace-helper" \
              "$repo_root/GSPerformance/obj/libGSPerformance.so.0" "$repo_root/Tools/gstrace/obj/gstrace"; do
   require "$built" "scripts/package-build.sh"
 done
@@ -109,6 +141,8 @@ done
 cp "$repo_root/Tools/gstrace/obj/gstrace" "$runtime/bin/gstrace"
 # gstrace looks for the recording agent next to libGSPerformance.
 cp "$app_source/Resources/libgsperf-agent.so" "$runtime/lib/libgsperf-agent.so"
+cp "$app_source/Resources/libgsperf-display.so" "$runtime/lib/libgsperf-display.so"
+cp "$app_source/Resources/gsp-launch" "$runtime/lib/gsp-launch"
 
 # The libraries themselves: this project's framework, then the GNUstep
 # install; remaining dependencies come from the host
@@ -116,7 +150,13 @@ cp "$app_source/Resources/libgsperf-agent.so" "$runtime/lib/libgsperf-agent.so"
 # Resources links only libc, so nothing is added for it.
 python3 "$repo_root/scripts/stage-linux-runtime.py" "$stage_root" \
   "$repo_root/GSPerformance/obj" "$repo_root/Runtime/obj" \
+  "$TRELLIS_ROOT/obj" \
   "$gnustep_library/Libraries" "$gnustep_root/lib"
+
+# libgsperf on its own (runtime/libgsperf) for targets that emit signposts,
+# and beside the app's recording agent; gstrace env prints the paths.
+"$repo_root/scripts/stage-libgsperf.sh" "$stage_root" "$repo_root"
+python3 "$repo_root/scripts/check-csd-package.py" libgsperf "$stage_root" >/dev/null
 
 # GNUstep.conf with paths relative to itself (gnustep-base resolves './' and
 # '../' against the config file's directory), so the AppImage mount point can
@@ -168,6 +208,23 @@ cat > "$runtime/etc/GNUstep/GlobalDefaults.plist" <<'EOF'
   GSSecondAlternateKey = Super_R;
 }
 EOF
+# In the custom CSD path, the GUI installs each theme's backend preference
+# before creating the server. A global legacy override suppresses that hook.
+# Preserve the existing managed-toolchain behavior.
+if [[ -n "${PD_CSD_TOOLCHAIN_LOCK:-}" ]]; then
+  csd_defaults="$runtime/etc/GNUstep/GlobalDefaults.plist"
+  csd_legacy_count="$(grep -c '^  GSX11HandlesWindowDecorations = NO;$' "$csd_defaults" || true)"
+  if [[ "$csd_legacy_count" != 1 ]]; then
+    printf 'package-stage: expected exactly one legacy decoration default, found %s\n' "$csd_legacy_count" >&2
+    exit 1
+  fi
+  sed -i '/^  GSX11HandlesWindowDecorations = NO;$/d' "$runtime/etc/GNUstep/GlobalDefaults.plist"
+  csd_legacy_remaining="$(grep -c 'GSX11HandlesWindowDecorations' "$csd_defaults" || true)"
+  if [[ "$csd_legacy_remaining" != 0 ]]; then
+    printf 'package-stage: legacy decoration default remains after removal\n' >&2
+    exit 1
+  fi
+fi
 # gnustep-base ignores config files that group or others can write.
 chmod 0644 "$conf" "$runtime/etc/GNUstep/GlobalDefaults.plist"
 
@@ -192,6 +249,8 @@ notice PerformanceDashboard.txt "Performance Dashboard, performance analysis for
   "GPL-3.0-or-later" "https://github.com/danjboyd/gnustep-performance-dashboard" "$repo_root/COPYING"
 notice GSPerformance.txt "GSPerformance, recording agent, signpost/logging libraries and public headers" \
   "LGPL-2.1-or-later" "https://github.com/danjboyd/gnustep-performance-dashboard" "$repo_root/COPYING.LIB"
+notice Trellis.txt "Trellis (libTrellis and libTrellisEngine)" "LGPL-2.1-or-later" \
+  "https://github.com/danjboyd/gnustep-trellis" "$TRELLIS_ROOT/COPYING.LIB"
 notice GNUstep-base.txt "GNUstep Base (libgnustep-base)" "LGPL-2.1-or-later" \
   "https://github.com/gnustep/libs-base" "$license_texts/libs-base-COPYING.LIB"
 notice GNUstep-gui.txt "GNUstep GUI (libgnustep-gui)" "LGPL-2.1-or-later" \
@@ -219,7 +278,63 @@ cat > "$stage_root/metadata/stage-summary.json" <<EOF
 EOF
 
 printf 'package-stage: staged %s (%s)\n' "$stage_root" "$(du -sh "$stage_root" | cut -f1)"
+cp "$TRELLIS_ROOT/obj/pd-build-receipt.json" "$stage_root/metadata/trellis-build-receipt.json"
+python3 "$repo_root/scripts/trellis-package.py" verify "$stage_root"
 
 # A relocatable CLI entry point also scrubs the packaged runtime from targets.
 mv "$stage_root/runtime/bin/gstrace" "$stage_root/runtime/bin/gstrace-bin"
 install -m 0755 "$repo_root/packaging/linux/gstrace" "$stage_root/runtime/bin/gstrace"
+
+# The static llvm-symbolizer, staged after stage-linux-runtime.py so nothing
+# strips or rewrites it: its bytes must stay those of its build receipt.
+# gstrace finds runtime/bin/llvm-addr2line beside its own executable, so no
+# environment variable is exported for it.
+if [[ -z "${PD_LLVM_SYMBOLIZER_DIR:-}" && -n "${PD_CSD_TOOLCHAIN_LOCK:-}" ]]; then
+  printf 'package-stage: the custom CSD path requires PD_LLVM_SYMBOLIZER_DIR\n' >&2
+  exit 1
+fi
+if [[ -n "${PD_LLVM_SYMBOLIZER_DIR:-}" ]]; then
+  symbolizer_recipe="$repo_root/packaging/linux/llvm-symbolizer.json"
+  install -m 0755 "$PD_LLVM_SYMBOLIZER_DIR/llvm-symbolizer" "$runtime/bin/llvm-symbolizer"
+  ln -s llvm-symbolizer "$runtime/bin/llvm-addr2line"
+  cp "$symbolizer_recipe" "$stage_root/metadata/llvm-symbolizer-recipe.json"
+  cp "$PD_LLVM_SYMBOLIZER_DIR/build-receipt.json" "$stage_root/metadata/llvm-symbolizer-build-receipt.json"
+  mkdir -p "$licenses/llvm-symbolizer"
+  while IFS= read -r symbolizer_notice; do
+    cp "$repo_root/packaging/linux/$symbolizer_notice" "$licenses/llvm-symbolizer/"
+  done < <(python3 -c 'import json,sys; [print(n["path"]) for n in json.load(open(sys.argv[1]))["notices"]]' "$symbolizer_recipe")
+  python3 "$repo_root/scripts/check-csd-package.py" symbolizer "$stage_root"
+fi
+
+# The table of glibc's unexported functions for the builder image's libc.so.6,
+# from packaging/linux/build-libc-symbols.py run with --output
+# "$PD_LIBC_SYMBOLS_DIR" --receipt "$PD_LIBC_SYMBOLS_DIR/build-receipt.json".
+# It goes in runtime/share/gsperformance/libc-symbols/<build-id>.tsv: the
+# packager carries runtime/ intact but writes usr/share itself, so a table in
+# share/ never reaches the AppImage.  The symbolicator finds it by walking up
+# from gstrace (runtime/bin) or the app (app/<name>.app).  The custom CSD
+# path requires it.
+if [[ -z "${PD_LIBC_SYMBOLS_DIR:-}" && -n "${PD_CSD_TOOLCHAIN_LOCK:-}" ]]; then
+  printf 'package-stage: the custom CSD path requires PD_LIBC_SYMBOLS_DIR\n' >&2
+  exit 1
+fi
+if [[ -n "${PD_LIBC_SYMBOLS_DIR:-}" ]]; then
+  libc_symbols_recipe="$repo_root/packaging/linux/libc-symbols.json"
+  libc_symbols_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["buildId"])' "$libc_symbols_recipe")"
+  libc_symbols_notice="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["notice"]["path"])' "$libc_symbols_recipe")"
+  mkdir -p "$stage_root/runtime/share/gsperformance/libc-symbols" "$licenses/libc-symbols"
+  install -m 0644 "$PD_LIBC_SYMBOLS_DIR/$libc_symbols_id.tsv" "$stage_root/runtime/share/gsperformance/libc-symbols/"
+  cp "$libc_symbols_recipe" "$stage_root/metadata/libc-symbols-recipe.json"
+  cp "$PD_LIBC_SYMBOLS_DIR/build-receipt.json" "$stage_root/metadata/libc-symbols-build-receipt.json"
+  cp "$repo_root/packaging/linux/$libc_symbols_notice" "$licenses/libc-symbols/"
+  python3 "$repo_root/scripts/check-csd-package.py" libc-symbols "$stage_root"
+fi
+
+# Static capability gate after the final library copies/stripping. Presence is
+# necessary, never a substitute for compositor and actual runtime tests.
+if [[ -n "${PD_CSD_TOOLCHAIN_LOCK:-}" ]]; then
+  python3 "$repo_root/scripts/check-csd-package.py" staged "$stage_root"
+  cp "$PD_CSD_TOOLCHAIN_LOCK" "$stage_root/metadata/custom-toolchain-lock.json"
+  cp "$gnustep_root/gnustep-toolchain-provenance.json" "$stage_root/metadata/custom-toolchain-provenance.json"
+  cp "$PD_CSD_ADWAITA_BUILD_RECEIPT" "$stage_root/metadata/adwaita-build-receipt.json"
+fi
