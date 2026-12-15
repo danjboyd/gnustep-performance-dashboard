@@ -205,6 +205,7 @@ jobs:
         with:
           name: native-arm64-checks
           path: |
+            Tests/out/cburn-leafdefault.folded
             Tests/out/*.log
             Tests/out/*.txt
             Tests/out/*.err
