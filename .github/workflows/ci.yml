@@ -96,6 +96,22 @@ jobs:
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           sh Tests/run.sh
 
+      - name: Keep x86 gate diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: x86-gate-diagnostics
+          path: |
+            Tests/out/repeat-noise.log
+            Tests/out/httpish-route-gate.log
+            Tests/out/signpost-abs-floor.log
+            Tests/out/httpish-set-abs.log
+            Tests/out/repeat-noise/gate-fixtures/**/*.txt
+            Tests/out/repeat-noise/gate-fixtures/**/*.err
+            Tests/out/repeat-noise/gate-fixtures/**/results.json
+            Tests/out/signpost-abs-floor/**/*.txt
+            Tests/out/signpost-abs-floor/**/*.err
+
       - name: GCC and Clang recording compatibility
         run: |
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
