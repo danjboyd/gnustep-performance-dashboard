@@ -491,6 +491,13 @@ record bash-children --instrument time-profiler --launch /bin/bash -c '/bin/true
 check "bash's children are not traced by default" \
   "[ \$(ls '$OUT/bash-children.gstrace' | grep -c '^events-.*\\.bin\$') = 1 ]"
 
+# The fixture itself: each worker writes and reads back its own scratch
+# files.  Shared files let one worker's write truncate a file another is
+# reading, which libs-base reports as an out-of-memory exception.
+HTTPISH_SCRATCH_REPORT=1 "$OUT/httpish" 1 6 8 >"$OUT/httpish-scratch.txt" 2>&1
+check "httpish: every worker that served /file used its own scratch files" \
+  "[ \$(grep -c '^scratch: ' '$OUT/httpish-scratch.txt') -ge 2 ] && [ \$(awk '/^scratch: /{print \$3}' '$OUT/httpish-scratch.txt' | sort | uniq -d | wc -l) = 0 ]"
+
 # Server-shaped target: worker threads named after they start are reported
 # by name (rename records), and blocked partial leaves name their syscall.
 record httpish --wall-threads blocked --instrument time-profiler --launch "$OUT/httpish" 2 3 3

@@ -5,7 +5,7 @@
    accept connections and serve one request each:
      /json  CPU: build a dictionary and serialize it with NSJSONSerialization
      /db    a lock-guarded "database": a 2 ms query under one shared lock
-     /file  write and read back a temporary file
+     /file  write and read back a temporary file, one set per worker
    Load threads ("load-client-N") send requests round robin until the time
    is up, then the server stops, waits for every worker and load thread to
    finish (so a request still in flight at the stop is counted), and prints
@@ -15,7 +15,10 @@
    HTTPISH_SIGNPOSTS=1 adds one "Request" interval per request (category
    PointsOfInterest, message = route) so a profile can split by request.
    HTTPISH_DB_US sets the /db "query" time in microseconds (default 2000),
-   to make one route slower for comparisons.  */
+   to make one route slower for comparisons.  HTTPISH_SCRATCH_REPORT=1
+   prints, for each worker that served /file, the scratch-file prefix it
+   used ("scratch: http-worker-N r-N- <count>"), so a check can see that no
+   two workers write the same files.  */
 #import <Foundation/Foundation.h>
 #include <os/signpost.h>
 #include <arpa/inet.h>
@@ -40,6 +43,13 @@ static useconds_t queryMicroseconds = 2000;
 static NSString *scratch;
 static const char *routes[] = { "/json", "/db", "/file" };
 static atomic_ullong served[3], totalNS[3];
+
+/* Each worker reads back only what it wrote: a file shared between workers
+   can be truncated by one worker's write while another reads it.  */
+enum { MAX_WORKERS = 64 };
+static _Thread_local int workerIndex;
+static atomic_int fileRequests[MAX_WORKERS];
+static char filePrefix[MAX_WORKERS][16];   /* what read_file named, per worker */
 
 static uint64_t
 now_ns(void)
@@ -72,8 +82,12 @@ query_database(int seed)
 __attribute__((noinline)) static NSData *
 read_file(int seed)
 {
+  char prefix[16];
+  snprintf(prefix, sizeof prefix, "r-%d-", workerIndex);
   NSString *path = [scratch stringByAppendingPathComponent:
-    [NSString stringWithFormat: @"r-%d-%d.txt", (int)pthread_self() & 0xffff, seed % 8]];
+    [NSString stringWithFormat: @"%s%d.txt", prefix, seed % 8]];
+  memcpy(filePrefix[workerIndex], prefix, sizeof prefix);
+  atomic_fetch_add(&fileRequests[workerIndex], 1);
   NSMutableData *body = [NSMutableData dataWithLength: 64 * 1024];
   memset([body mutableBytes], 'x', [body length]);
   [body writeToFile: path atomically: NO];
@@ -116,8 +130,9 @@ serve(int fd)
 @interface Worker : NSObject
 @end
 @implementation Worker
-- (void) run: (id)unused
+- (void) run: (NSNumber *)index
 {
+  workerIndex = [index intValue];
   while (!atomic_load(&stopping))
     {
       int fd = accept(listenFD, NULL, NULL);   /* idle workers block here */
@@ -159,6 +174,8 @@ main(int argc, char **argv)
     {
       double seconds = argc > 1 ? atof(argv[1]) : 3;
       int workers = argc > 2 ? atoi(argv[2]) : 6, clients = argc > 3 ? atoi(argv[3]) : 8;
+      if (workers < 1 || workers > MAX_WORKERS)
+        { fprintf(stderr, "httpish: workers must be 1 to %d\n", MAX_WORKERS); return 2; }
       signposts = getenv("HTTPISH_SIGNPOSTS") && atoi(getenv("HTTPISH_SIGNPOSTS"));
       if (getenv("HTTPISH_DB_US"))
         queryMicroseconds = (useconds_t)atoi(getenv("HTTPISH_DB_US"));
@@ -184,7 +201,7 @@ main(int argc, char **argv)
       NSMutableArray *threads = [NSMutableArray array];
       for (int k = 0; k < workers; k++)
         {
-          NSThread *t = [[NSThread alloc] initWithTarget: w selector: @selector(run:) object: nil];
+          NSThread *t = [[NSThread alloc] initWithTarget: w selector: @selector(run:) object: @(k)];
           [t setName: [NSString stringWithFormat: @"http-worker-%d", k]];
           [threads addObject: t];
           atomic_fetch_add(&running, 1);
@@ -216,6 +233,10 @@ main(int argc, char **argv)
           printf("%-6s %6llu requests, mean %.2f ms\n", routes[r], c,
                  c ? atomic_load(&totalNS[r]) / 1e6 / c : 0.0);
         }
+      if (getenv("HTTPISH_SCRATCH_REPORT") && atoi(getenv("HTTPISH_SCRATCH_REPORT")))
+        for (int k = 0; k < workers; k++)
+          if (atomic_load(&fileRequests[k]) > 0)
+            printf("scratch: http-worker-%d %s %d\n", k, filePrefix[k], atomic_load(&fileRequests[k]));
       [[NSFileManager defaultManager] removeItemAtPath: scratch error: NULL];
     }
   return 0;
