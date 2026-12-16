@@ -138,7 +138,8 @@ SIGTERM); with the `NSAutoreleasePool` `main.m`, all 6 exited with status
 closes every window (`makeObjectsPerformSelector: @selector(close)`), and
 `-[NSWindow close]` ↔ `-[NSAutoreleasePool emptyPool]` recursed through 19
 `GSCacheW` image-cache windows until the stack overflowed (seen in gdb on
-2026-10-16). A small program with a table, scroll bars and a pop-up button
+2026-10-16; that host's gnustep-cli libgnustep-gui had probably been
+replaced by another project's build, found in v0.1.16's B3). A small program with a table, scroll bars and a pop-up button
 under Sombre (9 windows, cache windows included) quits cleanly, so the
 trigger may be in how this app's windows and controllers are torn down.
 Workaround: the app exits from `-applicationWillTerminate:`.

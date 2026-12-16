@@ -214,7 +214,12 @@ Adwaita and Sombre, and rejects skipped checks. Checks that do not apply to
 the current architecture print informational `n/a` lines, which the gate
 ignores; counted skips fail it. Packaging additionally needs
 PowerShell 7, squashfs-tools, desktop-file-utils and a gnustep-cli-new install
-(`GNUSTEP_CLI_ROOT`, default `~/.local/share/gnustep-cli`).
+(`GNUSTEP_CLI_ROOT`, default `~/.local/share/gnustep-cli`). The bundled GNUstep
+libraries come from that install, and a libgnustep-gui replaced there (for
+example by another project's build) reproduces a crash at activation or quit,
+so set `GNUSTEP_CLI_ROOT` to an install used only for these packages;
+`package-linux.sh` refuses a bundled library without a build ID or from
+another compiler than libgnustep-base's.
 
 `packaging/package.manifest.json` describes the package. `package-build.sh`
 and `package-stage.sh` build and stage the app, gstrace, the helper and polkit
