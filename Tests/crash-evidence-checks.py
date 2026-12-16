@@ -7,7 +7,8 @@ truncated path and the backtrace had no symbols (aarch64 CI run 48369201141).
 This builds a crasher under a path over 80 bytes, launches it by its absolute
 path, lets it dump core in its directory and runs crash-evidence.sh on that
 core. The evidence must name the full executable and a symbolized frame, for
-the crashing thread and through `thread apply all`.
+the crashing thread and through `thread apply all`, and the map pressure at
+the crash (the core's PT_LOAD count beside vm.max_map_count and ulimit -v).
 
 Newer gdb (16) reads the full path from the core's file notes itself; the
 runner's gdb 15 printed the cut command line. A `gdb` shim first on PATH cuts
@@ -165,6 +166,9 @@ def main():
             failures.append(label + ': evidence does not name full executable ' + expected)
         if text.count('crash_evidence_fault') < 2:
             failures.append(label + ': missing symbolized crash frames in both backtraces')
+        maps = re.search(r'^maps at the crash: (\d+) \(PT_LOAD headers\); vm\.max_map_count: \S+; ulimit -v: \S+', text, re.M)
+        if not maps or int(maps[1]) < 1:
+            failures.append(label + ': no map-pressure line (PT_LOAD count, vm.max_map_count, ulimit -v)')
     for failure in failures:
         print('FAIL:', failure)
     if failures:
