@@ -12,9 +12,9 @@
 #                          PD_LIBC_SYMBOLS_DIR and PD_LIBC_RUNTIME_DIR to
 #                          $GITHUB_ENV.  Any mismatch exits 1: no fallback.
 #   libc-e2e-ci.sh run     in a private mount namespace (this step only), bind
-#                          the deb13u6 glibc libraries over the runner's, drop
-#                          back to the runner user and run
-#                          Tests/libc-e2e.sh --require.
+#                          the deb13u6 glibc libraries over the runner's from
+#                          one process (libc-bind-exec.py), drop back to the
+#                          runner user and run Tests/libc-e2e.sh --require.
 #
 # Pins, x86_64: packaging/linux/libc-symbols.json (libc6-dbg, the recipe the
 # review record names) and packaging/linux/ci-libc-runtime.json (libc6, CI
@@ -120,30 +120,14 @@ PDEOF
     done
     want=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["buildId"])' "$RUNTIME")
     # sudo drops LD_* even with -E; pass the GNUstep library path explicitly.
+    # One process binds every file and then execs the test (see
+    # libc-bind-exec.py): no program may start with the glibc half-bound.
     sudo -E env "PATH=$PATH" "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" PD_BINDS="$binds" PD_BUILD_ID="$want" \
-      PD_UID="$(id -u)" PD_GID="$(id -g)" PD_MULTIARCH="$MULTIARCH" PD_LOADER="$LOADER" PD_RECIPE="$RECIPE" \
-      unshare --mount --propagation private -- /bin/bash -c '
-        set -eu
-        # Both libc.so.6 and the loader must be bound: an empty or partial
-        # list (another path layout) would leave the runner glibc.
-        n=0 libc=no ldso=no
-        for pair in $PD_BINDS; do
-          mount --bind "${pair%%=*}" "${pair#*=}"; n=$((n + 1))
-          case ${pair%%=*} in */libc.so.6) libc=yes ;; */"$PD_LOADER") ldso=yes ;; esac
-        done
-        if [ $n -lt 2 ] || [ $libc != yes ] || [ $ldso != yes ]; then
-          echo "libc-e2e-ci: bound $n glibc libraries (libc.so.6: $libc, $PD_LOADER: $ldso); both are required" >&2
-          exit 1
-        fi
-        got=$(readelf -n "/lib/$PD_MULTIARCH/libc.so.6" | sed -n "s/.*Build ID: //p")
-        if [ "$got" != "$PD_BUILD_ID" ]; then
-          echo "libc-e2e-ci: after the binds libc.so.6 is build ${got:-unknown}, pinned $PD_BUILD_ID" >&2
-          exit 1
-        fi
-        echo "libc-e2e-ci: bound $n glibc libraries (libc.so.6 and $PD_LOADER among them);" \
-          "libc.so.6 is now build $got (pinned)"
-        exec setpriv --reuid="$PD_UID" --regid="$PD_GID" --init-groups \
-          bash "'"$ROOT"'/Tests/libc-e2e.sh" --tables "$PD_LIBC_SYMBOLS_DIR" --recipe "$PD_RECIPE" --require'
+      PD_MULTIARCH="$MULTIARCH" PD_LOADER="$LOADER" \
+      unshare --mount --propagation private -- \
+      python3 "$ROOT/.github/scripts/libc-bind-exec.py" -- \
+      setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+      bash "$ROOT/Tests/libc-e2e.sh" --tables "$PD_LIBC_SYMBOLS_DIR" --recipe "$RECIPE" --require
     ;;
   *)
     echo "usage: libc-e2e-ci.sh key|stage|run" >&2; exit 2 ;;
