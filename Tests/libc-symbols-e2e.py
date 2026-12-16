@@ -4,7 +4,7 @@
 with gstrace on a host whose libc.so.6 is the table's build.
 
     libc-symbols-e2e.py --gstrace GSTRACE --httpish HTTPISH [--tables DIR]
-                        [--recipe RECIPE] [--require]
+                        [--recipe RECIPE] [--require] [--keep-trace PATH]
 
 With --tables, gstrace reads tables from DIR through GSP_LIBC_SYMBOLS (a
 development tree); without it, from its own walk-up lookup (the packaged
@@ -28,6 +28,10 @@ gstrace in an extracted AppImage, with GSP_LIBC_SYMBOLS unset).
 review record names) selects the build: libc-symbols-arm64.json is the
 CI-pinned aarch64 recipe.  libc.so.6 is read from this machine's multiarch
 directory.
+
+--keep-trace copies the httpish trace, recorded under this libc, to PATH
+(replacing it) once the record succeeds: Tests/libc-e2e.sh's walk-up checks
+read it, since a trace recorded under another libc build has no table.
 
 Exits 77 when this host's libc.so.6 is not the recipe's build (the table
 cannot name it), or readelf is missing; with --require (the CSD image,
@@ -147,6 +151,7 @@ def main():
     parser.add_argument('--tables')
     parser.add_argument('--recipe', default=str(ROOT / 'packaging/linux/libc-symbols.json'))
     parser.add_argument('--require', action='store_true')
+    parser.add_argument('--keep-trace')
     args = parser.parse_args()
     skip = 1 if args.require else 77
     recipe = json.loads(Path(args.recipe).read_text())
@@ -180,6 +185,13 @@ def main():
             print(record.stdout + record.stderr)
             check('httpish recorded', False, 'rc=%d' % record.returncode)
             return 1
+        if args.keep_trace:
+            kept = Path(args.keep_trace)
+            if kept.is_dir():
+                shutil.rmtree(kept)
+            elif kept.exists():
+                kept.unlink()
+            (shutil.copytree if trace.is_dir() else shutil.copy2)(trace, kept)
 
         def read(*report, tables=True):
             env = dict(environment) if tables else dict(environment, GSP_LIBC_SYMBOLS=str(empty))

@@ -15,11 +15,17 @@
 # libc_e2e <tables-dir> [--require]: uses ROOT, OUT, GSTRACE, the caller's
 # pass/fail/skip/check and PD_LIBC_RECIPE (default: the x86_64 recipe).
 libc_e2e() {
-  local tables=$1 require=${2:-} rc walk libc
+  local tables=$1 require=${2:-} rc walk libc trace
   libc=/lib/$(uname -m)-linux-gnu/libc.so.6
   echo "libc-e2e: $libc is build $(readelf -n "$libc" 2>/dev/null | sed -n 's/.*Build ID: //p')"
+  # The walk-up reads the trace the e2e recorded under this libc: the
+  # suite's own httpish.gstrace may come from another libc build (the CI
+  # runner's, before the step binds the pinned one), which has no table.
+  trace="$OUT/libc-e2e-httpish.gstrace"
+  rm -rf "$trace"
   python3 "$ROOT/Tests/libc-symbols-e2e.py" --gstrace "$GSTRACE" --httpish "$OUT/httpish" \
-    --tables "$tables" ${PD_LIBC_RECIPE:+--recipe "$PD_LIBC_RECIPE"} $require >"$OUT/libc-symbols-e2e.log" 2>&1
+    --tables "$tables" ${PD_LIBC_RECIPE:+--recipe "$PD_LIBC_RECIPE"} $require \
+    --keep-trace "$trace" >"$OUT/libc-symbols-e2e.log" 2>&1
   rc=$?
   if [ $rc -eq 0 ]; then
     grep -E '^PASS |checks:' "$OUT/libc-symbols-e2e.log"
@@ -35,7 +41,7 @@ libc_e2e() {
     cp "$GSTRACE" "$walk/usr/runtime/bin/gstrace-bin"
     cp "$GSTRACE" "$walk/usr/app/PerformanceDashboard.app/PerformanceDashboard"
     walk_info() { env -u GSP_LIBC_SYMBOLS LD_LIBRARY_PATH="$ROOT/GSPerformance/obj:${LD_LIBRARY_PATH:-}" \
-                    "$1" info "$OUT/httpish.gstrace" 2>/dev/null | grep -c 'libc\.so\.6: [1-9][0-9]* of [0-9]* named from the packaged table'; }
+                    "$1" info "$trace" 2>/dev/null | grep -c 'libc\.so\.6: [1-9][0-9]* of [0-9]* named from the packaged table'; }
     check "libc symbol table in usr/runtime/share: found from usr/runtime/bin and from usr/app" \
       "[ \$(walk_info '$walk/usr/runtime/bin/gstrace-bin') = 1 ] && [ \$(walk_info '$walk/usr/app/PerformanceDashboard.app/PerformanceDashboard') = 1 ]"
     rm -rf "$walk/usr/runtime/share/gsperformance"
@@ -69,7 +75,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   fail() { FAILED=$((FAILED + 1)); echo "FAIL - $1"; }
   skip() { SKIPPED=$((SKIPPED + 1)); echo "skip - $1"; }
   check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
-  for need in "$GSTRACE" "$OUT/httpish" "$OUT/httpish.gstrace"; do
+  for need in "$GSTRACE" "$OUT/httpish"; do
     [ -e "$need" ] || { echo "libc-e2e: $need is missing; run Tests/run.sh first" >&2; exit 1; }
   done
   libc_e2e "$tables" $require
