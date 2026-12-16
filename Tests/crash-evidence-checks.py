@@ -14,7 +14,7 @@ Newer gdb (16) reads the full path from the core's file notes itself; the
 runner's gdb 15 printed the cut command line. A `gdb` shim first on PATH cuts
 that one line to 80 bytes, as gdb 15 did, and runs the real gdb otherwise.
 
-It needs gdb and cc; readelf is optional. When the host core pattern writes elsewhere,
+It needs gdb and cc (without them it exits 77, a skip); readelf is optional. When the host core pattern writes elsewhere,
 gdb generates a fixture core directly without changing that global pattern.
 The explicit mapping also works when NT_FILE discovery returns nothing.
 Set PD_CRASH_EVIDENCE_GDB_CORE=1 to force GDB core generation regardless of
@@ -42,8 +42,9 @@ int main(void) { crash_evidence_fault(NULL); return 0; }
 
 
 def skip(reason):
+    # 77 tells run.sh this check did not run, so it is counted as a skip.
     print('crash evidence: skipped:', reason)
-    return 0
+    return 77
 
 
 def main():

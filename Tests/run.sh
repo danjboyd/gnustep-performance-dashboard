@@ -174,8 +174,12 @@ if python3 "$ROOT/Tests/stress-record-checks.py"; then
 else
   fail "stress timeout preserves diagnostics and continues both arms"
 fi
-if python3 "$ROOT/Tests/crash-evidence-checks.py"; then
+python3 "$ROOT/Tests/crash-evidence-checks.py" 2>&1 | tee "$OUT/crash-evidence-checks.log"
+rc=${PIPESTATUS[0]}
+if [ $rc -eq 0 ]; then
   pass "crash evidence: a target path over 80 bytes is named and symbolized"
+elif [ $rc -eq 77 ]; then
+  skip "crash evidence: $(sed -n 's/^crash evidence: skipped: //p' "$OUT/crash-evidence-checks.log" | tail -1)"
 else
   fail "crash evidence: a long target path loses its executable (see above)"
 fi
