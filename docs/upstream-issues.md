@@ -116,6 +116,17 @@ then calls `mmap()` with that length, which fails with EINVAL.
 
 Workaround: `GSPTrace` maps event streams with `mmap()` itself.
 
+## Fixed upstream: libs-base raised reading a file truncated mid-read
+
+Reading a file that another thread truncates mid-read raised
+NSMallocException ("Default zone has run out of memory") on libs-base
+before b00e5aa28 (getContentsOfFile shrinks its buffer with a realloc to 0,
+which default_realloc treated as an allocation failure); fixed on master
+since base-1_32_0 (NSZoneRealloc calls realloc directly for the default
+zone). Our SDK pin (d898f703) predates the fix. Nothing to report upstream;
+the httpish fixture no longer shares files between workers (v0.1.16
+candidate 2d).
+
 ## Lead: quitting under the Sombre theme recurses until the stack overflows
 
 **Status:** explained 2026-10-17: the pool-list lead above. Built without
