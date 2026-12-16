@@ -79,10 +79,16 @@ clang $OBJCFLAGS -g -O0 -Wl,--export-dynamic "$ROOT/Tests/fixtures/method-race.m
   $(gnustep-config --base-libs) -ldl || exit 1
 clang $OBJCFLAGS -g -O0 -shared -fPIC "$ROOT/Tests/fixtures/method-category.m" \
   -o "$OUT/method-category.so" $(gnustep-config --base-libs) || exit 1
+clang $OBJCFLAGS -g -O0 -shared -fPIC "$ROOT/Tests/fixtures/method-unload.m" \
+  -o "$OUT/method-unload.so" $(gnustep-config --base-libs) || exit 1
 cc -std=gnu11 -Wall -Wextra -Werror -I"$ROOT/Runtime" \
   "$ROOT/Tests/fixtures/selector-section.c" -o "$OUT/selector-section" || exit 1
-cc -std=gnu11 -Wall -Wextra -Werror -I"$ROOT/Runtime" \
+cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I"$ROOT/Runtime" \
   "$ROOT/Tests/fixtures/objc-ranges.c" -o "$OUT/objc-ranges" || exit 1
+cc -std=gnu11 -Wall -Wextra -Werror -shared -fPIC \
+  "$ROOT/Tests/fixtures/objc-reindex-lib.c" -o "$OUT/objc-reindex-lib.so" || exit 1
+cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I"$ROOT/Runtime" \
+  "$ROOT/Tests/fixtures/objc-reindex.c" -o "$OUT/objc-reindex" -ldl || exit 1
 clang $OBJCFLAGS -g -O1 -fno-omit-frame-pointer "$ROOT/Tests/fixtures/condpool.m" -o "$OUT/condpool" \
   $(gnustep-config --base-libs) || exit 1
 clang $OBJCFLAGS -O0 "$ROOT/docs/upstream-issues/jpeg_probe_leak.m" \
@@ -917,6 +923,8 @@ check "objcwork: -[Worker crunch:] is the top function" "first_row '$OUT/objcwor
 echo "== Method dump while a method list changes"
 check "selector metadata reader refuses truncated and malformed ELF" "'$OUT/selector-section'"
 check "indexed image lookup preserves overlapping and adjacent range semantics" "'$OUT/objc-ranges'"
+check "image ranges re-index after a dlclose: epoch bump, segments dropped, old address not an image" \
+  "'$OUT/objc-reindex' '$OUT/objc-reindex-lib.so'"
 cp "$OUT/method-category.so" "$OUT/method-unavailable.so" || exit 1
 for mode in stale badnext imagenext category unavailable; do
   category_image="$OUT/method-category.so"
@@ -931,7 +939,14 @@ check "method dump still names compiled methods" \
 check "a stale next pointer skips the class and says so" \
   "grep -E -q 'Method names: [1-9][0-9]* class method tables changed while they were read' '$OUT/method-race-badnext.txt'"
 
-check "heap next into image data is rejected without a phantom; cross-image category retained" \
+# A library is unloaded from inside the dump, while the writer holds its
+# ranges and one of its method names (the fixture's sel_getName does it).
+record method-race-unload --instrument time-profiler --launch "$OUT/method-race" unload "$OUT/method-unload.so"
+"$GSTRACE" info "$OUT/method-race-unload.gstrace" >"$OUT/method-race-unload.txt" 2>&1
+check "method dump survives a library unloaded while the dump reads it" \
+  "grep -q 'unloaded during the dump: yes' '$OUT/method-race-unload.log' && grep -q 'method-race unload done' '$OUT/method-race-unload.log' && grep -q 'finished cleanly: yes' '$OUT/method-race-unload.txt'"
+
+check "heap next into image data is rejected without a phantom; cross-image category retained; unloaded class counted" \
   "python3 '$ROOT/Tests/method-dump-checks.py' '$OUT'"
 
 echo "== File Activity and Network"

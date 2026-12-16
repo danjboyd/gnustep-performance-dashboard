@@ -1,11 +1,17 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* Writer-only range index. Preserve the original rotating linear scan's
-   selection order even when loaded segments overlap. */
+   selection order even when loaded segments overlap.  The index is a
+   snapshot of the loader's image set, tagged with the loader's epoch: a
+   dlclose after the snapshot leaves ranges for memory that may be gone, so
+   callers compare epochs and read image memory only through copies that
+   fail instead of faulting. */
 #ifndef GSP_OBJC_RANGES_H
 #define GSP_OBJC_RANGES_H
+#include <link.h>          /* dl_iterate_phdr: needs _GNU_SOURCE */
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include <string.h>
 
 typedef struct
 {
@@ -14,6 +20,74 @@ typedef struct
   bool exec, readable;
   void *image;
 } gsp_objc_image_range;
+
+/* dl_iterate_phdr's counters: every dlopen and dlclose that maps or unmaps
+   an object bumps one of them, and every callback reports both. */
+typedef struct { uint64_t adds, subs; } gsp_objc_loader_epoch;
+
+static inline int
+objc_read_loader_epoch(struct dl_phdr_info *info, size_t size, void *context)
+{
+  (void)size;
+  *(gsp_objc_loader_epoch *)context
+    = (gsp_objc_loader_epoch){ info->dlpi_adds, info->dlpi_subs };
+  return 1;
+}
+
+/* One loader-lock round trip: the first callback carries the counters. */
+static inline gsp_objc_loader_epoch
+objc_loader_epoch_now(void)
+{
+  gsp_objc_loader_epoch epoch = { 0, 0 };
+  dl_iterate_phdr(objc_read_loader_epoch, &epoch);
+  return epoch;
+}
+
+static inline bool
+objc_loader_epoch_equal(gsp_objc_loader_epoch a, gsp_objc_loader_epoch b)
+{
+  return a.adds == b.adds && a.subs == b.subs;
+}
+
+/* Appends the PT_LOAD segments of one loaded object, growing *ranges with
+   map/unmap (agent memory in the agent, malloc in the tests).  False when
+   storage could not grow; the caller then treats the index as incomplete. */
+static inline bool
+objc_append_image_ranges(const struct dl_phdr_info *info, void *image,
+                         gsp_objc_image_range **ranges, size_t *used,
+                         size_t *cap, void *(*map)(size_t),
+                         void (*unmap)(void *, size_t))
+{
+  for (int i = 0; i < info->dlpi_phnum; i++)
+    {
+      const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+      if (ph->p_type != PT_LOAD || ph->p_memsz == 0
+          || ph->p_vaddr > UINTPTR_MAX - info->dlpi_addr
+          || ph->p_memsz > UINTPTR_MAX - (info->dlpi_addr + ph->p_vaddr))
+        continue;
+      if (*used == *cap)
+        {
+          size_t ncap = *cap ? *cap * 2 : 256;
+          gsp_objc_image_range *n = map(ncap * sizeof(*n));
+          if (n == NULL)
+            return false;
+          if (*ranges)
+            {
+              memcpy(n, *ranges, *used * sizeof(*n));
+              unmap(*ranges, *cap * sizeof(*n));
+            }
+          *ranges = n;
+          *cap = ncap;
+        }
+      uintptr_t lo = info->dlpi_addr + ph->p_vaddr;
+      size_t index = (*used)++;
+      (*ranges)[index] = (gsp_objc_image_range){ .lo = lo,
+        .hi = lo + ph->p_memsz, .exec = (ph->p_flags & PF_X) != 0,
+        .readable = (ph->p_flags & PF_R) != 0, .image = image,
+        .ordinal = index };
+    }
+  return true;
+}
 
 static bool
 objc_range_contains(const gsp_objc_image_range *range, uintptr_t p, size_t size)

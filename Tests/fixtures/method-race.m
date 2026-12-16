@@ -11,6 +11,13 @@
                            selector are stale pointers (what the writer
                            read when httpish crashed)
      method-race badnext   the list's next pointer is stale and unmapped
+     method-race unload LIB
+                           LIB (method-unload.so) is loaded, and unloaded
+                           from inside the dump: this file's sel_getName,
+                           which the agent's writer calls by name, dlcloses
+                           LIB when asked for a name that lives in LIB, so
+                           the agent goes on holding that name and LIB's
+                           ranges.  Deterministic: no sleep decides when.
 
    Uses libobjc2's gnustep-2.x layout (class.h, method.h).  */
 
@@ -22,6 +29,10 @@
 #include <string.h>
 #include <dlfcn.h>
 #include <unistd.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <limits.h>
 
 struct fixture_method { void *imp; void *selector; const char *types; };
 struct fixture_list
@@ -41,6 +52,63 @@ static const struct fixture_list image_garbage = {
   NULL, 1, sizeof(struct fixture_method),
   {{ (void *)phantom_method, stale_words, "v16@0:8" }}
 };
+
+/* unload mode */
+static void *unload_handle;
+static const char *unload_path;
+static uintptr_t unload_lo, unload_hi;
+static atomic_int unload_armed, unload_ready, unload_done;
+static pthread_t main_thread;
+
+/* LIB's mapped span, from /proc/self/maps; false when nothing is mapped. */
+static bool
+mapped_span(const char *path, uintptr_t *lo, uintptr_t *hi)
+{
+  FILE *maps = fopen("/proc/self/maps", "r");
+  char line[4096];
+  bool found = false;
+  if (maps == NULL)
+    return false;
+  while (fgets(line, sizeof(line), maps))
+    {
+      unsigned long a, b;
+      char *name = strchr(line, '/');
+      if (name == NULL || sscanf(line, "%lx-%lx", &a, &b) != 2)
+        continue;
+      name[strcspn(name, "\n")] = 0;
+      if (strcmp(name, path) != 0)
+        continue;
+      if (!found || a < *lo) *lo = a;
+      if (!found || b > *hi) *hi = b;
+      found = true;
+    }
+  fclose(maps);
+  return found;
+}
+
+const char *
+sel_getName(SEL selector)
+{
+  static const char *(*real)(SEL);
+  if (real == NULL)
+    real = (const char *(*)(SEL))dlsym(RTLD_NEXT, "sel_getName");
+  const char *name = real(selector);
+  uintptr_t p = (uintptr_t)name;
+  if (!atomic_load(&unload_armed) || pthread_equal(pthread_self(), main_thread))
+    return name;
+  /* Armed before the dlopen, so a dump that starts before main has LIB's
+     span waits for it here instead of naming LIB's methods unseen.  */
+  for (int i = 0; i < 2000 && !atomic_load(&unload_ready); i++)
+    usleep(1000);
+  if (atomic_load(&unload_ready) && p >= unload_lo && p < unload_hi
+      && atomic_exchange(&unload_armed, 0))
+    {
+      uintptr_t lo, hi;
+      int closed = dlclose(unload_handle);
+      atomic_store(&unload_done, closed == 0 && !mapped_span(unload_path, &lo, &hi) ? 1 : 2);
+    }
+  return name;
+}
 
 @interface RaceTarget : NSObject
 - (double) spin: (int)n;
@@ -63,6 +131,29 @@ main(int argc, char **argv)
     {
       const char *mode = argc > 1 ? argv[1] : "stale";
       BOOL unavailable = strcmp(mode, "unavailable") == 0;
+      main_thread = pthread_self();
+      if (strcmp(mode, "unload") == 0)
+        {
+          char resolved[PATH_MAX];
+          if (argc < 3 || realpath(argv[2], resolved) == NULL)
+            { fprintf(stderr, "unload library not found\n"); return 1; }
+          unload_path = strdup(resolved);
+          atomic_store(&unload_armed, 1);
+          if ((unload_handle = dlopen(resolved, RTLD_NOW | RTLD_LOCAL)) == NULL
+              || !mapped_span(resolved, &unload_lo, &unload_hi))
+            { fprintf(stderr, "unload library load failed: %s\n", dlerror()); return 1; }
+          atomic_store(&unload_ready, 1);
+          /* The class count changed, so the next poll dumps; wait for it to
+             reach the library's names.  */
+          for (int i = 0; i < 100 && atomic_load(&unload_done) == 0; i++)
+            [NSThread sleepForTimeInterval: 0.05];
+          int done = atomic_load(&unload_done);
+          printf("unloaded during the dump: %s\n",
+                 done == 1 ? "yes" : done == 2 ? "closed but still mapped" : "no");
+          [NSThread sleepForTimeInterval: 1.5];
+          printf("method-race %s done\n", mode);
+          return 0;
+        }
       if (unavailable)
         [NSThread sleepForTimeInterval: 1.2];
       if ((strcmp(mode, "category") == 0 || unavailable)

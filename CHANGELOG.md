@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The method dump survives a library unloaded while it runs: image memory
+  is copied with `process_vm_readv` instead of read directly, so a class
+  whose image a `dlclose` removed is skipped and counted, and a dump that
+  sees the loader's image set change stops and leaves the rest to the next
+  dump, which re-indexes. Previously this could crash the target.
+
 ## 0.1.15
 
 - Hang analysis recognizes direct win32u message waits as idle when their stack includes the Windows GNUstep run loop.

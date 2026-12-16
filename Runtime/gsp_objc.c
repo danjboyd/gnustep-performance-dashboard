@@ -303,6 +303,14 @@ GSLogZombie(id obj, SEL sel)
    walk of that class and is counted, never guessed past.  Classes outside
    images (objc_allocateClassPair, which can also be disposed) are skipped.
 
+   The image ranges are a snapshot, and a dlclose on another thread can
+   unmap an image after it.  So image memory (class words, method lists,
+   selector entries, names) is only ever copied with process_vm_readv, which
+   fails with EFAULT on an unmapped page; a failed copy skips that class and
+   is counted.  Before each class the dump compares the loader's epoch with
+   the snapshot's and, on a change, stops: the next dump re-indexes and
+   reads the classes that were left.
+
    Other runtimes (GCC's libobjc takes its runtime lock in class_addMethod
    and class_copyMethodList) keep the runtime-function path.  */
 
@@ -316,6 +324,11 @@ struct objc2_method_list
   size_t size;
   /* struct objc2_method methods[count], each `size` bytes */
 };
+#define OBJC2_CLASS_SUPER_OFFSET 0x08   /* isa, super_class, name, */
+#define OBJC2_CLASS_NAME_OFFSET 0x10    /* version, info */
+#define OBJC2_CLASS_INFO_OFFSET 0x20
+#define OBJC2_CLASS_FLAG_HIDDEN (1ul << 12)  /* objc_class_flag_hidden_class */
+#define OBJC2_MAX_HIDDEN 8
 #define OBJC2_CLASS_METHODS_OFFSET 0x38
 #define OBJC2_MAX_METHODS 65536
 #define OBJC2_MAX_LISTS 4096
@@ -341,6 +354,9 @@ static bool copy_self(void *, const void *, size_t);
 static image_range *ranges;
 static size_t ranges_used, ranges_cap, range_hint, range_sorted_hint;
 static uint64_t classes_skipped, classes_outside_images;
+/* Dumps stopped because the loader's image set changed under them, and the
+   classes the latest dump left unread for that reason. */
+static uint64_t dumps_cut_short, classes_left_by_last_dump;
 static bool readv_unavailable;
 
 /* Loader callbacks and all selector discovery run only on the writer. */
@@ -426,34 +442,8 @@ collect_ranges(struct dl_phdr_info *info, size_t size, void *opaque)
 {
   (void)size; (void)opaque;
   selector_image *image = selector_image_for(info);
-  for (int i = 0; i < info->dlpi_phnum; i++)
-    {
-      const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
-      if (ph->p_type != PT_LOAD || ph->p_memsz == 0
-          || ph->p_vaddr > UINTPTR_MAX - info->dlpi_addr
-          || ph->p_memsz > UINTPTR_MAX - (info->dlpi_addr + ph->p_vaddr))
-        continue;
-      if (ranges_used == ranges_cap)
-        {
-          size_t ncap = ranges_cap ? ranges_cap * 2 : 256;
-          image_range *n = gsp_map(ncap * sizeof(*n));
-          if (n == NULL)
-            return 1;
-          if (ranges)
-            {
-              memcpy(n, ranges, ranges_used * sizeof(*n));
-              gsp_unmap(ranges, ranges_cap * sizeof(*n));
-            }
-          ranges = n;
-          ranges_cap = ncap;
-        }
-      uintptr_t lo = info->dlpi_addr + ph->p_vaddr;
-      size_t index = ranges_used++;
-      ranges[index] = (image_range){ .lo = lo, .hi = lo + ph->p_memsz,
-        .exec = (ph->p_flags & PF_X) != 0, .readable = (ph->p_flags & PF_R) != 0,
-        .image = image, .ordinal = index };
-    }
-  return 0;
+  return objc_append_image_ranges(info, image, &ranges, &ranges_used,
+                                  &ranges_cap, gsp_map, gsp_unmap) ? 0 : 1;
 }
 
 /* The image segment holding [p, p + size), or NULL.  */
@@ -530,20 +520,24 @@ was_dumped(uint64_t imp)
 }
 
 /* An image string is bounded by the same loaded segment snapshot as its
-   compiler metadata. Only names outside images need a fault-safe copy. */
+   compiler metadata.  It is copied, not read: the image may have been
+   unloaded since the snapshot.  A NULL dest only checks the string. */
 static bool
 image_name(char *dest, const char *source, size_t capacity, bool allow_heap)
 {
+  char scratch[1024];
+  if (dest == NULL)
+    {
+      dest = scratch;
+      if (capacity > sizeof(scratch)) capacity = sizeof(scratch);
+    }
   const image_range *range = image_range_of((uintptr_t)source, 1);
   if (range == NULL)
     return allow_heap && source && copy_name(dest, source, capacity);
   if (!objc_range_readable(range)) return false;
   size_t limit = range->hi - (uintptr_t)source;
   if (limit > capacity) limit = capacity;
-  size_t length = strnlen(source, limit);
-  if (length == limit) return false;
-  if (dest) memcpy(dest, source, length + 1);
-  return true;
+  return copy_name(dest, source, limit);
 }
 
 static bool
@@ -564,7 +558,8 @@ compiled_selector_name(void *selector, void *imp, char *name, size_t capacity)
   /* The loader registers this compiler entry before exposing its class;
      membership, not a plausible pair of arbitrary words, permits this read. */
   struct { uintptr_t index; const char *types; } registered;
-  memcpy(&registered, selector, sizeof(registered));
+  if (!copy_self(&registered, selector, sizeof(registered)))
+    return false;
   /* libobjc2 reserves its first 65536 slots and its lookup takes uint32_t. */
   if (registered.index < 65536 || registered.index > UINT32_MAX)
     return false;
@@ -600,10 +595,23 @@ dump_class_objc2(Class cls, char prefix)
       classes_outside_images++;
       return;
     }
-  const char *cname = p_class_getName(cls);
-  struct objc2_method_list *list = __atomic_load_n(
-    (struct objc2_method_list **)((char *)cls + OBJC2_CLASS_METHODS_OFFSET),
-    __ATOMIC_ACQUIRE);
+  /* class_getName would read the class directly; copy its name instead. */
+  char cname_buffer[512];
+  const char *cname = NULL, *name_pointer = NULL;
+  if (copy_self(&name_pointer, (char *)cls + OBJC2_CLASS_NAME_OFFSET,
+                sizeof(name_pointer))
+      && image_name(cname_buffer, name_pointer, sizeof(cname_buffer), true))
+    cname = cname_buffer;
+  /* The head is copied twice and must agree, then an acquire fence pairs
+     with the runtime's release store of a new list, as the atomic load
+     did: a torn or moving word fails here or in the checks below.  */
+  struct objc2_method_list *list, *list_again;
+  if (!copy_self(&list, (char *)cls + OBJC2_CLASS_METHODS_OFFSET, sizeof(list))
+      || !copy_self(&list_again, (char *)cls + OBJC2_CLASS_METHODS_OFFSET,
+                    sizeof(list_again))
+      || list != list_again)
+    goto skip;
+  __atomic_thread_fence(__ATOMIC_ACQUIRE);
 
   bool rejected = false;
   for (int lists = 0; list != NULL; lists++)
@@ -624,15 +632,22 @@ dump_class_objc2(Class cls, char prefix)
           list = h.next;
           continue;
         }
-      if (!objc_range_readable(list_range)) goto skip;
-      h = *list;
+      if (!objc_range_readable(list_range) || !copy_self(&h, list, sizeof(h)))
+        goto skip;
       if (!list_header_ok(&h)
           || !in_readable_image(list, sizeof(h) + (size_t)h.count * h.size))
         goto skip;
       const struct objc2_method *m = (const void *)(list + 1);
+      struct objc2_method chunk[64];
       for (int i = 0; i < h.count; i++)
         {
-          struct objc2_method method = m[i];
+          if (i % 64 == 0)
+            {
+              size_t n = (size_t)(h.count - i) < 64 ? (size_t)(h.count - i) : 64;
+              if (!copy_self(chunk, m + i, n * sizeof(*chunk)))
+                goto skip;
+            }
+          struct objc2_method method = chunk[i % 64];
           const image_range *code = image_range_of((uintptr_t)method.imp, 1);
           /* A compiled method's IMP is code and its selector was
              registered when the image loaded.  */
@@ -674,17 +689,8 @@ dump_class(Class cls, char prefix)
   free(list);
 }
 
-typedef struct { uint64_t adds, subs; } objc_loader_epoch;
-static objc_loader_epoch range_epoch;
+static gsp_objc_loader_epoch range_epoch;
 static bool range_epoch_valid;
-
-static int
-objc_read_loader_epoch(struct dl_phdr_info *info, size_t size, void *context)
-{
-  (void)size;
-  *(objc_loader_epoch *)context = (objc_loader_epoch){ info->dlpi_adds, info->dlpi_subs };
-  return 1;
-}
 
 /* Rebuild and sort only when the loader's image set changed, not for each
    class update, final dump, or address query. Failed collections are retried
@@ -692,15 +698,40 @@ objc_read_loader_epoch(struct dl_phdr_info *info, size_t size, void *context)
 static void
 refresh_objc_ranges(void)
 {
-  objc_loader_epoch epoch = { 0, 0 };
-  dl_iterate_phdr(objc_read_loader_epoch, &epoch);
-  if (range_epoch_valid && epoch.adds == range_epoch.adds && epoch.subs == range_epoch.subs)
+  gsp_objc_loader_epoch epoch = objc_loader_epoch_now();
+  if (range_epoch_valid && objc_loader_epoch_equal(epoch, range_epoch))
     return;
   ranges_used = 0;
   int result = dl_iterate_phdr(collect_ranges, NULL);
   objc_sort_ranges(ranges, ranges_used, &range_hint, &range_sorted_hint);
   range_epoch = epoch;
   range_epoch_valid = result == 0 && ranges_used != 0;
+}
+
+/* The metaclass, as libobjc2's object_getClass finds it, but from copies:
+   start at the class's isa and, while that class carries the hidden-class
+   flag (associated objects on the class object insert one), step to its
+   super_class.  Only a metaclass inside a loaded image is returned; a
+   failed copy or a chain longer than OBJC2_MAX_HIDDEN gives NULL.  */
+static Class
+objc2_metaclass(Class cls)
+{
+  Class isa = NULL;
+  if (!copy_self(&isa, cls, sizeof(isa)))
+    return NULL;
+  for (int step = 0; isa != NULL; step++)
+    {
+      unsigned long info;
+      if (step > OBJC2_MAX_HIDDEN
+          || !copy_self(&info, (char *)isa + OBJC2_CLASS_INFO_OFFSET, sizeof(info)))
+        return NULL;
+      if (!(info & OBJC2_CLASS_FLAG_HIDDEN))
+        break;
+      if (!copy_self(&isa, (char *)isa + OBJC2_CLASS_SUPER_OFFSET, sizeof(isa)))
+        return NULL;
+    }
+  return in_readable_image(isa, OBJC2_CLASS_METHODS_OFFSET + sizeof(void *))
+    ? isa : NULL;
 }
 
 void
@@ -710,6 +741,7 @@ gsp_objc_dump_methods(void)
   Class *classes;
   size_t bytes;
 
+  classes_left_by_last_dump = 0;
   if (dlsym(RTLD_DEFAULT, "objc_getClassList") == NULL || !resolve_runtime())
     return;
   /* __objc_load is libobjc2's loader for the gnustep-2.x ABI.  */
@@ -732,15 +764,25 @@ gsp_objc_dump_methods(void)
     {
       if (objc2)
         {
+          /* A dlopen or dlclose since the snapshot: stop, and let the next
+             dump (the final one at the latest) re-index and finish.  */
+          if (!objc_loader_epoch_equal(objc_loader_epoch_now(), range_epoch))
+            {
+              dumps_cut_short++;
+              classes_left_by_last_dump = (uint64_t)(count - i);
+              break;
+            }
           if (!in_readable_image(classes[i], OBJC2_CLASS_METHODS_OFFSET + sizeof(void *)))
             {
               classes_outside_images++;
               continue;
             }
           dump_class_objc2(classes[i], '-');
-          Class meta = p_object_getClass(classes[i]);
+          Class meta = objc2_metaclass(classes[i]);
           if (meta)
             dump_class_objc2(meta, '+');
+          else
+            classes_outside_images++;
           continue;
         }
       dump_class(classes[i], '-');
@@ -766,6 +808,18 @@ gsp_objc_emit_stats(void)
           gsp_writer_emit(GSP_REC_DIAGNOSTIC, GSP_DIAGNOSTIC_METHOD_DUMP_PARTIAL,
             gsp_now(), 0, unavailable, strnlen(unavailable, sizeof(unavailable) - 1) + 1, NULL, 0);
       }
+  if (classes_left_by_last_dump)
+    {
+      char cut[256];
+      int n = snprintf(cut, sizeof(cut),
+        "Method names: a library was loaded or unloaded during the final "
+        "method dump; %llu classes were not read (%llu dumps cut short).",
+        (unsigned long long)classes_left_by_last_dump,
+        (unsigned long long)dumps_cut_short);
+      if (n > 0)
+        gsp_writer_emit(GSP_REC_DIAGNOSTIC, GSP_DIAGNOSTIC_METHOD_DUMP_PARTIAL,
+          gsp_now(), 0, cut, strnlen(cut, sizeof(cut) - 1) + 1, NULL, 0);
+    }
   if (classes_skipped == 0)
     return;
   char message[256];
