@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Local packages refuse a bundled GNUstep library that was rebuilt or
+  replaced outside the gnustep-cli toolchain: `package-linux.sh` now
+  requires a build ID on libgnustep-base, libgnustep-gui, libobjc,
+  libdispatch and the libs-back bundle, and the same compiler in each one's
+  `.comment` as in libgnustep-base, and names the file otherwise. A
+  replaced libgnustep-gui was the cause of the crash under Sombre seen on
+  locally built AppImages.
+
 - The method dump survives a library unloaded while it runs: image memory
   is copied with `process_vm_readv` instead of read directly, so a class
   whose image a `dlclose` removed is skipped and counted, and a dump that

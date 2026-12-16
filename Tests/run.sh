@@ -216,6 +216,12 @@ if [ "$(uname -s)" = Linux ]; then
   else
     fail "CSD harness contracts"
   fi
+  echo "== Bundled GNUstep library toolchain check"
+  if bash "$ROOT/Tests/runtime-libs-checks.sh" "$OUT"; then
+    pass "bundled GNUstep libraries: missing build ID, another compiler and a missing library are refused by name"
+  else
+    fail "bundled GNUstep library toolchain check"
+  fi
   echo "== Static custom CSD packaging gates"
   if python3 "$ROOT/Tests/csd-package-checks.py"; then
     pass "custom CSD inputs and static payload gates"
