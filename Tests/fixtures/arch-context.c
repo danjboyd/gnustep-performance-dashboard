@@ -7,8 +7,19 @@
 #include <sys/auxv.h>
 #endif
 #include <assert.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+
+/* Which normal-context (hook) unwinder this build should use.  AArch64, and
+   x86_64 built with GSP_TEST_HERE_FP, must walk frame pointers only; plain
+   x86_64 must still pick libunwind when it is loaded.  This is the test's
+   expectation, independent of how gsp_unwind.c spells its own policy.  */
+#if defined(__aarch64__) || defined(GSP_TEST_HERE_FP)
+#define EXPECT_HERE_FP 1
+#else
+#define EXPECT_HERE_FP 0
+#endif
 
 /* Link the actual walker in this fixture, without the preload constructor. */
 static char last_diagnostic[160];
@@ -128,6 +139,185 @@ check_invalid_ip_fallback(void)
 #endif
 }
 
+/* Allocation, I/O and refcount hooks unwind with gsp_unwind_here.  A trap
+   stands in for libunwind's unw_backtrace: on the frame-pointer policy it
+   must never be called, with or without known stack bounds.  */
+static unsigned trap_backtrace_calls;
+static int
+trap_backtrace(void **buffer, int size)
+{
+  (void)buffer; (void)size;
+  trap_backtrace_calls++;
+  return 0;
+}
+
+static uint64_t here_frames[GSP_MAX_FRAMES];
+
+__attribute__((noinline)) static unsigned
+here_leaf(gsp_thread *t, unsigned max)
+{
+  unsigned n = gsp_unwind_here(t, here_frames, max);
+  __asm__ volatile ("" ::: "memory");   /* keep the call out of tail position */
+  return n;
+}
+
+__attribute__((noinline)) static unsigned
+here_caller(gsp_thread *t, unsigned max)
+{
+  unsigned n = here_leaf(t, max);
+  __asm__ volatile ("" ::: "memory");
+  return n;
+}
+
+static bool
+frames_reach(unsigned n, uintptr_t function)
+{
+  /* A return address into the function: after its entry, within 512 bytes
+     (here_caller is a few instructions at -O0 and -O2).  */
+  for (unsigned i = 0; i < n; i++)
+    if (here_frames[i] > function && here_frames[i] - function < 512)
+      return true;
+  return false;
+}
+
+static void
+check_here_policy(void)
+{
+  pthread_attr_t attr;
+  void *base;
+  size_t size;
+  gsp_thread thread = { 0 };
+#if EXPECT_HERE_FP
+  gsp_thread unbounded = { 0 };
+#endif
+  unsigned n;
+  uint64_t invalid_before = atomic_load(&invalid_ip_fallbacks);
+  uint64_t allocator_before = atomic_load(&allocator_fallbacks);
+
+  assert(pthread_getattr_np(pthread_self(), &attr) == 0);
+  assert(pthread_attr_getstack(&attr, &base, &size) == 0);
+  pthread_attr_destroy(&attr);
+  thread.stack_lo = (uintptr_t)base;
+  __atomic_store_n(&thread.stack_hi, (uintptr_t)base + size, __ATOMIC_RELEASE);
+  /* No agent range: nothing is trimmed as the agent's own frames.  */
+  gsp_agent_text_lo = gsp_agent_text_hi = 0;
+  have_libunwind = true;
+  unw_backtrace_fn = trap_backtrace;
+  trap_backtrace_calls = 0;
+
+  n = here_caller(&thread, 16);
+#if EXPECT_HERE_FP
+  if (trap_backtrace_calls != 0 || n < 2 || !frames_reach(n, (uintptr_t)here_caller))
+    fprintf(stderr, "here policy (frame pointers): libunwind calls=%u frames=%u"
+            " reaches here_caller=%d\n", trap_backtrace_calls, n,
+            frames_reach(n, (uintptr_t)here_caller));
+  assert(trap_backtrace_calls == 0);
+  assert(n >= 2 && frames_reach(n, (uintptr_t)here_caller));
+  /* The depth clamp and max == 0.  */
+  assert(here_caller(&thread, 1) == 1);
+  assert(here_caller(&thread, 0) == 0);
+  /* Unknown bounds fail closed: no speculative window above sp, at most the
+     hook's own return address, and still no libunwind.  */
+  n = here_caller(&unbounded, 16);
+  if (n > 1 || trap_backtrace_calls != 0)
+    fprintf(stderr, "here policy, unknown bounds: frames=%u libunwind calls=%u\n",
+            n, trap_backtrace_calls);
+  assert(n <= 1);
+  n = here_caller(NULL, 16);
+  if (n > 1 || trap_backtrace_calls != 0)
+    fprintf(stderr, "here policy, no thread: frames=%u libunwind calls=%u\n",
+            n, trap_backtrace_calls);
+  assert(n <= 1);
+  assert(trap_backtrace_calls == 0);
+  /* The signal policy's counters are untouched by hook stacks.  */
+  if (atomic_load(&allocator_fallbacks) != allocator_before
+      || atomic_load(&invalid_ip_fallbacks) != invalid_before)
+    fprintf(stderr, "here policy counters: allocator %llu -> %llu, invalid-IP %llu -> %llu\n",
+            (unsigned long long)allocator_before, (unsigned long long)atomic_load(&allocator_fallbacks),
+            (unsigned long long)invalid_before, (unsigned long long)atomic_load(&invalid_ip_fallbacks));
+  assert(atomic_load(&allocator_fallbacks) == allocator_before);
+  assert(atomic_load(&invalid_ip_fallbacks) == invalid_before);
+  printf("hook stack counters: allocator fallbacks %llu -> %llu, invalid-IP fallbacks %llu -> %llu\n",
+         (unsigned long long)allocator_before, (unsigned long long)atomic_load(&allocator_fallbacks),
+         (unsigned long long)invalid_before, (unsigned long long)atomic_load(&invalid_ip_fallbacks));
+  /* Leading agent frames are trimmed, then frame 0 is the call itself: make
+     here_leaf's return address the "agent" and the first kept frame is the
+     next caller's return address minus one.  */
+  {
+    uint64_t plain[GSP_MAX_FRAMES];
+    unsigned m = here_caller(&thread, 16);
+    assert(m >= 3);
+    memcpy(plain, here_frames, sizeof(plain));
+    gsp_agent_text_lo = (uintptr_t)plain[0];        /* frame 0 was ret - 1 */
+    gsp_agent_text_hi = (uintptr_t)plain[0] + 2;
+    unsigned trimmed = here_caller(&thread, 16);
+    if (trimmed != m - 1 || here_frames[0] != plain[1] - 1)
+      fprintf(stderr, "here policy, agent trim: %u -> %u frames, frame0 %#llx, next %#llx\n",
+              m, trimmed, (unsigned long long)here_frames[0], (unsigned long long)plain[1]);
+    assert(trimmed == m - 1 && here_frames[0] == plain[1] - 1);
+    gsp_agent_text_lo = gsp_agent_text_hi = 0;
+  }
+  puts("PASS hook stacks walk frame pointers: libunwind never called, depth"
+       " clamp, unknown bounds and no thread fail closed");
+#else
+  /* x86_64: a loaded libunwind is still the hook unwinder.  The trap returns
+     no frames, so the frame-pointer walk fills in; the call itself is the
+     point.  */
+  if (trap_backtrace_calls != 1)
+    fprintf(stderr, "here policy (libunwind): calls=%u\n", trap_backtrace_calls);
+  assert(trap_backtrace_calls == 1);
+  assert(n >= 2 && frames_reach(n, (uintptr_t)here_caller));
+  assert(atomic_load(&allocator_fallbacks) == allocator_before);
+  assert(atomic_load(&invalid_ip_fallbacks) == invalid_before);
+  printf("hook stack counters: allocator fallbacks %llu -> %llu, invalid-IP fallbacks %llu -> %llu\n",
+         (unsigned long long)allocator_before, (unsigned long long)atomic_load(&allocator_fallbacks),
+         (unsigned long long)invalid_before, (unsigned long long)atomic_load(&invalid_ip_fallbacks));
+  puts("PASS x86_64 hook stacks still select libunwind when it is loaded");
+#endif
+  have_libunwind = false;
+  unw_backtrace_fn = NULL;
+}
+
+/* The chain checks the hook walk relies on, on synthetic records: a
+   misaligned or out-of-bounds record, a record too close to the top to hold
+   two words, a cycle and a backward link all stop the walk.  */
+static void
+check_chain_refusals(void)
+{
+  uintptr_t stack[16] __attribute__((aligned(16))) = { 0 };
+  gsp_thread t = { 0 };
+  uint64_t frames[8];
+  uintptr_t base = (uintptr_t)stack;
+
+  t.stack_lo = base;
+  t.stack_hi = base + sizeof(stack);
+  /* Two good records, then a cycle back to the second.  */
+  stack[0] = base + 4 * sizeof(uintptr_t); stack[1] = 0x12345000;
+  stack[4] = base + 4 * sizeof(uintptr_t); stack[5] = 0x12346000;
+  assert(walk_chain(&t, base, base, frames, 0, 8) == 2);
+  assert(frames[0] == 0x12345000 && frames[1] == 0x12346000);
+  /* A backward link stops after its record.  */
+  stack[4] = base;
+  assert(walk_chain(&t, base, base, frames, 0, 8) == 2);
+  /* Misaligned record.  */
+  assert(walk_chain(&t, base + 4, base, frames, 0, 8) == 0);
+  /* Below sp, below the stack, above it, and too close to the top.  */
+  assert(walk_chain(&t, base, base + 8, frames, 0, 8) == 0);
+  assert(walk_chain(&t, base - 16, base - 16, frames, 0, 8) == 0);
+  assert(walk_chain(&t, base + sizeof(stack), base, frames, 0, 8) == 0);
+  assert(walk_chain(&t, base + sizeof(stack) - sizeof(uintptr_t), base, frames, 0, 8) == 0);
+  /* A top bound at the end of the address space must not wrap.  */
+  gsp_thread top = { 0 };
+  top.stack_lo = UINTPTR_MAX - 64;
+  top.stack_hi = UINTPTR_MAX;
+  assert(!in_stack(&top, UINTPTR_MAX - 8, UINTPTR_MAX - 64));
+  /* A null return address ends the chain; max bounds it.  */
+  stack[4] = base + 8 * sizeof(uintptr_t); stack[8] = 0; stack[9] = 0;
+  assert(walk_chain(&t, base, base, frames, 0, 8) == 2);
+  assert(walk_chain(&t, base, base, frames, 0, 1) == 1);
+  puts("PASS frame-record chain: alignment, bounds, top margin, wrap, cycle, backward link, depth");
+}
+
 static __thread uintptr_t tls_marker;
 
 int
@@ -192,6 +382,8 @@ main(void)
   assert(fallback == &_r_debug);
   check_frame_record(0x12345000);
   check_invalid_ip_fallback();
+  check_chain_refusals();
+  check_here_policy();
 #if defined(__aarch64__)
   if (getauxval(AT_HWCAP) & HWCAP_PACA)
     {

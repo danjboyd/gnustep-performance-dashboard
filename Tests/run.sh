@@ -391,6 +391,20 @@ if [ "$(uname -s)" = Linux ]; then
   else
     fail "native signal context build"
   fi
+  if [ "$(uname -m)" = x86_64 ]; then
+    # The hook (normal-context) unwinder's AArch64 policy, forced on x86_64:
+    # a proxy for the logic only, not ARM qualification (native evidence is
+    # the aarch64 job's "native context" line, which runs the same checks).
+    if cc -D_GNU_SOURCE -DGSP_TEST_HERE_FP -std=gnu11 -Wall -Wextra -Werror -fPIC -pie \
+        -Wl,-z,nocopyreloc -I"$ROOT/Runtime/include" \
+        "$ROOT/Tests/fixtures/arch-context.c" -o "$OUT/arch-context-here-fp" \
+        && "$OUT/arch-context-here-fp" >"$OUT/arch-context-here-fp.log" 2>&1; then
+      pass "x86_64 proxy (not ARM qualification): hook stacks under the AArch64 policy never call libunwind and fail closed"
+    else
+      cat "$OUT/arch-context-here-fp.log"
+      fail "x86_64 proxy: hook stacks under the AArch64 policy (see above)"
+    fi
+  fi
 fi
 
 echo "== C fixture: time profiler, allocations, leaks"

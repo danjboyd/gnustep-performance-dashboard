@@ -37,13 +37,26 @@
    and keeps signed return addresses, so a sample that lands below such a
    frame steps from a guessed frame and can fault the target. That is the
    SIGSEGV seen once in aarch64 CI. The bounded frame-pointer walk below
-   cannot fault. Unwinds outside signal context (gsp_unwind_here) keep
-   libunwind. GSP_TEST_SIGNAL_FP selects the AArch64 policy elsewhere, for
-   tests only. */
+   cannot fault. GSP_TEST_SIGNAL_FP selects the AArch64 policy elsewhere,
+   for tests only. */
 #if defined(__aarch64__) || defined(GSP_TEST_SIGNAL_FP)
 #define GSP_SIGNAL_LIBUNWIND 0
 #else
 #define GSP_SIGNAL_LIBUNWIND 1
+#endif
+/* Unwinds outside signal context (gsp_unwind_here: allocation, I/O and
+   refcount hooks) follow the same rule on AArch64: libunwind steps there
+   read the same unvalidated memory, and checking its IPs afterwards cannot
+   stop a fault inside it.  They walk the agent's own frame records instead
+   (the agent is built with frame pointers), within the thread's published
+   stack bounds, and keep at most the hook's return address when the bounds
+   are not known yet.  A target function built without a frame record
+   truncates such a stack; nothing stands in for the missing callers.
+   GSP_TEST_HERE_FP selects this policy elsewhere, for tests only. */
+#if defined(__aarch64__) || defined(GSP_TEST_HERE_FP)
+#define GSP_HERE_LIBUNWIND 0
+#else
+#define GSP_HERE_LIBUNWIND 1
 #endif
 #define GSP_UNW_CACHE_PER_THREAD 2
 
@@ -412,6 +425,7 @@ gsp_unwind_here(gsp_thread *t, uint64_t *frames, unsigned max)
 
   if (max > GSP_MAX_FRAMES)
     max = GSP_MAX_FRAMES;
+#if GSP_HERE_LIBUNWIND
   if (have_libunwind && unw_backtrace_fn && t != NULL)
     {
       t->in_unwind = 1;
@@ -427,6 +441,29 @@ gsp_unwind_here(gsp_thread *t, uint64_t *frames, unsigned max)
           }
 #endif
     }
+#endif
+#if !GSP_HERE_LIBUNWIND
+  {
+    uintptr_t fp = (uintptr_t)__builtin_frame_address(0);
+    uint64_t tmp[GSP_MAX_FRAMES + 8];
+
+    /* Without published bounds in_stack would accept a record up to 64 MiB
+       above sp: keep only this function's return address (into the hook),
+       which the agent-frame trim below then drops.  Bounds are never looked
+       up here: that would call into libc from an allocation hook.  */
+    if (t == NULL || !__atomic_load_n(&t->stack_hi, __ATOMIC_ACQUIRE))
+      {
+        tmp[0] = gsp_strip_return_address((uintptr_t)__builtin_return_address(0));
+        n = 1;
+      }
+    else
+      /* This function's own record holds its return address, so the walk
+         starts there: one frame per caller, none repeated.  */
+      n = (int)walk_chain(t, fp, fp, tmp, 0, max + 8);
+    for (i = 0; i < n; i++)
+      raw[i] = (void *)(uintptr_t)tmp[i];
+  }
+#else
   if (n <= 0)
     {
       uintptr_t fp = (uintptr_t)__builtin_frame_address(0);
@@ -444,6 +481,7 @@ gsp_unwind_here(gsp_thread *t, uint64_t *frames, unsigned max)
       for (i = 0; i < n; i++)
         raw[i] = (void *)(uintptr_t)tmp[i];
     }
+#endif
   /* The walk starts inside libunwind, then the agent (unwinder, hook,
      interposed malloc).  Skip exactly that leading run: agent frames
      further down (e.g. the objc_alloc_init interposer) are real callers.  */
