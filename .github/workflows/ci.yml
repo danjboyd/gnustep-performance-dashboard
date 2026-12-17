@@ -131,6 +131,8 @@ jobs:
             Tests/out/httpish-route-gate.log
             Tests/out/signpost-abs-floor.log
             Tests/out/httpish-set-abs.log
+            Tests/out/httpish-routes.txt
+            Tests/out/httpish-after-routes.txt
             Tests/out/repeat-noise/gate-fixtures/**/*.txt
             Tests/out/repeat-noise/gate-fixtures/**/*.err
             Tests/out/repeat-noise/gate-fixtures/**/results.json
