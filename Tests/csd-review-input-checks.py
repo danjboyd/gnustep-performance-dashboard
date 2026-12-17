@@ -41,6 +41,8 @@ class ReviewChecks(unittest.TestCase):
                          '4ed50ef6301c7147f3103b75f6e550d2ae8e950a152e8dd42c819b5d5e31583d')
         self.assertEqual(hashlib.sha256((ROOT / 'packaging/linux/v0114-review-inputs.json').read_bytes()).hexdigest(),
                          '120c916feed6721e98f37720938b46962e8b969e68f87f06f3abdd92e6336882')
+        self.assertEqual(hashlib.sha256((ROOT / 'packaging/linux/v0115-review-inputs.json').read_bytes()).hexdigest(),
+                         'e698c7fcb6228bad4fbdc3fd0be89bdcc05bb5034359cbcc157f00b926aa2d31')
 
     def test_v018_record_is_unchanged_and_v019_retains_its_inputs(self):
         previous = ROOT / 'packaging/linux/v018-review-inputs.json'
