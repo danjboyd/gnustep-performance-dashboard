@@ -943,6 +943,21 @@ check "method dump survives a library unloaded while the dump reads it" \
 check "heap next into image data is rejected without a phantom; cross-image category retained; unloaded class counted" \
   "python3 '$ROOT/Tests/method-dump-checks.py' '$OUT'"
 
+# The documented bound on libobjc2's selector table (docs/profiling.md),
+# at the boundary: one selector short of a reallocation the dump survives;
+# the reallocating one faults in sel_getName.  Skips with its reason when
+# libobjc's symbol table is stripped.
+python3 "$ROOT/Tests/selector-boundary-checks.py" >"$OUT/selector-boundary.log" 2>&1
+rc=$?
+if [ $rc -eq 0 ]; then
+  pass "B5 boundary: the method dump survives 131,072 selector entries and faults in sel_getName at 131,073"
+elif [ $rc -eq 77 ]; then
+  skip "B5 boundary: $(sed -n 's/^B5 boundary: skipped: //p' "$OUT/selector-boundary.log" | tail -1)"
+else
+  cat "$OUT/selector-boundary.log"
+  fail "B5 boundary: selector-table bound (see above)"
+fi
+
 echo "== File Activity and Network"
 record io --template "File Activity" --instrument file-activity --instrument network \
   --launch "$OUT/iofix" "$OUT/iofix.dat"

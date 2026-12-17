@@ -16,6 +16,12 @@
   sees the loader's image set change stops and leaves the rest to the next
   dump, which re-indexes. Previously this could crash the target.
 
+- The method dump's limit with libobjc2's selector table is stated exactly
+  and tested at the boundary: the dump is safe while a process has
+  registered at most 65,536 selectors beyond libobjc2's 65,536 reserved
+  slots, and is exposed past that only while selectors are still being
+  registered during a dump that names new compiled methods.
+
 ## 0.1.15
 
 - Hang analysis recognizes direct win32u message waits as idle when their stack includes the Windows GNUstep run loop.
