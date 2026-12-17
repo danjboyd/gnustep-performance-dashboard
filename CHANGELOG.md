@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.16
+
 - Local packages refuse a bundled GNUstep library that was rebuilt or
   replaced outside the gnustep-cli toolchain: `package-linux.sh` now
   requires a build ID on libgnustep-base, libgnustep-gui, libobjc,
@@ -29,6 +31,19 @@
   receipt and the live feed gate no longer depend on each other, and its
   receipts keep only the configured account count and paths relative to
   their roots. `--dry-run` rehearses step 5 read-only against a live feed.
+
+- aarch64 allocation, file, network and reference-count stacks walk the
+  agent's frame records within the thread's published stack bounds instead
+  of calling libunwind, as sample stacks already did. A thread whose bounds
+  are not known yet keeps no caller frames. x86_64 is unchanged.
+
+- Release checks: the libc symbol table is checked end to end in CI on
+  both architectures against a pinned Debian glibc (the packaged table's on
+  x86_64, a CI-pinned arm64 table on aarch64); crash evidence keeps an
+  aborted target's exception and map pressure, and its check counts as
+  skipped when it cannot run; the x86_64 gate diagnostics keep the live
+  per-route rollups; the httpish fixture's workers use their own scratch
+  files and are counted after they finish.
 
 ## 0.1.15
 
