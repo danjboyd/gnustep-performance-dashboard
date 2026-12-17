@@ -264,6 +264,16 @@ jobs:
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           bash .github/scripts/libc-e2e-ci.sh run
+      - name: Hook stress (native ARM, 50 allocation, file and network recordings)
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          # Hook-stack coverage, separate from the time-profiler stress in
+          # aarch64-stress.yml. Any crash, timeout, incomplete capture or
+          # missing stack fails; no retry. Cores go to the same directory.
+          ulimit -c unlimited
+          python3 scripts/with-private-home.py "$RUNNER_TEMP/pd-arm-hook-home" -- \
+            python3 Tests/hook-stack-checks.py Tests/out --repeat 50 2>&1 | tee Tests/out/hook-stress.txt
       - name: Collect crash evidence
         if: always()
         run: .github/scripts/crash-evidence.sh "$RUNNER_TEMP/cores" Tests/out Tests/out/crash-evidence Tests/out/crash-executables.tsv

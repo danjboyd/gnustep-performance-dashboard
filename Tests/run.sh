@@ -1020,6 +1020,16 @@ record zombie --template Zombies --launch "$OUT/objcwork" zombie
 check "zombie: -description to deallocated NSObject" "grep -q -- '-description sent to deallocated NSObject' '$OUT/zombie.txt'"
 check "zombie: history Malloc, Release, Zombie" "grep -q Malloc '$OUT/zombie.txt' && grep -q Release '$OUT/zombie.txt' && grep -q 'Zombie' '$OUT/zombie.txt'"
 
+echo "== Hook stacks: allocation, file, network and refcount callers"
+# The native agent everywhere; on x86_64 also the AArch64 hook policy built
+# with GSP_TEST_HERE_FP, a proxy for the logic, not ARM qualification.
+if python3 "$ROOT/Tests/hook-stack-checks.py" "$OUT" >"$OUT/hook-stacks.txt" 2>&1; then
+  pass "hook stacks: allocation, thread-start allocation, file, network and refcount stacks name their callers ($(uname -m) agent$([ "$(uname -m)" = x86_64 ] && echo '; plus the x86_64 proxy of the AArch64 policy, not ARM qualification'))"
+else
+  cat "$OUT/hook-stacks.txt"
+  fail "hook stacks (see above)"
+fi
+
 echo "== Exports and symbol embedding"
 for f in chrome speedscope; do
   "$GSTRACE" export "$OUT/cburn.gstrace" --format $f -o "$OUT/cburn-$f.json" 2>/dev/null
