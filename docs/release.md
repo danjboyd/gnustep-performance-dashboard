@@ -93,15 +93,26 @@ v0.1.13 record is restored to the bytes released at the v0.1.13 tag, and a test
 pins it by SHA-256 with v0.1.7 through v0.1.12's. See the
 [v0.1.14 release notes](releases/v0.1.14.md) for feature scope and limitations.
 
-The v0.1.15 integration derives its product identity (0.1.15) from the package
-manifest and selects `packaging/linux/v0115-review-inputs.json` in both release
-selection and `csd-ci-inputs.json`. It adds no packaging input and changes no
+The v0.1.15 integration derived its product identity (0.1.15) from the package
+manifest and selected `packaging/linux/v0115-review-inputs.json` in both release
+selection and `csd-ci-inputs.json`. It added no packaging input and changed no
 file the record binds, so the record equals v0.1.14's apart from its texts; a
 test pins v0.1.14's record by SHA-256 with the earlier ones. Its one inputs
-change is policy: the CSD builder's apt reads snapshot.debian.org serial
+change was policy: the CSD builder's apt reads snapshot.debian.org serial
 `20261214T144816Z` (see "Debian snapshot serial" below), which still serves
-the glibc of the unchanged libc table (2.41-12+deb13u6). The release push's
-aarch64 stress run compares against v0.1.14 (`e163158`) as its before arm.
+the glibc of the unchanged libc table (2.41-12+deb13u6). Its release push's
+aarch64 stress run compared against v0.1.14 (`e163158`) as its before arm.
+
+The v0.1.16 integration derives its product identity (0.1.16) from the package
+manifest and selects `packaging/linux/v0116-review-inputs.json` in both release
+selection and `csd-ci-inputs.json`. It adds no packaging input and changes no
+file the record binds, so the record equals v0.1.15's apart from its texts; a
+test pins v0.1.15's record by SHA-256 with the earlier ones. The arm64 libc
+table and the pinned glibc runtimes that CI binds for the libc e2e
+(`packaging/linux/libc-symbols-arm64.json`, `ci-libc-runtime.json`,
+`ci-libc-runtime-arm64.json`) are CI inputs, not packaged, and no record
+binds them. The snapshot serial is unchanged. The release push's aarch64
+stress run compares against v0.1.15 (`f13b9ba`) as its before arm.
 
 ### Debian snapshot serial
 
