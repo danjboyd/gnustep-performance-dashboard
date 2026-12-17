@@ -7,8 +7,11 @@ Windows remains experimental and its existing CI/build scripts are retained.
 ## Approval and artifacts
 
 Tags use `vX.Y.Z`, with `vX.Y.Z-rcN` for candidates. Every tag and every
-publication requires Dan's approval in-session. Scripts and workflows only
-build and validate; they do not create tags or publish releases or feeds.
+publication requires Daniel's approval in-session. Workflows only build and
+validate; they do not create tags or publish releases or feeds. The one
+script that does is `.github/scripts/publish-execute.py`, and only when run
+by hand for one step of a frozen publication plan that Daniel approved (see
+Publication steps below).
 Commits use Daniel Boyd <danieljboyd@icloud.com>.
 
 Linux assets are `PerformanceDashboard-<version>-x86_64.AppImage`, its
@@ -324,6 +327,23 @@ publication. The v0.1.0 validation ledger records local replacement/relaunch and
 failed-download acceptance; the v0.1.5 ledger records the exact hosted
 AppImage's old-client update/relaunch and recovery checks. Keep the legacy,
 zsync and metadata/rollback limits distinct from payload authentication.
+
+### Publication steps
+
+`.github/scripts/publish-execute.py --plan PLAN.json --step N` runs one step
+of the approved plan: 0 preflight (read-only), 1 tag, 2 release, 3 hosted
+assets gate, 4 feed push, 5 Pages run and live feed gate (read-only). Every
+per-release value (version, SHAs, hashes, worktrees, the approval) is in
+PLAN.json; the script holds none. Its execution ledger lets each step run
+once and in order, and each receipt is created once, never overwritten.
+Receipts keep `gh auth status` only as the configured account count, key
+frozen hashes by their path within the source tree or the preparation
+directory, and write every path relative to its root. Step 5 writes the
+Pages receipt and runs the live feed gate independently, so one cannot stop
+the other (the v0.1.15 step 5 stopped on the receipt before the gate ran).
+`--dry-run` runs step 5 read-only into a new evidence directory, to rehearse
+against a live feed. `Tests/publish-execute-checks.py` covers the receipts
+without a network.
 
 The [v0.1.14 release ledger](v0.1.14-validation.md#published-v0114-2026-12-12-utc-2026-12-11-ct)
 records the most recent publication: source and tag, hosted CI, Release,

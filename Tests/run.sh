@@ -168,6 +168,14 @@ else
   fail "agent: AArch64 signal-context samples can call libunwind (see above)"
 fi
 
+echo "== Publication wrapper receipts"
+if python3 "$ROOT/Tests/publish-execute-checks.py" >"$OUT/publish-execute.log" 2>&1; then
+  pass "publication wrapper: Pages receipt status, account count only, relative paths, feed gate independent of the receipt"
+else
+  cat "$OUT/publish-execute.log"
+  fail "publication wrapper receipts (see above)"
+fi
+
 echo "== Stress timeout and crash evidence"
 if python3 "$ROOT/Tests/stress-record-checks.py"; then
   pass "stress timeout preserves diagnostics and continues both arms"

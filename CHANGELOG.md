@@ -22,6 +22,14 @@
   slots, and is exposed past that only while selectors are still being
   registered during a dump that names new compiled methods.
 
+- The publication wrapper is in the repository as
+  `.github/scripts/publish-execute.py`, with every per-release value in a
+  plan file. Its step 5 no longer fails writing the Pages receipt (the
+  v0.1.15 publication stopped there before its live feed check ran), the
+  receipt and the live feed gate no longer depend on each other, and its
+  receipts keep only the configured account count and paths relative to
+  their roots. `--dry-run` rehearses step 5 read-only against a live feed.
+
 ## 0.1.15
 
 - Hang analysis recognizes direct win32u message waits as idle when their stack includes the Windows GNUstep run loop.
