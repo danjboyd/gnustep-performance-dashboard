@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #import "GSPRecorder.h"
+#import "GSPSelectorNames.h"
 #import "GSPInstruments.h"
 #import "GSPChildTask.h"
 
@@ -746,6 +747,14 @@ under(NSString *value, NSString *root)
                       attributes: nil error: error])
     return NO;
   return YES;
+}
+
+- (void) writeSelectorNamePool
+{
+  NSString *problem = nil;
+  NSUInteger references = GSPSelectorWriteNamePool(_tracePath, &problem);
+  if (problem && references)
+    NSLog(@"Method names: %@; names come from the image files when the trace is read", problem);
 }
 
 - (void) writeInfo: (BOOL)final
@@ -1713,6 +1722,9 @@ send_control(int pid, int request)
           [self finishStderrTee];
           _childTask = nil;
         }
+      /* While the recorded images are still on disk, keep the names of
+         compiled methods the agent recorded by selector entry.  */
+      [self writeSelectorNamePool];
 #endif
       [self writeInfo: YES];
       /* Polling clients may read the trace as soon as recording becomes false. */

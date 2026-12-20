@@ -13,14 +13,18 @@
      method-race badnext   the list's next pointer is stale and unmapped
      method-race unload LIB
                            LIB (method-unload.so) is loaded, and unloaded
-                           from inside the dump: this file's sel_getName,
-                           which the agent's writer calls by name, dlcloses
-                           LIB when asked for a name that lives in LIB, so
-                           the agent goes on holding that name and LIB's
-                           ranges.  Deterministic: no sleep decides when.
+                           from inside the dump: this file's
+                           process_vm_readv, which the agent's writer calls
+                           by name for every read of class metadata,
+                           dlcloses LIB when the writer first reads from
+                           LIB, so the agent goes on holding LIB's ranges
+                           and a pointer into it.  Deterministic: no sleep
+                           decides when.  (Up to v0.1.16 this hook was
+                           sel_getName, which the dump no longer calls.)
 
    Uses libobjc2's gnustep-2.x layout (class.h, method.h).  */
 
+#define _GNU_SOURCE 1   /* dl_iterate_phdr, process_vm_readv */
 #import <Foundation/Foundation.h>
 #include <objc/runtime.h>
 #include <stdint.h>
@@ -33,6 +37,8 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <sys/uio.h>
+#include <link.h>
 
 struct fixture_method { void *imp; void *selector; const char *types; };
 struct fixture_list
@@ -86,28 +92,52 @@ mapped_span(const char *path, uintptr_t *lo, uintptr_t *hi)
   return found;
 }
 
-const char *
-sel_getName(SEL selector)
+/* The agent also reads (build-ID notes) from inside dl_iterate_phdr's
+   callback, where a dlclose would free the link map being iterated.  The
+   unload waits for a read made outside it: the dump's.  */
+static __thread int iterating;
+
+int
+dl_iterate_phdr(int (*callback)(struct dl_phdr_info *, size_t, void *), void *data)
 {
-  static const char *(*real)(SEL);
+  static int (*real)(int (*)(struct dl_phdr_info *, size_t, void *), void *);
   if (real == NULL)
-    real = (const char *(*)(SEL))dlsym(RTLD_NEXT, "sel_getName");
-  const char *name = real(selector);
-  uintptr_t p = (uintptr_t)name;
-  if (!atomic_load(&unload_armed) || pthread_equal(pthread_self(), main_thread))
-    return name;
-  /* Armed before the dlopen, so a dump that starts before main has LIB's
-     span waits for it here instead of naming LIB's methods unseen.  */
-  for (int i = 0; i < 2000 && !atomic_load(&unload_ready); i++)
-    usleep(1000);
-  if (atomic_load(&unload_ready) && p >= unload_lo && p < unload_hi
-      && atomic_exchange(&unload_armed, 0))
+    real = (int (*)(int (*)(struct dl_phdr_info *, size_t, void *), void *))
+      dlsym(RTLD_NEXT, "dl_iterate_phdr");
+  iterating++;
+  int result = real(callback, data);
+  iterating--;
+  return result;
+}
+
+ssize_t
+process_vm_readv(pid_t pid, const struct iovec *local, unsigned long liovcnt,
+                 const struct iovec *remote, unsigned long riovcnt, unsigned long flags)
+{
+  static ssize_t (*real)(pid_t, const struct iovec *, unsigned long,
+                         const struct iovec *, unsigned long, unsigned long);
+  if (real == NULL)
+    real = (ssize_t (*)(pid_t, const struct iovec *, unsigned long,
+                        const struct iovec *, unsigned long, unsigned long))
+      dlsym(RTLD_NEXT, "process_vm_readv");
+  if (riovcnt == 1 && !iterating && atomic_load(&unload_armed)
+      && !pthread_equal(pthread_self(), main_thread))
     {
-      uintptr_t lo, hi;
-      int closed = dlclose(unload_handle);
-      atomic_store(&unload_done, closed == 0 && !mapped_span(unload_path, &lo, &hi) ? 1 : 2);
+      /* Armed before the dlopen, so a dump that starts before main has
+         LIB's span waits for it here instead of reading LIB unseen.  */
+      for (int i = 0; i < 2000 && !atomic_load(&unload_ready); i++)
+        usleep(1000);
+      uintptr_t p = (uintptr_t)remote[0].iov_base;
+      if (atomic_load(&unload_ready) && p >= unload_lo && p < unload_hi
+          && atomic_exchange(&unload_armed, 0))
+        {
+          uintptr_t lo, hi;
+          int closed = dlclose(unload_handle);
+          atomic_store(&unload_done,
+                       closed == 0 && !mapped_span(unload_path, &lo, &hi) ? 1 : 2);
+        }
     }
-  return name;
+  return real(pid, local, liovcnt, remote, riovcnt, flags);
 }
 
 @interface RaceTarget : NSObject

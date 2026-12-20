@@ -9,6 +9,7 @@
 #import "GSPTrace.h"
 #import "GSPStackTable.h"
 #import "GSPSymbolicator.h"
+#import "GSPSelectorNames.h"
 
 #include <GSPerformance/gsp_format.h>
 #include <stdlib.h>
@@ -177,6 +178,16 @@ typedef struct pending_ref
   uint32_t _interval, _wallInterval;
   uint64_t _dropped;
   NSMutableArray *_diagnostics;
+  /* Compiled methods recorded as selector references (v0.1.17+).  */
+  NSMutableDictionary *_selectorImages;   /* NSNumber handle -> GSPSelectorImage */
+  gsp_selector_ref_payload *_selectorRefs;
+  NSUInteger _selectorRefCount, _selectorRefCap;
+  NSUInteger _selectorReferences, _selectorNamesFromPool, _selectorNamesFromImages;
+  NSUInteger _selectorBadRecords;
+  NSMutableDictionary *_selectorUnresolved;   /* NSNumber reason -> NSNumber count */
+  NSMutableDictionary *_selectorFileCache;    /* NSNumber handle -> @[names, reasons] */
+  GSPSelectorNamePool *_selectorPool;
+  BOOL _selectorPoolLoaded;
   BOOL _leakScanUnavailable, _threadStatesUnavailable;
   GSPTime _threadStatesDisabledTime;
   NSString *_threadStatesDisableReason;
@@ -203,6 +214,9 @@ typedef struct pending_ref
       _messages = [NSMutableArray array];
       _pendingLeaks = [NSMutableArray array];
       _pendingZombies = [NSMutableArray array];
+      _selectorImages = [NSMutableDictionary dictionary];
+      _selectorUnresolved = [NSMutableDictionary dictionary];
+      _selectorFileCache = [NSMutableDictionary dictionary];
       _stacks = [GSPStackTable new];
     }
   return self;
@@ -210,6 +224,7 @@ typedef struct pending_ref
 
 - (void) dealloc
 {
+  free(_selectorRefs);
   free(_agentStacks);
   free(_samples);
   free(_lrRaw);
@@ -262,6 +277,10 @@ typedef struct pending_ref
 - (NSArray *) leakSnapshots { return _snapshots; }
 - (NSArray *) zombies { return _zombies; }
 - (NSDictionary *) methodNames { return _methods; }
+- (NSUInteger) selectorReferenceCount { return _selectorReferences; }
+- (NSUInteger) selectorNamesFromPool { return _selectorNamesFromPool; }
+- (NSUInteger) selectorNamesFromImages { return _selectorNamesFromImages; }
+- (NSDictionary *) selectorUnresolved { return _selectorUnresolved; }
 - (GSPStackTable *) stacks { return _stacks; }
 - (const GSPSample *) samples { [self foldLeafCallers]; return _samples; }
 
@@ -814,6 +833,47 @@ payload_string(const uint8_t *p, size_t max)
         }
       break;
 
+    case GSP_REC_SELECTOR_IMAGE:
+      {
+        gsp_selector_image_payload d;
+        if (plen < sizeof(d))
+          { _selectorBadRecords++; break; }
+        memcpy(&d, p, sizeof(d));
+        if (d.schema != GSP_SELECTOR_SCHEMA || d.payload_bytes > plen
+            || d.span_count == 0 || d.span_count > GSP_SELECTOR_SPANS_MAX
+            || d.payload_bytes != sizeof(d) + d.span_count * sizeof(gsp_selector_span)
+            || d.build_id_length == 0 || d.build_id_length > sizeof(d.build_id)
+            || d.image == 0 || d.selectors_bytes == 0 || d.selectors_bytes % 16)
+          { _selectorBadRecords++; break; }
+        GSPSelectorImage *im = [GSPSelectorImage new];
+        im.handle = d.image;
+        im.loadBias = d.load_bias;
+        im.selectorsAddress = d.selectors_vaddr;
+        im.selectorsBytes = d.selectors_bytes;
+        im.machine = d.machine;
+        im.buildID = [NSData dataWithBytes: d.build_id length: d.build_id_length];
+        NSNumber *key = [NSNumber numberWithUnsignedLongLong: d.image];
+        if ([_selectorImages objectForKey: key] == nil)
+          [_selectorImages setObject: im forKey: key];
+      }
+      break;
+
+    case GSP_REC_SELECTOR_REF:
+      {
+        gsp_selector_ref_payload ref;
+        if (plen < sizeof(ref))
+          { _selectorBadRecords++; break; }
+        memcpy(&ref, p, sizeof(ref));
+        if (ref.schema != GSP_SELECTOR_SCHEMA || ref.payload_bytes != sizeof(ref)
+            || (ref.prefix != '-' && ref.prefix != '+') || ref.image == 0
+            || ref.reserved[0] || ref.reserved[1] || ref.reserved[2])
+          { _selectorBadRecords++; break; }
+        GROW(_selectorRefs, _selectorRefCount, _selectorRefCap, gsp_selector_ref_payload);
+        _selectorRefs[_selectorRefCount++] = ref;
+        _selectorReferences++;
+      }
+      break;
+
     case GSP_REC_ZOMBIE:
       if (plen >= sizeof(gsp_zombie_payload))
         {
@@ -920,6 +980,110 @@ compare_refs(const void *a, const void *b)
     if (_tags[i].address == address && _tags[i].time <= time)
       name = [self stringForID: _tags[i].className];
   return name;
+}
+
+/* Compiled method names from selector references: the bundle's capture-time
+   pool first, then the image file when it is still there with the same
+   build ID.  A reference whose image or class string has not been read yet
+   waits for the next pass; anything else that cannot be named is counted by
+   reason, never guessed.  */
+- (void) resolveSelectorReferences
+{
+  if (_selectorRefCount == 0)
+    return;
+  if (!_selectorPoolLoaded)
+    {
+      _selectorPool = [GSPSelectorNamePool poolForBundle:
+        [_streamPath stringByDeletingLastPathComponent]];
+      _selectorPoolLoaded = YES;
+    }
+  NSUInteger keep = 0;
+  for (NSUInteger i = 0; i < _selectorRefCount; i++)
+    {
+      gsp_selector_ref_payload ref = _selectorRefs[i];
+      GSPSelectorImage *im = [_selectorImages objectForKey:
+        [NSNumber numberWithUnsignedLongLong: ref.image]];
+      NSString *className = ref.class_name ? [self stringForID: ref.class_name] : @"?";
+      if (im == nil || className == nil)
+        {
+          _selectorRefs[keep++] = ref;   /* definitions may follow uses */
+          continue;
+        }
+      NSString *name = nil;
+      GSPSelectorResolution why = GSPSelectorResolved;
+      BOOL fromPool = [_selectorPool lookupBuildID: im.buildID machine: im.machine
+                                            offset: ref.selector_offset
+                                              name: &name reason: &why];
+      if (!fromPool)
+        {
+          NSNumber *offset = [NSNumber numberWithUnsignedLongLong: ref.selector_offset];
+          NSArray *cached = [self selectorFileResults: im
+                                      offsetsFrom: i
+                                         covering: offset];
+          name = [[cached objectAtIndex: 0] objectForKey: offset];
+          NSNumber *reason = [[cached objectAtIndex: 1] objectForKey: offset];
+          why = name ? GSPSelectorResolved
+            : (reason ? (GSPSelectorResolution)[reason intValue] : GSPSelectorBadOffset);
+        }
+      if (name)
+        {
+          NSNumber *key = [NSNumber numberWithUnsignedLongLong: ref.imp];
+          if ([_methods objectForKey: key] == nil)
+            [_methods setObject: [NSString stringWithFormat: @"%c[%@ %@]",
+                                   ref.prefix, className, name]
+                         forKey: key];
+          if (fromPool) _selectorNamesFromPool++;
+          else _selectorNamesFromImages++;
+        }
+      else
+        {
+          NSNumber *reason = [NSNumber numberWithInt: why];
+          [_selectorUnresolved setObject:
+            [NSNumber numberWithUnsignedInteger:
+              [[_selectorUnresolved objectForKey: reason] unsignedIntegerValue] + 1]
+                                  forKey: reason];
+        }
+    }
+  _selectorRefCount = keep;
+}
+
+/* The image file's answers for this image, read once for every pending
+   offset of it and again only for offsets it has not seen.  */
+- (NSArray *) selectorFileResults: (GSPSelectorImage *)im
+                      offsetsFrom: (NSUInteger)first
+                         covering: (NSNumber *)offset
+{
+  NSNumber *handle = [NSNumber numberWithUnsignedLongLong: im.handle];
+  NSArray *cached = [_selectorFileCache objectForKey: handle];
+  if (cached && ([[cached objectAtIndex: 0] objectForKey: offset]
+                 || [[cached objectAtIndex: 1] objectForKey: offset]))
+    return cached;
+  NSMutableDictionary *names = cached ? [cached objectAtIndex: 0] : [NSMutableDictionary dictionary];
+  NSMutableDictionary *reasons = cached ? [cached objectAtIndex: 1] : [NSMutableDictionary dictionary];
+  NSMutableArray *offsets = [NSMutableArray array];
+  for (NSUInteger j = first; j < _selectorRefCount; j++)
+    {
+      NSNumber *o = [NSNumber numberWithUnsignedLongLong: _selectorRefs[j].selector_offset];
+      if (_selectorRefs[j].image == im.handle && ![names objectForKey: o]
+          && ![reasons objectForKey: o])
+        [offsets addObject: o];
+    }
+  NSString *path = nil;
+  for (GSPImage *image in _images)
+    if (image.base == im.loadBias && [image.buildID isEqual: im.buildID])
+      path = image.path;
+  if (path == nil)
+    {
+      /* The image record may still be on its way: answer, don't cache.  */
+      NSMutableDictionary *missing = [NSMutableDictionary dictionary];
+      for (NSNumber *o in offsets)
+        [missing setObject: [NSNumber numberWithInt: GSPSelectorNoImageRecord] forKey: o];
+      return [NSArray arrayWithObjects: names, missing, nil];
+    }
+  GSPSelectorResolveFile(path, im, offsets, names, reasons, NULL);
+  cached = [NSArray arrayWithObjects: names, reasons, nil];
+  [_selectorFileCache setObject: cached forKey: handle];
+  return cached;
 }
 
 - (void) resolve
@@ -1073,6 +1237,8 @@ compare_refs(const void *a, const void *b)
     return a.ordinal < b.ordinal ? NSOrderedAscending
       : (a.ordinal > b.ordinal ? NSOrderedDescending : NSOrderedSame);
   }];
+
+  [self resolveSelectorReferences];
 
   /* zombies */
   stillPending = [NSMutableArray array];

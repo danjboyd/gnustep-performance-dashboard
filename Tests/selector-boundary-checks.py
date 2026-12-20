@@ -1,32 +1,32 @@
 #!/usr/bin/env python3
-"""The method dump's documented bound on libobjc2's selector table, tested at
-the boundary.
+"""Compiled method names past libobjc2's selector-table boundary.
 
 libobjc2's sel_getName reads its entry after releasing the selector table's
 lock, and the table's vector reallocates when it fills: at 131,072 entries
 (65,536 reserved slots plus 65,536 registered selectors), then at each
-doubling.  docs/profiling.md says the method dump is safe while a process
-stays within that bound.  This check records Tests/fixtures/selector-boundary.m
-twice with Tests/fixtures/selector-window.c preloaded, which holds the
-recorder's writer inside sel_getName's window while the fixture registers one
-selector there:
+doubling.  Up to v0.1.16 the method dump named compiled methods through
+sel_getName, so docs/profiling.md bounded it at that capacity.  From v0.1.17
+the agent records a compiled method's selector entry instead
+(GSP_REC_SELECTOR_REF) and the recorder reads the name from the image file,
+so the dump never takes the table's lock.
 
-  at    the selector fills the last entry (131,072, capacity 131,072): the
-        dump must go on and the recording must end cleanly;
-  past  the selector is the 131,073rd and the vector reallocates: the target
-        must end with SIGSEGV right after the writer returns into
-        sel_getName, and the dump must not get past it.
+This check records Tests/fixtures/selector-boundary.m in its "production"
+mode with Tests/fixtures/selector-window.c preloaded and armed: the fixture
+registers the reallocating 131,073rd selector while being recorded, then
+loads a compiled class so the next poll dumps it.  It passes when the
+writer never entered the table's lock (the shim reports
+"selector window: open" if it does), the recording ends cleanly, and the
+trace names -[SelectorBoundaryLate selectorBoundaryLateMethod] from its
+selector-names.bin pool.
 
-So the bound holds to the selector, and the failure past it is the known one,
-not some other crash.  It needs clang, gnustep-config, nm and a libobjc whose
-symbol table still names selector_list and selector_table_lock (a stripped
-libobjc has neither); without them it exits 77 with the reason, which run.sh
-counts as a skip.  The whole check took about 0.4 s locally, builds
-included; the fixture waits at most 3 s for the dump to enter the window and
-2 s for it to go on, and a case is retried (at most three times) only when
-the recorder's poll never entered sel_getName.  The recordings run with
-RLIMIT_CORE 0, so the intentional crash leaves no core for CI's crash
-evidence, which is kept for real crashes only.
+The fixture's at/past modes reproduce the old fault against a pre-v0.1.17
+agent; this check no longer runs them, since a current agent never opens
+the window they wait for.  It needs clang, gnustep-config, nm and a libobjc
+whose symbol table still names selector_list and selector_table_lock (a
+stripped libobjc has neither); without them it exits 77 with the reason,
+which run.sh counts as a skip.  It takes about 4 s.  The recording runs
+with RLIMIT_CORE 0, so an unexpected crash is reported here rather than
+left as a core.
 """
 import os
 import platform
@@ -38,6 +38,9 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from selector_names import method_names
 
 ROOT = Path(__file__).resolve().parents[1]
 GSTRACE = ROOT / 'Tools/gstrace/obj/gstrace'
@@ -80,20 +83,16 @@ def no_core():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
-def record_case(mode, work, fixture, late, shim, offsets):
+def record_production(work, fixture, late, shim, offsets):
     env = dict(os.environ, LD_PRELOAD=str(shim),
                SELECTOR_LIST_OFFSET=hex(offsets['list']),
                SELECTOR_LOCK_OFFSET=hex(offsets['lock']))
-    for attempt in range(1, 4):
-        trace = work / ('%s-%d.gstrace' % (mode, attempt))
-        result = subprocess.run([str(a) for a in (GSTRACE, 'record', '--output', trace,
-                                                  '--launch', fixture, mode, late)],
-                                env=env, capture_output=True, text=True, timeout=60,
-                                cwd=work, preexec_fn=no_core)
-        text = result.stdout + result.stderr
-        if 'the dump did not enter sel_getName' not in text:
-            return attempt, text
-    return attempt, text
+    trace = work / 'production.gstrace'
+    result = subprocess.run([str(a) for a in (GSTRACE, 'record', '--output', trace,
+                                              '--launch', fixture, 'production', late)],
+                            env=env, capture_output=True, text=True, timeout=60,
+                            cwd=work, preexec_fn=no_core)
+    return trace, result.returncode, result.stdout + result.stderr
 
 
 def main():
@@ -132,39 +131,33 @@ def main():
         offsets = {key: found[key] - found['sel_getName'] for key in ('list', 'lock')}
 
         failures = []
-        attempts, at = record_case('at', work, fixture, late, shim, offsets)
-        print('B5 boundary: at (%d attempt%s):' % (attempts, '' if attempts == 1 else 's'))
-        print('\n'.join('  ' + l for l in at.splitlines() if l.startswith(('selector ', 'gstrace:'))))
-        expected_at = ['selector window: open', 'size 131072, capacity 131072',
-                       'selector window: closing',
-                       'selector window: the dump read past the window',
-                       'selector boundary: finished']
-        for text in expected_at:
-            if text not in at:
-                failures.append('at: missing "%s"' % text)
-        if 'terminated by signal' in at:
-            failures.append('at: the target was killed by a signal')
-
-        attempts, past = record_case('past', work, fixture, late, shim, offsets)
-        print('B5 boundary: past (%d attempt%s):' % (attempts, '' if attempts == 1 else 's'))
-        print('\n'.join('  ' + l for l in past.splitlines() if l.startswith(('selector ', 'gstrace:'))))
-        expected_past = ['selector window: open', 'size 131073, capacity 262144',
-                         'selector window: closing',
-                         'gstrace: target terminated by signal 11']
-        for text in expected_past:
-            if text not in past:
-                failures.append('past: missing "%s"' % text)
-        # The fault must be sel_getName's read right after the window: the
-        # writer never got to release the lock again, and the fixture never
-        # saw the dump go on.
-        for text in ('the dump read past the window', 'selector boundary: finished'):
-            if text in past:
-                failures.append('past: "%s" (the fault was not sel_getName\'s read)' % text)
+        trace, rc, text = record_production(work, fixture, late, shim, offsets)
+        print('B5 boundary: production (rc %d):' % rc)
+        print('\n'.join('  ' + l for l in text.splitlines()
+                        if l.startswith(('selector ', 'gstrace:'))))
+        for wanted in ('reallocated: size 131073, capacity 262144',
+                       'selector boundary: finished'):
+            if wanted not in text:
+                failures.append('missing "%s"' % wanted)
+        for unwanted in ('selector window: open', 'terminated by signal',
+                         'the dump entered sel_getName'):
+            if unwanted in text:
+                failures.append('"%s"' % unwanted)
+        if rc != 0:
+            failures.append('gstrace record exited %d' % rc)
+        if not failures:
+            names, unresolved = method_names(trace)
+            late_name = '-[SelectorBoundaryLate selectorBoundaryLateMethod]'
+            print('  names: %d, unresolved selector references: %d' % (len(names), unresolved))
+            if not any(name == late_name for imp, name in names):
+                failures.append('the trace does not name %s' % late_name)
+            if unresolved:
+                failures.append('%d selector references unresolved' % unresolved)
     for failure in failures:
         print('FAIL:', failure)
     if failures:
         return 1
-    print('B5 boundary: the dump survives at 131,072 entries and faults in sel_getName at 131,073')
+    print('B5 boundary: the method dump survives the reallocation at 131,073 selector entries without sel_getName')
     return 0
 
 

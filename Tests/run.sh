@@ -957,7 +957,7 @@ check "a stale next pointer skips the class and says so" \
   "grep -E -q 'Method names: [1-9][0-9]* class method tables changed while they were read' '$OUT/method-race-badnext.txt'"
 
 # A library is unloaded from inside the dump, while the writer holds its
-# ranges and one of its method names (the fixture's sel_getName does it).
+# ranges and a pointer into it (the fixture's process_vm_readv does it).
 record method-race-unload --instrument time-profiler --launch "$OUT/method-race" unload "$OUT/method-unload.so"
 "$GSTRACE" info "$OUT/method-race-unload.gstrace" >"$OUT/method-race-unload.txt" 2>&1
 check "method dump survives a library unloaded while the dump reads it" \
@@ -966,20 +966,26 @@ check "method dump survives a library unloaded while the dump reads it" \
 check "heap next into image data is rejected without a phantom; cross-image category retained; unloaded class counted" \
   "python3 '$ROOT/Tests/method-dump-checks.py' '$OUT'"
 
-# The documented bound on libobjc2's selector table (docs/profiling.md),
-# at the boundary: one selector short of a reallocation the dump survives;
-# the reallocating one faults in sel_getName.  Skips with its reason when
-# libobjc's symbol table is stripped.
+# libobjc2's selector table reallocates at 131,073 entries; the method dump
+# names compiled methods without sel_getName, so it survives that and names
+# a class loaded after it.  Skips with its reason when libobjc's symbol table
+# is stripped.
 python3 "$ROOT/Tests/selector-boundary-checks.py" >"$OUT/selector-boundary.log" 2>&1
 rc=$?
 if [ $rc -eq 0 ]; then
-  pass "B5 boundary: the method dump survives 131,072 selector entries and faults in sel_getName at 131,073"
+  pass "B5 boundary: the method dump survives the selector-table reallocation at 131,073 entries and names the late class"
 elif [ $rc -eq 77 ]; then
   skip "B5 boundary: $(sed -n 's/^B5 boundary: skipped: //p' "$OUT/selector-boundary.log" | tail -1)"
 else
   cat "$OUT/selector-boundary.log"
   fail "B5 boundary: selector-table bound (see above)"
 fi
+
+# Trace compatibility byte fixtures: unknown records are skipped by their
+# size, malformed ones stop safely, and selector references are named from
+# the bundle's pool.
+check "compatibility fixtures: unknown records skipped, malformed streams stop safely, selector references named from the pool" \
+  "python3 '$ROOT/Tests/compat-fixture-checks.py' '$ROOT/Tools/gstrace/obj/gstrace'"
 
 echo "== File Activity and Network"
 record io --template "File Activity" --instrument file-activity --instrument network \

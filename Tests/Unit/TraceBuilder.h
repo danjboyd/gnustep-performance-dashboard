@@ -16,6 +16,7 @@
 - (void) image: (const char *)path base: (uint64_t)base start: (uint64_t)start end: (uint64_t)end buildID: (NSData *)identifier;
 - (void) string: (uint32_t)identifier value: (const char *)value;
 - (void) name: (uint64_t)address as: (NSString *)name;   /* METHOD record */
+- (void) record: (uint16_t)type payload: (NSData *)payload;   /* any record, aux 0 */
 - (void) thread: (uint32_t)tid name: (const char *)name main: (BOOL)isMain at: (uint64_t)t;
 - (void) rename: (uint32_t)tid to: (const char *)name at: (uint64_t)t;   /* GSP_REC_THREAD_NAME */
 - (void) stack: (uint32_t)identifier frames: (const uint64_t *)frames count: (unsigned)n;

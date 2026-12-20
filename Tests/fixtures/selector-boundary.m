@@ -16,7 +16,14 @@
    through selector_list, located with SELECTOR_LIST_OFFSET (its address
    minus sel_getName's, from libobjc's symbol table).
 
-   selector-boundary at|past LATE.so
+   From v0.1.17 the agent names compiled methods without sel_getName, so
+   the window above never opens on a current agent.  "production" checks
+   that: it fills the vector to the boundary, arms the shim, registers the
+   reallocating 131,073rd selector, then loads the late class so the next
+   poll dumps it, and waits 2.5 s.  Exit 6 if the writer entered the
+   selector table's lock meanwhile.
+
+   selector-boundary at|past|production LATE.so
    Exit 3: the dump never entered sel_getName (retry); 4: the process is
    already past the boundary; 5: the vector does not look as expected.  */
 #import <Foundation/Foundation.h>
@@ -89,6 +96,40 @@ main (int argc, char **argv)
       fprintf (stderr, "selector boundary: unexpected vector (size %ld,"
                " capacity %ld)\n", vector_size (), vector_capacity ());
       return 5;
+    }
+  if (strcmp (argv[1], "production") == 0)
+    {
+      struct timespec settle = { 2, 500000000 };
+
+      while (vector_size () < BOUNDARY)
+        {
+          snprintf (name, sizeof (name), "selectorBoundaryFill%ld:", next++);
+          sel_registerName (name);
+        }
+      if (vector_size () != BOUNDARY || vector_capacity () != BOUNDARY)
+        {
+          fprintf (stderr, "selector boundary: at size %ld, capacity %ld\n",
+                   vector_size (), vector_capacity ());
+          return 4;
+        }
+      __atomic_store_n (armed, 1, __ATOMIC_RELEASE);
+      sel_registerName ("selectorBoundaryInWindow:");
+      fprintf (stderr, "selector boundary: reallocated: size %ld, capacity %ld\n",
+               vector_size (), vector_capacity ());
+      if (dlopen (argv[2], RTLD_NOW) == NULL)
+        {
+          fprintf (stderr, "selector boundary: %s\n", dlerror ());
+          return 2;
+        }
+      nanosleep (&settle, NULL);
+      if (__atomic_load_n (opened, __ATOMIC_ACQUIRE))
+        {
+          fprintf (stderr, "selector boundary: the dump entered sel_getName\n");
+          return 6;
+        }
+      fprintf (stderr, "selector boundary: finished\n");
+      [pool release];
+      return 0;
     }
   target = past ? BOUNDARY : BOUNDARY - 1;
   fprintf (stderr, "selector boundary: %ld registered before filling\n",

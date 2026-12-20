@@ -2,6 +2,7 @@
 /* gstrace - command-line recording and analysis (an xctrace equivalent).  */
 
 #import <Foundation/Foundation.h>
+#import <GSPerformance/GSPSelectorNames.h>
 #import <GSPerformance/GSPerformance.h>
 
 #include <GSPerformance/gsp_format.h>
@@ -1035,6 +1036,23 @@ cmd_info(NSArray *args)
            (unsigned long)[p.signposts count], (unsigned long)[p.logMessages count],
            (unsigned long)[p.leakSnapshots count], (unsigned long)[p.zombies count],
            (unsigned long)[p.methodNames count]]);
+      if (p.selectorReferenceCount)
+        {
+          NSUInteger unresolved = 0;
+          NSMutableArray *why = [NSMutableArray array];
+          for (NSNumber *reason in [[p.selectorUnresolved allKeys] sortedArrayUsingSelector: @selector(compare:)])
+            {
+              NSUInteger n = [[p.selectorUnresolved objectForKey: reason] unsignedIntegerValue];
+              unresolved += n;
+              [why addObject: [NSString stringWithFormat: @"%@ %lu",
+                GSPSelectorResolutionText((GSPSelectorResolution)[reason intValue]), (unsigned long)n]];
+            }
+          out([NSString stringWithFormat:
+            @"  compiled method names: %lu selector references; %lu named from the trace's name pool, %lu from image files, %lu unresolved%@\n",
+            (unsigned long)p.selectorReferenceCount, (unsigned long)p.selectorNamesFromPool,
+            (unsigned long)p.selectorNamesFromImages, (unsigned long)unresolved,
+            [why count] ? [NSString stringWithFormat: @" (%@)", [why componentsJoinedByString: @", "]] : @""]);
+        }
       out(@"  per-thread sample weights (timer overruns included):\n");
       for (GSPThreadInfo *thread in [p sortedThreads])
         {

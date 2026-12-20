@@ -3,25 +3,17 @@
 and the library unloaded during the dump."""
 from pathlib import Path
 import re
-import struct
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from selector_names import method_names
 
 out = Path(sys.argv[1])
 
 def methods(mode):
-    result = []
-    for path in (out / ('method-race-' + mode + '.gstrace')).glob('events-*.bin'):
-        data = path.read_bytes()
-        offset = struct.unpack_from('<I', data, 12)[0]
-        while offset + 24 <= len(data):
-            kind, flags, size = struct.unpack_from('<HHI', data, offset)
-            assert size >= 24 and offset + size <= len(data), path
-            if kind == 15:
-                imp = struct.unpack_from('<Q', data, offset + 24)[0]
-                name = data[offset + 32:offset + size].split(b'\0')[0].decode()
-                result.append((imp, name))
-            offset += size
-    return result
+    # METHOD records and, from v0.1.17, selector references named from the
+    # trace's capture-time pool.
+    return method_names(out / ('method-race-' + mode + '.gstrace'))[0]
 
 negative = (out / 'method-race-imagenext.txt').read_text()
 assert 'finished cleanly: yes' in negative, negative

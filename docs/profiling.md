@@ -393,22 +393,28 @@ no names are lost. If a class's method table changes while it is being
 read, that class is skipped, and `gstrace info` warns: "Method names: N class
 method tables changed while they were read and were skipped".
 
+On libobjc2 the agent does not read compiled method names in the target.
+It records each method's selector entry (its image, build ID and offset),
+and at the end of the recording the recorder reads the names from the image
+files, checking each file's build ID and selector section first, and keeps
+them in the trace as `selector-names.bin`. A trace opened later uses those
+names first and the image file only if it is still there with the same build
+ID. A method whose name cannot be read that way stays unnamed, and `gstrace
+info` counts it under "compiled method names" with the reason: for example
+an image without a build ID, a relocation type the reader does not handle,
+or an image file that has been replaced. Traces from v0.1.17 opened in
+v0.1.16 or earlier show these methods by address.
+
 **Known limitation.** libobjc2 2.3's `sel_getName` reads its selector-table
 entry after releasing the table's lock, and the table's vector is
-reallocated when it fills. It starts with 65,536 reserved slots, so the
-method dump is safe while the process has registered at most 65,536
-selectors beyond them. Registering the 65,537th reallocates the vector, as
-does each later doubling. A dump that is inside `sel_getName` at that moment
-crashes the target with SIGSEGV. The dump calls `sel_getName` only to name
-compiled methods it has not named before, which happens at three moments:
-the first dump, a dump after an image with new compiled classes loads, and
-the final dump. So a process past the bound is exposed only while it is
-still registering selectors during one of those dumps. Measured counts: a
-small Foundation tool registers 8,750 selectors, and the Dashboard app
-registers 25,306 at its welcome window. The agent cannot take the table's
-lock from outside the runtime. `Tests/selector-boundary-checks.py` checks
-the bound to the selector. In zombie mode the agent also calls
-`sel_getName` for the selector sent to a zombie, with the same exposure.
+reallocated when it fills (at 65,536 registered selectors beyond 65,536
+reserved slots, then at each doubling). Up to v0.1.16 the method dump named
+compiled methods through `sel_getName` and was exposed to that; from v0.1.17
+it is not, and `Tests/selector-boundary-checks.py` records a process across
+the reallocation. In zombie mode the agent still calls `sel_getName` for the
+selector sent to a zombie, with the same exposure. Selectors registered only
+at run time (not in an image's selector section) are not named by the
+method dump.
 
 ## Blocked Linux wall attribution (development)
 

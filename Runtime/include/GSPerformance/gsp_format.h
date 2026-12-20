@@ -99,6 +99,8 @@ enum gsp_record_type
   GSP_REC_THREAD_NAME = 25, /* tid renamed; payload = new name (NUL-terminated).
                                Readers before v0.1.11 skip it and keep the
                                name from the thread's GSP_REC_THREAD. */
+  GSP_REC_SELECTOR_REF = 26,   /* gsp_selector_ref_payload (v0.1.17+) */
+  GSP_REC_SELECTOR_IMAGE = 27, /* gsp_selector_image_payload + spans (v0.1.17+) */
   GSP_REC_TYPE_COUNT
 };
 
@@ -312,6 +314,90 @@ typedef struct gsp_zombie_payload
   uint32_t stack;
   uint32_t reserved;
 } gsp_zombie_payload;
+
+/* Compiled method names without the runtime's selector table (v0.1.17+).
+
+   A SELECTOR_REF names one compiled method by where its selector entry
+   lives, not by its name: the IMP, the image (a SELECTOR_IMAGE handle in the
+   same stream) and the entry's image-relative virtual address in that
+   image's __objc_selectors section.  The recorder resolves the name from
+   the image file on disk, after checking its build ID, and keeps the names
+   it found in the trace (selector-names.bin) so a moved trace keeps them.
+   GSP_REC_METHOD keeps its bytes and meaning; old readers skip both new
+   types as unknown records, so they show these methods as addresses.
+
+   All fields are little endian, as the rest of the stream.  The records'
+   own schema and size fields come first, so a reader refuses a payload of
+   an unknown schema or a truncated one without guessing.
+
+   gsp_selector_ref_payload, 40 bytes:
+     0  u16 schema (1)      2  u16 flags (0)       4  u32 payload_bytes (40)
+     8  u64 imp            16  u64 image (handle)  24  u64 selector_offset
+    32  u32 class_name (STRING id, 0 = unknown)    36  u8 prefix ('-' or '+')
+    37  u8 reserved[3] (0)
+
+   gsp_selector_image_payload, 120 bytes, then span_count spans of 24 bytes;
+   payload_bytes = 120 + 24 * span_count:
+     0  u16 schema (1)      2  u16 flags (0)       4  u32 payload_bytes
+     8  u64 image (handle, unique in the stream, never 0)
+    16  u64 load_generation (the loader's add count when indexed)
+    24  u64 load_bias      32  u64 selectors_vaddr 40  u64 selectors_bytes
+    48  u16 machine (ELF e_machine)                50  u16 build_id_length (1..64)
+    52  u32 span_count (1..16)                     56  u8 build_id[64], zero padded
+   gsp_selector_span, 24 bytes:
+     0  u64 vaddr           8  u64 memory_bytes   16  u32 flags (PF_*)  20  u32 reserved (0)
+
+   An image without a build ID gets no SELECTOR_IMAGE, and its methods no
+   SELECTOR_REF: their names are withheld, as before, with a diagnostic.  */
+#define GSP_SELECTOR_SCHEMA 1
+#define GSP_SELECTOR_SPANS_MAX 16
+
+typedef struct gsp_selector_ref_payload
+{
+  uint16_t schema;
+  uint16_t flags;
+  uint32_t payload_bytes;
+  uint64_t imp;
+  uint64_t image;
+  uint64_t selector_offset;
+  uint32_t class_name;
+  uint8_t prefix;
+  uint8_t reserved[3];
+} gsp_selector_ref_payload;
+
+typedef struct gsp_selector_span
+{
+  uint64_t vaddr;
+  uint64_t memory_bytes;
+  uint32_t flags;
+  uint32_t reserved;
+} gsp_selector_span;
+
+typedef struct gsp_selector_image_payload
+{
+  uint16_t schema;
+  uint16_t flags;
+  uint32_t payload_bytes;
+  uint64_t image;
+  uint64_t load_generation;
+  uint64_t load_bias;
+  uint64_t selectors_vaddr;
+  uint64_t selectors_bytes;
+  uint16_t machine;
+  uint16_t build_id_length;
+  uint32_t span_count;
+  uint8_t build_id[64];
+  /* followed by span_count gsp_selector_span */
+} gsp_selector_image_payload;
+
+#if defined(__cplusplus)
+#  define GSP_FORMAT_STATIC_ASSERT static_assert
+#else
+#  define GSP_FORMAT_STATIC_ASSERT _Static_assert
+#endif
+GSP_FORMAT_STATIC_ASSERT(sizeof(gsp_selector_ref_payload) == 40, "selector ref layout");
+GSP_FORMAT_STATIC_ASSERT(sizeof(gsp_selector_span) == 24, "selector span layout");
+GSP_FORMAT_STATIC_ASSERT(sizeof(gsp_selector_image_payload) == 120, "selector image layout");
 
 #define GSP_RECORD_ALIGN(n) (((n) + 7u) & ~7u)
 

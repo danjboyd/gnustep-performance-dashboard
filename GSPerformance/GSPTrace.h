@@ -198,6 +198,13 @@ typedef struct GSPIOEvent
 @property (nonatomic, readonly) NSArray *leakSnapshots;  /* GSPLeakSnapshot */
 @property (nonatomic, readonly) NSArray *zombies;
 @property (nonatomic, readonly) NSDictionary *methodNames; /* NSNumber imp -> NSString */
+/* Compiled methods recorded as selector references (v0.1.17+): how many,
+   how many were named from the trace's capture-time pool or from the image
+   file, and the rest by GSPSelectorResolution (NSNumber -> NSNumber count). */
+@property (nonatomic, readonly) NSUInteger selectorReferenceCount;
+@property (nonatomic, readonly) NSUInteger selectorNamesFromPool;
+@property (nonatomic, readonly) NSUInteger selectorNamesFromImages;
+@property (nonatomic, readonly) NSDictionary *selectorUnresolved;
 @property (nonatomic, readonly) GSPStackTable *stacks;
 
 /* C tables, sorted by time. */
