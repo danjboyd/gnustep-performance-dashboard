@@ -261,7 +261,8 @@ if [ "$(uname -s)" = Linux ]; then
   # build container) skips the checks that read workflow YAML.
   python3 -c 'import yaml' >/dev/null 2>&1 && have_yaml=1 || have_yaml=0
   for static in robin-source-checks csd-ci-checks custom-source-checks release-producer-checks \
-                csd-source-checks csd-final-review-checks csd-postprepare-checks custom-signing-checks; do
+                csd-source-checks csd-final-review-checks csd-postprepare-checks custom-signing-checks \
+                gate-diagnostics-checks; do
     if [ "$have_yaml" = 0 ] && grep -qE '^[[:space:]]*import yaml' "$ROOT/Tests/$static.py"; then
       skip "CI static check: $static (python3-yaml not installed)"
     elif python3 "$ROOT/Tests/$static.py" >"$OUT/$static.log" 2>&1; then

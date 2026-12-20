@@ -264,6 +264,27 @@ jobs:
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           bash .github/scripts/libc-e2e-ci.sh run
+      # The same gate diagnostics, in the same artifact shape, as the x86
+      # job's x86-gate-diagnostics (Tests/gate-diagnostics-checks.py keeps
+      # the two path lists identical).
+      - name: Keep aarch64 gate diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aarch64-gate-diagnostics
+          path: |
+            Tests/out/repeat-noise.log
+            Tests/out/httpish-route-gate.log
+            Tests/out/signpost-abs-floor.log
+            Tests/out/httpish-set-abs.log
+            Tests/out/httpish-routes.txt
+            Tests/out/httpish-after-routes.txt
+            Tests/out/repeat-noise/gate-fixtures/**/*.txt
+            Tests/out/repeat-noise/gate-fixtures/**/*.err
+            Tests/out/repeat-noise/gate-fixtures/**/results.json
+            Tests/out/signpost-abs-floor/**/*.txt
+            Tests/out/signpost-abs-floor/**/*.err
+
       - name: Hook stress (native ARM, 50 allocation, file and network recordings)
         run: |
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
