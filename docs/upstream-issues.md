@@ -127,6 +127,24 @@ The SDK pin d898f703 (1.31.1) predated the fix; v0.1.17 pins base-1_32_0
 (15dd3752). Nothing to report upstream; the httpish fixture no longer shares
 files between workers (v0.1.16 candidate 2d).
 
+## Lead: libs-base 1.32 crashes mapping a missing file
+
+**Status:** drafted 2026-12-21, filed for Daniel's review as AIManager
+upstream report #115, not posted:
+`upstream-issues/7-libs-base-mapped-null-error.md`, reproducer
+`mapped_null_error.m`. Reproduced on master 74ffadc62 built with GCC and
+the GNU runtime, and on base-1_32_0; base-1_31_1 returns nil.
+
+`+[NSData dataWithContentsOfMappedFile:]`, `-initWithContentsOfMappedFile:`
+and `-initWithContentsOfFile:options:NSDataReadingMappedAlways error:NULL`
+crash with SIGSEGV on a missing file (or a directory) instead of returning
+nil: `getContentsOfFile()` (`Source/NSData.m`) writes `*error` without
+checking for NULL, since 7474ed7e (2025-05-27). Found in v0.1.17's
+integration run, when the selector-name reader resolved a missing image.
+
+Workaround: `GSPMapFile()` (`GSPerformance/GSPFileMap.m`) passes a real
+error pointer on libs-base 1.32 and checks the path first on older releases.
+
 ## Lead: quitting under the Sombre theme recurses until the stack overflows
 
 **Status:** explained 2026-10-17: the pool-list lead above. Built without
