@@ -966,6 +966,19 @@ check "method dump survives a library unloaded while the dump reads it" \
 check "heap next into image data is rejected without a phantom; cross-image category retained; unloaded class counted" \
   "python3 '$ROOT/Tests/method-dump-checks.py' '$OUT'"
 
+# Compiled method names come from the native relative relocations: on each
+# selector entry's name word, one R_X86_64_RELATIVE (x86_64) or
+# R_AARCH64_RELATIVE (aarch64), read from the files by an independent ELF
+# reader, and every reference to the PIE executable and the shared object is
+# named from the trace's pool.  On the aarch64 job this is the native proof
+# of the AArch64 relocation path.
+if python3 "$ROOT/Tests/selector-relocation-checks.py" "$OUT" >"$OUT/selector-relocations.txt" 2>&1; then
+  pass "compiled method names from native relative relocations ($(uname -m)): $(sed 's/^selector relocations: //' "$OUT/selector-relocations.txt" | paste -sd ';' -)"
+else
+  cat "$OUT/selector-relocations.txt"
+  fail "compiled method names from native relative relocations ($(uname -m)) (see above)"
+fi
+
 # libobjc2's selector table reallocates at 131,073 entries; the method dump
 # names compiled methods without sel_getName, so it survives that and names
 # a class loaded after it.  Skips with its reason when libobjc's symbol table

@@ -1052,6 +1052,8 @@ cmd_info(NSArray *args)
             (unsigned long)p.selectorReferenceCount, (unsigned long)p.selectorNamesFromPool,
             (unsigned long)p.selectorNamesFromImages, (unsigned long)unresolved,
             [why count] ? [NSString stringWithFormat: @" (%@)", [why componentsJoinedByString: @", "]] : @""]);
+          if ([[t.info objectForKey: @"SelectorNamePool"] isEqual: @"withheld"])
+            out(@"  compiled method names: the recorder withheld the trace's name pool to stay within --max-size\n");
         }
       out(@"  per-thread sample weights (timer overruns included):\n");
       for (GSPThreadInfo *thread in [p sortedThreads])

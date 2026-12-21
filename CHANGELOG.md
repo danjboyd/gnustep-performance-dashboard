@@ -8,6 +8,18 @@
   author, uploader, actor, owner or commit email), and refuses to write any
   receipt with a login or email key; the v0.1.16 receipts still held them.
 
+- On libobjc2, compiled methods are named without `sel_getName`: the agent
+  records each method's selector entry (records 26 and 27), and the
+  recorder reads the names from the image files at the end of the recording
+  into the trace's `selector-names.bin`, so the 131,072-entry selector-table
+  bound no longer applies to the method dump. The name pool counts toward
+  `--max-size`: when it would not fit, it is withheld and the names come
+  from the image files when the trace is read.
+- Older readers (v0.1.16 and earlier) skip the new records and show such
+  traces with "ObjC methods: 0". In a trace that also has METHOD records,
+  they credit a method named only by reference to the nearest named method
+  below its address; open those traces with v0.1.17 or later.
+
 ## 0.1.16
 
 - Local packages refuse a bundled GNUstep library that was rebuilt or

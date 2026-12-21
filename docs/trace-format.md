@@ -181,6 +181,78 @@ recorded no ALLOC, FREE, leak or zombie records, and the text names the runtime.
 The main-wall Hangs interpretation is unchanged. See
 [blocked stack design](v019-blocked-stacks.md) for cache/lifetime constraints.
 
+## Selector references and the name pool (from v0.1.17)
+
+On libobjc2 the agent no longer asks the runtime for a compiled method's
+selector name (`sel_getName`, whose table can be reallocated under it; see
+[profiling.md](profiling.md)). It records where the selector's name is and
+leaves the name to the recorder and the readers. Both records are additive:
+the format version stays 1, and older readers skip them by size.
+
+Record 26, `GSP_REC_SELECTOR_REF`, has a 40-byte payload: u16 schema (1),
+u16 flags (0), u32 payload_bytes (40), u64 imp (the method's address), u64
+image (a SELECTOR_IMAGE handle in the same stream), u64 selector_offset (the
+`__objc_selectors` entry's address minus the load bias), u32 class_name (a
+STRING id, 0 if unknown), u8 prefix (`-` or `+`) and three reserved zero
+bytes.
+
+Record 27, `GSP_REC_SELECTOR_IMAGE`, comes once per image before its first
+reference: a 120-byte head (u16 schema 1, u16 flags 0, u32 payload_bytes =
+120 + 24 × span_count, u64 handle (unique in the stream, never 0), u64
+load_generation, u64 load_bias, u64 selectors_vaddr, u64 selectors_bytes (a
+multiple of 16), u16 ELF machine (62 x86_64, 183 aarch64), u16
+build_id_length (1–64), u32 span_count (1–16), 64 bytes of zero-padded
+build ID), then one 24-byte span per PT_LOAD (u64 vaddr, u64 memory_bytes,
+u32 p_flags, u32 reserved 0). An image without a build ID or load layout
+gets no references; a DIAGNOSTIC says how many method names were withheld.
+Zombie naming and the GCC-runtime method dump still use `sel_getName`.
+
+**Embedding: option (b), a name pool.** At the end of a recording the
+recorder reads each referenced selector entry's name from the image file
+(its build ID, machine and selector section must match the record; PIE and
+shared objects need exactly one `R_X86_64_RELATIVE` or `R_AARCH64_RELATIVE`
+relocation for the entry, REL and RELR sections are refused) and writes the
+names, or the reason each one could not be read, to `selector-names.bin` in
+the bundle root. The rejected alternative (c) copied each image's selector
+section bytes into the trace and left resolution to the reader; on the
+probe fixtures it cost about 2–4 times as much per image (about 624/1,072/336
+bytes against 288/288/136).
+
+`selector-names.bin`: a 16-byte header (`GSPSELN\0`, u32 version 1, u32
+image_count), then per image an 80-byte head (u16 machine, u16
+build_id_length, u32 entry_count, u32 pool_bytes (a multiple of 8), u32
+reserved 0, 64 bytes of build ID), entry_count 16-byte entries sorted by
+offset (u64 selector_offset, u32 pool offset or reason, u32 name length; a
+length of 0 means unresolved and the u32 is the reason), and the pool:
+NUL-terminated UTF-8 names (at most 768 bytes each), NUL-padded to 8.
+Reasons: 1 file unavailable, 2 build ID mismatch, 3 unsupported image, 4
+selector section mismatch, 5 bad offset, 6 unsupported relocation, 7 missing
+relocation, 8 ambiguous relocation, 9 name not file backed, 10 malformed
+name, 11 no image record, 12 malformed record. A malformed pool (magic,
+version, any bound, trailing bytes) is treated as absent.
+
+Readers name a reference from the pool first, then from the live image file
+if its build ID, machine and selector section match, and otherwise leave it
+unresolved with the reason (`gstrace info` counts both sources and the
+reasons). A METHOD name for the same address is never overridden.
+
+The pool counts toward `gstrace record --max-size`: it is written after the
+last size check, so the recorder writes it only if the bundle's files plus
+the pool stay within the limit. Otherwise it is withheld (Info.plist
+`SelectorNamePool` = `withheld`, a recorder warning and a line in `gstrace
+info`), and readers name the references from the image files as without a
+pool. A trace opened while it is still being recorded finds no pool and uses
+the image files; that reader does not re-read the pool once it appears.
+
+**Older readers and mixed traces.** v0.1.16 and earlier readers skip both
+records. A trace from a current agent carries no METHOD records for compiled
+libobjc2 methods, so those readers show "ObjC methods: 0" and fall back to
+the image's own symbol table, as for any unnamed function. In a trace that
+mixes METHOD records with reference-only methods (only a synthetic fixture
+does so today), the address-only lookup of those readers credits a
+reference-only method to the nearest METHOD name below its address. Open
+such traces with v0.1.17 or later; no marker record warns older readers.
+
 ## Optional Linux IMAGE identity suffix
 
 The version1 stream keeps its existing IMAGE header and NUL-terminated path.

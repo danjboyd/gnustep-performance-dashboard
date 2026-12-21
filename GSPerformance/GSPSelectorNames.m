@@ -536,8 +536,31 @@ scan_stream(NSString *path, NSMutableDictionary *images, NSMutableDictionary *of
     }
 }
 
+uint64_t
+GSPSelectorBundleBytes(NSString *bundle)
+{
+  uint64_t total = 0;
+  NSFileManager *fm = [NSFileManager defaultManager];
+  for (NSString *name in [fm enumeratorAtPath: bundle])
+    {
+      /* attributesOfItemAtPath: does not follow a final symbolic link.  */
+      NSDictionary *attributes = [fm attributesOfItemAtPath:
+        [bundle stringByAppendingPathComponent: name] error: NULL];
+      if ([[attributes fileType] isEqual: NSFileTypeRegular])
+        total += [attributes fileSize];
+    }
+  return total;
+}
+
 NSUInteger
 GSPSelectorWriteNamePool(NSString *bundle, NSString **error)
+{
+  return GSPSelectorWriteNamePoolWithin(bundle, 0, NULL, error);
+}
+
+NSUInteger
+GSPSelectorWriteNamePoolWithin(NSString *bundle, uint64_t maximumBundleBytes,
+                               uint64_t *poolBytes, NSString **error)
 {
   NSFileManager *fm = [NSFileManager defaultManager];
   NSMutableDictionary *images = [NSMutableDictionary dictionary];
@@ -571,6 +594,22 @@ GSPSelectorWriteNamePool(NSString *bundle, NSString **error)
         image, @"image", names, @"names", reasons, @"reasons", nil]];
     }
   NSData *data = GSPSelectorNamePoolData(entries);
+  if (poolBytes)
+    *poolBytes = [data length];
+  if (maximumBundleBytes)
+    {
+      uint64_t used = GSPSelectorBundleBytes(bundle);
+      if (used + [data length] > maximumBundleBytes)
+        {
+          if (error)
+            *error = [NSString stringWithFormat:
+              @"the name pool (%llu bytes) was not written: with it the trace would pass its "
+              @"--max-size of %llu bytes (%llu already written)",
+              (unsigned long long)[data length], (unsigned long long)maximumBundleBytes,
+              (unsigned long long)used];
+          return references;
+        }
+    }
   NSString *target = [bundle stringByAppendingPathComponent: [GSPSelectorNamePool fileName]];
   if (![data writeToFile: target atomically: YES] && error)
     *error = [NSString stringWithFormat: @"could not write %@", [GSPSelectorNamePool fileName]];

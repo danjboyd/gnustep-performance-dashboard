@@ -81,6 +81,18 @@ BOOL GSPSelectorResolveData(NSData *file, GSPSelectorImage *image,
    nothing).  Errors writing the pool are reported, never fatal.  */
 NSUInteger GSPSelectorWriteNamePool(NSString *bundle, NSString **error);
 
+/* The same, inside a size budget: with maximumBundleBytes > 0 the pool is
+   written only if the bundle's regular files plus the pool stay within it
+   (gstrace record --max-size); otherwise it is withheld, *error says why,
+   and readers name the references from the image files as without a pool.
+   *poolBytes (optional) receives the pool's size, written or not.  */
+NSUInteger GSPSelectorWriteNamePoolWithin(NSString *bundle, uint64_t maximumBundleBytes,
+                                          uint64_t *poolBytes, NSString **error);
+
+/* Bytes in the bundle's regular files, as the recorder counts them for
+   --max-size (directories recursed, links not followed).  */
+uint64_t GSPSelectorBundleBytes(NSString *bundle);
+
 /* The pool's bytes for the given images (tests and the recorder).
    entries: NSArray of NSDictionary { @"image": GSPSelectorImage,
    @"names": NSDictionary, @"reasons": NSDictionary }.  */

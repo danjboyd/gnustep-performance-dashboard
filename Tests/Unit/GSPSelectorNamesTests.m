@@ -388,6 +388,27 @@ selector_ref_payload(uint64_t imp, uint64_t handle, uint64_t offset, uint32_t cl
   XCTAssertNil(p.methodNames[@0x401400]);
   XCTAssertNil(p.methodNames[@0x401500]);
 
+  /* --max-size counts the pool: one byte short of room, it is withheld and
+     the reason names the limit; with exactly enough room it is written.  */
+  NSString *pool = [bundle stringByAppendingPathComponent: @"selector-names.bin"];
+  uint64_t used = GSPSelectorBundleBytes(bundle), poolBytes = 0;
+  NSString *problem = nil;
+  XCTAssertTrue(used > 0);
+  XCTAssertEqual(GSPSelectorWriteNamePoolWithin(bundle, used + 1, &poolBytes, &problem), (NSUInteger)5);
+  XCTAssertTrue(poolBytes > 1);
+  XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath: pool]);
+  XCTAssertTrue([problem rangeOfString: @"--max-size"].location != NSNotFound, @"%@", problem);
+  XCTAssertEqual(GSPSelectorBundleBytes(bundle), used);
+  problem = nil;
+  XCTAssertEqual(GSPSelectorWriteNamePoolWithin(bundle, used + poolBytes - 1, NULL, &problem), (NSUInteger)5);
+  XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath: pool]);
+  problem = nil;
+  XCTAssertEqual(GSPSelectorWriteNamePoolWithin(bundle, used + poolBytes, NULL, &problem), (NSUInteger)5);
+  XCTAssertNil(problem);
+  XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: pool]);
+  XCTAssertEqual(GSPSelectorBundleBytes(bundle), used + poolBytes);
+  [[NSFileManager defaultManager] removeItemAtPath: pool error: NULL];
+
   /* The recorder's pool keeps the names once the image file is gone.  */
   XCTAssertEqual(GSPSelectorWriteNamePool(bundle, NULL), (NSUInteger)5);
   XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:

@@ -133,6 +133,7 @@ target_architecture(NSString *path, int depth)
   BOOL _finished;
   int _exitStatus;
   NSString *_stopReason;
+  NSString *_selectorNamePool;   /* written, withheld (--max-size), or nil */
   NSString *_stopTrigger;
   NSString *_targetArchitecture;
   NSError *_recordingError;
@@ -751,8 +752,14 @@ under(NSString *value, NSString *root)
 
 - (void) writeSelectorNamePool
 {
+  /* The pool is written after the last size check, so it is counted here:
+     it is withheld rather than take the bundle past --max-size.  */
   NSString *problem = nil;
-  NSUInteger references = GSPSelectorWriteNamePool(_tracePath, &problem);
+  uint64_t poolBytes = 0;
+  NSUInteger references = GSPSelectorWriteNamePoolWithin(_tracePath, _options.maximumTraceBytes,
+                                                         &poolBytes, &problem);
+  if (references)
+    _selectorNamePool = problem ? @"withheld" : @"written";
   if (problem && references)
     NSLog(@"Method names: %@; names come from the image files when the trace is read", problem);
 }
@@ -792,6 +799,8 @@ under(NSString *value, NSString *root)
   if (final)
     {
       [info setObject: [NSDate date] forKey: @"EndDate"];
+      if (_selectorNamePool)
+        [info setObject: _selectorNamePool forKey: @"SelectorNamePool"];
       [info setObject: [NSNumber numberWithInt: _exitStatus] forKey: @"ExitStatus"];
       if (_stopReason)
         [info setObject: _stopReason forKey: @"StopReason"];
