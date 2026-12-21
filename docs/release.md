@@ -356,11 +356,11 @@ the other (the v0.1.15 step 5 stopped on the receipt before the gate ran).
 against a live feed. `Tests/publish-execute-checks.py` covers the receipts
 without a network.
 
-The [v0.1.14 release ledger](v0.1.14-validation.md#published-v0114-2026-12-12-utc-2026-12-11-ct)
+The [v0.1.16 release ledger](v0.1.16-validation.md#published-v0116-2026-12-21-utc-2026-12-21-ct)
 records the most recent publication: source and tag, hosted CI, Release,
 signing and Pages runs, the seven asset identities, the live stable-feed
 check and gate 2. The
-[v0.1.13 ledger](v0.1.13-validation.md#published-v0113-2026-12-04) records
+[v0.1.15 ledger](v0.1.15-validation.md#published-v0115-2026-12-15-utc-2026-12-15-ct) records
 the one before.
 
 ## Packaging boundaries
