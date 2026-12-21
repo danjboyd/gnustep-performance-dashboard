@@ -241,7 +241,9 @@ last size check, so the recorder writes it only if the bundle's files plus
 the pool stay within the limit. Otherwise it is withheld (Info.plist
 `SelectorNamePool` = `withheld`, a recorder warning and a line in `gstrace
 info`), and readers name the references from the image files as without a
-pool. A trace opened while it is still being recorded finds no pool and uses
+pool. The recorder rewrites `Info.plist` after this decision (to record
+`SelectorNamePool` and the end of the run); that rewrite is not counted
+toward the limit, as before. A trace opened while it is still being recorded finds no pool and uses
 the image files; that reader does not re-read the pool once it appears.
 
 **Older readers and mixed traces.** v0.1.16 and earlier readers skip both
