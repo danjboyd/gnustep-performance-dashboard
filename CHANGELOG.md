@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The publication wrapper's receipts no longer carry GitHub account
+  fields. `publish-execute.py` trims the step 2 release JSON and the
+  step 5 workflow-runs fallback to the identities the receipts need (no
+  author, uploader, actor, owner or commit email), and refuses to write any
+  receipt with a login or email key; the v0.1.16 receipts still held them.
+
 ## 0.1.16
 
 - Local packages refuse a bundled GNUstep library that was rebuilt or

@@ -170,7 +170,7 @@ fi
 
 echo "== Publication wrapper receipts"
 if python3 "$ROOT/Tests/publish-execute-checks.py" >"$OUT/publish-execute.log" 2>&1; then
-  pass "publication wrapper: Pages receipt status, account count only, relative paths, feed gate independent of the receipt"
+  pass "publication wrapper: Pages receipt status, account count only, relative paths, feed gate independent of the receipt, API receipts trimmed and login/email keys refused"
 else
   cat "$OUT/publish-execute.log"
   fail "publication wrapper receipts (see above)"
