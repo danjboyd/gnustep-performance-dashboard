@@ -354,7 +354,8 @@ selector_ref_payload(uint64_t imp, uint64_t handle, uint64_t offset, uint32_t cl
   [b thread: 4343 name: "main" main: YES at: b.start];
   /* A use before its definitions: resolved once they are read.  */
   [b record: GSP_REC_SELECTOR_REF payload: selector_ref_payload(0x401000, 9, 0x3010, 1, '-')];
-  [b image: [elf fileSystemRepresentation] base: bias start: bias end: bias + 0x6000
+  /* The reader decodes image paths as UTF-8.  */
+  [b image: [elf UTF8String] base: bias start: bias end: bias + 0x6000
    buildID: identifier];
   [b string: 1 value: "Worker"];
   [b record: GSP_REC_SELECTOR_IMAGE payload: selector_image_payload(9, bias, identifier, 3)];
@@ -462,8 +463,11 @@ selector_ref_payload(uint64_t imp, uint64_t handle, uint64_t offset, uint32_t cl
       XCTAssertEqualObjects(reasons[@0x3010], @(GSPSelectorFileUnavailable));
     }
 
+#if !defined(_WIN32)
   /* A stream listed in the bundle but gone when it is read (a dangling
-     link), and one that cannot be read: no pool, no crash.  */
+     link), and one that cannot be read: no pool, no crash.  Not on
+     Windows, where chmod 0 does not deny reads and symbolic links need a
+     privilege.  */
   NSString *bundle = [dir stringByAppendingPathComponent: @"vanished.gstrace"];
   XCTAssertTrue([fm createDirectoryAtPath: bundle withIntermediateDirectories: YES
                                attributes: nil error: NULL]);
@@ -477,6 +481,7 @@ selector_ref_payload(uint64_t imp, uint64_t handle, uint64_t offset, uint32_t cl
   XCTAssertEqual(GSPSelectorWriteNamePool(bundle, &error), (NSUInteger)0);
   XCTAssertFalse([fm fileExistsAtPath: [bundle stringByAppendingPathComponent: @"selector-names.bin"]]);
   chmod([locked fileSystemRepresentation], 0600);
+#endif
   [fm removeItemAtPath: dir error: NULL];
 }
 
