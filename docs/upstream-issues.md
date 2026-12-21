@@ -121,11 +121,11 @@ Workaround: `GSPTrace` maps event streams with `mmap()` itself.
 Reading a file that another thread truncates mid-read raised
 NSMallocException ("Default zone has run out of memory") on libs-base
 before b00e5aa28 (getContentsOfFile shrinks its buffer with a realloc to 0,
-which default_realloc treated as an allocation failure); fixed on master
-since base-1_32_0 (NSZoneRealloc calls realloc directly for the default
-zone). Our SDK pin (d898f703) predates the fix. Nothing to report upstream;
-the httpish fixture no longer shares files between workers (v0.1.16
-candidate 2d).
+which default_realloc treated as an allocation failure); fixed in
+base-1_32_0 (NSZoneRealloc calls realloc directly for the default zone).
+The SDK pin d898f703 (1.31.1) predated the fix; v0.1.17 pins base-1_32_0
+(15dd3752). Nothing to report upstream; the httpish fixture no longer shares
+files between workers (v0.1.16 candidate 2d).
 
 ## Lead: quitting under the Sombre theme recurses until the stack overflows
 

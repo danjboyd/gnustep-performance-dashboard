@@ -230,7 +230,7 @@ if [ "$(uname -s)" = Linux ]; then
   fi
   echo "== Bundled GNUstep library toolchain check"
   if bash "$ROOT/Tests/runtime-libs-checks.sh" "$OUT"; then
-    pass "bundled GNUstep libraries: missing build ID, another compiler and a missing library are refused by name"
+    pass "bundled GNUstep libraries: missing build ID, another compiler, a missing library and a stale Base 1.31 are refused by name"
   else
     fail "bundled GNUstep library toolchain check"
   fi

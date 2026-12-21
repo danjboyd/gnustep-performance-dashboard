@@ -36,42 +36,9 @@
     {
       "name": "libs-base",
       "url": "https://github.com/gnustep/libs-base.git",
-      "revision": "d898f703e618b86f9b7ecb0f05a257cb6ed3ffac",
+      "revision": "15dd3752e86c84bbc10665d64a8b3a8fb0367cf1",
       "configure_args": [],
-      "patches": [
-        {
-          "path": "libs-base/0001-Turn-on-strict-host-verification-by-default.patch",
-          "sha256": "f1a8a5a5ce5f288c5325e5ab0c636e76054002eec2ce76f00b3862d787c73c0f"
-        },
-        {
-          "path": "libs-base/0002-Fix-error-message-and-disable-server-validation-fo.patch",
-          "sha256": "81f9478edf50d8ecbbac6566bdeb2bd2968414663e587c4ca4de2fdcfc3fd659"
-        },
-        {
-          "path": "libs-base/0003-More-TLS-improvements.patch",
-          "sha256": "fa8861096cfb476130e0af8d773be2953c20df92454bd8d2be9b9167e217dc82"
-        },
-        {
-          "path": "libs-base/0004-Improve-TLS-handling.patch",
-          "sha256": "e0e5241a6e137fd54e370b3a698627ab42d52df829b9d989c4ef41246076a92e"
-        },
-        {
-          "path": "libs-base/0005-Add-notification-for-verify-failure.patch",
-          "sha256": "67790903ed79fc544eee1319d346c5b942cb7e3b0721fe97cbf2f4bfd8fca9dd"
-        },
-        {
-          "path": "libs-base/0006-tweak-tls-notification-posting.patch",
-          "sha256": "4904926e1a5b24a83ab647aa1fe43e8c82e7107dde04401e1ba0e6a160d3167b"
-        },
-        {
-          "path": "libs-base/0007-Security-improvement.patch",
-          "sha256": "e2aaf06465b1622fb1312faa4e49aed37823061cd140d4083f9084f68aa9c5e8"
-        },
-        {
-          "path": "libs-base/0008-Fix-for-TLS-host-verification-when-we-have-a-host-ad.patch",
-          "sha256": "93ccc028d223452db6bd99f4066a3644e7364270b13039c35308491c7de1c9dc"
-        }
-      ]
+      "patches": []
     },
     {
       "name": "libs-corebase",

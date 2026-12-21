@@ -179,7 +179,7 @@ app_id="$(build_id "$root/app/PerformanceDashboard.app/PerformanceDashboard")"
 agent_id="$(build_id "$root/app/PerformanceDashboard.app/Resources/libgsperf-agent.so")"
 [ -n "$theme_id" ] || die "no build ID for the AppImage's Adwaita theme"
 [ -n "$back_id" ] || die "no build ID for the AppImage's libs-back"
-toolchain_ids="$(for lib in libgnustep-base.so.1.31 libgnustep-gui.so.0.32 libobjc.so.4.6 libdispatch.so; do
+toolchain_ids="$(for lib in libgnustep-base.so.1.32 libgnustep-gui.so.0.32 libobjc.so.4.6 libdispatch.so; do
   printf '%s=%s\n' "$lib" "$(build_id "$root/runtime/lib/$lib")"
 done)"
 if [[ "$csd_mode" = 1 ]]; then

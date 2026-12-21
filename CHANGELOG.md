@@ -20,6 +20,14 @@
   they credit a method named only by reference to the nearest named method
   below its address; open those traces with v0.1.17 or later.
 
+- Reading a file that is truncated while it is read now returns empty data
+  instead of raising NSMallocException (libs-base b00e5aa28).
+  The SDK's libs-base moves from d898f703 (1.31.1) to the base-1_32_0
+  release (15dd3752): its library is now `libgnustep-base.so.1.32`, Base's
+  eight carry patches are upstream there and are dropped from
+  `packaging/linux`, and hosted CI builds the same release. Local packages
+  refuse a stale `libgnustep-base.so.1.31` beside or instead of it.
+
 ## 0.1.16
 
 - Local packages refuse a bundled GNUstep library that was rebuilt or

@@ -127,7 +127,9 @@ class CustomSources(unittest.TestCase):
             collector.select_custom(self.args)
 
     def test_missing_altered_and_reordered_patch(self):
-        entry = self.lock['components'][3]['patches'][0]
+        # libs-back: Base carries no patches from base-1_32_0 (v0.1.17).
+        index = [c['name'] for c in self.lock['components']].index('libs-back')
+        entry = self.lock['components'][index]['patches'][0]
         path = self.lock_path.parent / entry['path']
         original = path.read_bytes()
         for mode in ('missing', 'altered'):
@@ -136,7 +138,7 @@ class CustomSources(unittest.TestCase):
                 with self.assertRaises((OSError, ValueError)):
                     collector.select_custom(self.args)
                 path.write_bytes(original)
-        self.provenance['components'][3]['applied_patches'].reverse()
+        self.provenance['components'][index]['applied_patches'].reverse()
         self.save_provenance()
         with self.assertRaisesRegex(ValueError, 'revision/patch'):
             collector.select_custom(self.args)

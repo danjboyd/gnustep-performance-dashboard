@@ -527,13 +527,13 @@ def check_review_inputs(manifest_path):
             "review image lacks explicit XFixes development input")
     counts = {component["name"]: len(component.get("patches", [])) for component in lock["components"]}
     expected_counts = {"libobjc2": 0, "libdispatch": 0, "tools-make": 0,
-                       "libs-base": 8, "libs-corebase": 0, "libs-gui": 1, "libs-back": 7}
+                       "libs-base": 0, "libs-corebase": 0, "libs-gui": 1, "libs-back": 7}
     require([component["name"] for component in lock["components"]] == list(expected_counts)
             and counts == expected_counts and manifest.get("sdkPatchCounts") == counts,
             "combined SDK patch inventory mismatch")
     order = [{"component": component["name"], **patch}
              for component in lock["components"] for patch in component.get("patches", [])]
-    require(len(order) == 16 and manifest.get("sdkPatchCount") == 16
+    require(len(order) == 8 and manifest.get("sdkPatchCount") == 8
             and manifest.get("sdkPatchOrder") == order, "combined SDK patch order/count mismatch")
     order_sha = hashlib.sha256(json.dumps(order, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     require(manifest.get("sdkPatchOrderSHA256") == order_sha, "combined SDK patch order digest mismatch")
@@ -545,7 +545,7 @@ def check_review_inputs(manifest_path):
                         patch["sha256"], "review patch " + patch["path"])
     application = manifest.get("applicationPatches", [])
     require(len(application) == 1, "one separately bound application patch required")
-    require(manifest.get("reviewedPatchCount") == len(order) + len(application) == 17,
+    require(manifest.get("reviewedPatchCount") == len(order) + len(application) == 9,
             "combined reviewed patch count mismatch")
     for patch in application:
         verified_digest(inside(root, root / patch["path"]), patch["sha256"], "application patch")

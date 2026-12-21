@@ -43,6 +43,8 @@ class ReviewChecks(unittest.TestCase):
                          '120c916feed6721e98f37720938b46962e8b969e68f87f06f3abdd92e6336882')
         self.assertEqual(hashlib.sha256((ROOT / 'packaging/linux/v0115-review-inputs.json').read_bytes()).hexdigest(),
                          'e698c7fcb6228bad4fbdc3fd0be89bdcc05bb5034359cbcc157f00b926aa2d31')
+        self.assertEqual(hashlib.sha256((ROOT / 'packaging/linux/v0116-review-inputs.json').read_bytes()).hexdigest(),
+                         'b28896c2f7c0113333a79cb47edd9b398095e332297fb5dec696f4c0af4eefb2')
 
     def test_v018_record_is_unchanged_and_v019_retains_its_inputs(self):
         previous = ROOT / 'packaging/linux/v018-review-inputs.json'
@@ -131,16 +133,47 @@ class ReviewChecks(unittest.TestCase):
         # v0.1.16 adds no packaging input and changes no bound file: only the
         # record's texts differ. The arm64 libc table and runtime lists are
         # CI inputs, not packaged, so the record does not bind them.
-        self.assertEqual(ACTIVE_REVIEW, 'packaging/linux/v0116-review-inputs.json')
         old = json.loads((ROOT / 'packaging/linux/v0115-review-inputs.json').read_text())
+        current = json.loads((ROOT / 'packaging/linux/v0116-review-inputs.json').read_text())
+        for record in (old, current):
+            record.pop('note')
+            record.pop('applicationReview')
+        self.assertEqual(current, old)
+
+    def test_v0117_retains_the_v0116_inputs_except_libs_base(self):
+        # v0.1.17 moves libs-base to base-1_32_0 (15dd3752, soname 1.32):
+        # Base's eight carry patches are upstream there and drop, the lock
+        # and the backend dependency policy (new soname) change; every other
+        # input is the v0.1.16 record's.
+        self.assertEqual(ACTIVE_REVIEW, 'packaging/linux/v0117-review-inputs.json')
+        old = json.loads((ROOT / 'packaging/linux/v0116-review-inputs.json').read_text())
         current = json.loads((ROOT / ACTIVE_REVIEW).read_text())
+        lock_path = ROOT / 'packaging/linux' / current['toolchainLock']['path']
+        lock = json.loads(lock_path.read_text())
+        base = next(c for c in lock['components'] if c['name'] == 'libs-base')
+        self.assertEqual(base['revision'], '15dd3752e86c84bbc10665d64a8b3a8fb0367cf1')
+        self.assertEqual(base['patches'], [])
+        self.assertFalse((ROOT / 'packaging/linux/libs-base').exists())
+        self.assertEqual(current['toolchainLock']['sha256'], hashlib.sha256(lock_path.read_bytes()).hexdigest())
+        policy_path = ROOT / 'packaging/linux' / current['backendNeededPolicy']['path']
+        self.assertEqual(current['backendNeededPolicy']['sha256'], hashlib.sha256(policy_path.read_bytes()).hexdigest())
+        policy = json.loads(policy_path.read_text())
+        for key in ('retainedNeeded', 'expectedNeeded'):
+            self.assertIn('libgnustep-base.so.1.32', policy[key])
+            self.assertNotIn('libgnustep-base.so.1.31', policy[key])
+        self.assertEqual(current['sdkPatchCounts'], dict(old['sdkPatchCounts'], **{'libs-base': 0}))
+        self.assertEqual(current['sdkPatchOrder'],
+                         [p for p in old['sdkPatchOrder'] if p['component'] != 'libs-base'])
+        self.assertEqual((current['sdkPatchCount'], current['reviewedPatchCount']), (8, 9))
         self.assertEqual(current['applicationPatches'][0]['appliedSource']['sha256'],
                          hashlib.sha256((ROOT / 'scripts/package-stage.sh').read_bytes()).hexdigest())
         self.assertEqual(current['libcSymbols']['recipe']['sha256'],
                          hashlib.sha256((ROOT / 'packaging/linux/libc-symbols.json').read_bytes()).hexdigest())
+        changed = ('note', 'applicationReview', 'toolchainLock', 'sdkPatchCount', 'sdkPatchCounts',
+                   'sdkPatchOrder', 'sdkPatchOrderSHA256', 'reviewedPatchCount', 'backendNeededPolicy')
         for record in (old, current):
-            record.pop('note')
-            record.pop('applicationReview')
+            for key in changed:
+                record.pop(key)
         self.assertEqual(current, old)
 
     def setUp(self):
@@ -189,7 +222,7 @@ class ReviewChecks(unittest.TestCase):
 
     def test_reviewed_combination_and_order(self):
         result = check.check_review_inputs(self.manifest)
-        self.assertEqual(result["sdkPatchCount"], 16)
+        self.assertEqual(result["sdkPatchCount"], 8)
         self.assertEqual(result["applicationPatchCount"], 1)
         self.update_manifest(lambda value: value["sdkPatchOrder"].reverse())
         with self.assertRaisesRegex(ValueError, "order/count"):

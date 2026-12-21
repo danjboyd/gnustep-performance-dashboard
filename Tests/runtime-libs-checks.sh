@@ -17,7 +17,7 @@ make_runtime() { # dir
   local dir=$1 lib
   mkdir -p "$dir/lib" "$dir/System/Library/Bundles/libgnustep-back-032.bundle"
   printf 'int stand_in(void) { return 0; }\n' >"$OUT/stand-in.c"
-  for lib in lib/libgnustep-base.so.1.31 lib/libgnustep-gui.so.0.32 lib/libobjc.so.4.6 lib/libdispatch.so \
+  for lib in lib/libgnustep-base.so.1.32 lib/libgnustep-gui.so.0.32 lib/libobjc.so.4.6 lib/libdispatch.so \
              System/Library/Bundles/libgnustep-back-032.bundle/libgnustep-back-032; do
     "$CC" -shared -fPIC -Wl,--build-id "$OUT/stand-in.c" -o "$dir/$lib" || return 1
   done
@@ -37,7 +37,7 @@ make_runtime "$OUT/good" || { echo "FAIL could not build the stand-in libraries"
 # The stand-ins carry the build compiler's .comment; the check needs a clang
 # line in libgnustep-base, so give every stand-in the same one when the
 # compiler is not clang.
-if ! readelf -p .comment "$OUT/good/lib/libgnustep-base.so.1.31" | grep -q 'clang version'; then
+if ! readelf -p .comment "$OUT/good/lib/libgnustep-base.so.1.32" | grep -q 'clang version'; then
   printf 'clang version 0.0.0 (stand-in)\0' >"$OUT/comment-ref"
   for f in $(find "$OUT/good" -type f); do
     objcopy --remove-section .comment --add-section .comment="$OUT/comment-ref" "$f" || exit 1
@@ -60,5 +60,16 @@ expect "libgnustep-gui from another compiler is refused with both compilers" 1 \
 cp -a "$OUT/good" "$OUT/missing"
 rm "$OUT/missing/lib/libobjc.so.4.6"
 expect "a missing library is refused by name" 1 "the package has no lib/libobjc.so.4.6" "$OUT/missing"
+
+# Base 1.32 changed the soname: a stale 1.31 Base beside it, or in its
+# place, is refused.
+cp -a "$OUT/good" "$OUT/stale-base"
+cp "$OUT/stale-base/lib/libgnustep-base.so.1.32" "$OUT/stale-base/lib/libgnustep-base.so.1.31"
+expect "a stale libgnustep-base.so.1.31 beside 1.32 is refused" 1 \
+  "stale libgnustep-base.so.1.31 under" "$OUT/stale-base"
+cp -a "$OUT/good" "$OUT/old-base"
+mv "$OUT/old-base/lib/libgnustep-base.so.1.32" "$OUT/old-base/lib/libgnustep-base.so.1.31"
+expect "a package with only libgnustep-base.so.1.31 is refused" 1 \
+  "no libgnustep-base.so.1.32 under" "$OUT/old-base"
 
 exit $failed
