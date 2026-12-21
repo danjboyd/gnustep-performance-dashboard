@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+## 0.1.16
+
+- Local packages refuse a bundled GNUstep library that was rebuilt or
+  replaced outside the gnustep-cli toolchain: `package-linux.sh` now
+  requires a build ID on libgnustep-base, libgnustep-gui, libobjc,
+  libdispatch and the libs-back bundle, and the same compiler in each one's
+  `.comment` as in libgnustep-base, and names the file otherwise. A
+  replaced libgnustep-gui was the cause of the crash under Sombre seen on
+  locally built AppImages.
+
+- The method dump survives a library unloaded while it runs: image memory
+  is copied with `process_vm_readv` instead of read directly, so a class
+  whose image a `dlclose` removed is skipped and counted, and a dump that
+  sees the loader's image set change stops and leaves the rest to the next
+  dump, which re-indexes. Previously this could crash the target.
+
+- The method dump's limit with libobjc2's selector table is stated exactly
+  and tested at the boundary: the dump is safe while a process has
+  registered at most 65,536 selectors beyond libobjc2's 65,536 reserved
+  slots, and is exposed past that only while selectors are still being
+  registered during a dump that names new compiled methods.
+
+- The publication wrapper is in the repository as
+  `.github/scripts/publish-execute.py`, with every per-release value in a
+  plan file. Its step 5 no longer fails writing the Pages receipt (the
+  v0.1.15 publication stopped there before its live feed check ran), the
+  receipt and the live feed gate no longer depend on each other, and its
+  receipts keep only the configured account count and paths relative to
+  their roots. `--dry-run` rehearses step 5 read-only against a live feed.
+
+- aarch64 allocation, file, network and reference-count stacks walk the
+  agent's frame records within the thread's published stack bounds instead
+  of calling libunwind, as sample stacks already did. A thread whose bounds
+  are not known yet keeps no caller frames. x86_64 is unchanged.
+
+- Release checks: the libc symbol table is checked end to end in CI on
+  both architectures against a pinned Debian glibc (the packaged table's on
+  x86_64, a CI-pinned arm64 table on aarch64); crash evidence keeps an
+  aborted target's exception and map pressure, and its check counts as
+  skipped when it cannot run; the x86_64 gate diagnostics keep the live
+  per-route rollups; the httpish fixture's workers use their own scratch
+  files and are counted after they finish.
+
 ## 0.1.15
 
 - Hang analysis recognizes direct win32u message waits as idle when their stack includes the Windows GNUstep run loop.

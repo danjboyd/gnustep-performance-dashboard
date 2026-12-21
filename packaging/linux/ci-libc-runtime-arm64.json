@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "kind": "pd-ci-libc-runtime",
+  "note": "CI only, never packaged; CI-pinned, not part of a review record (no aarch64 package exists). The arm64 libc6 runtime whose libc.so.6 is the build libc-symbols-arm64.json is keyed to, bound over the aarch64 runner's Ubuntu glibc in a private mount namespace for the libc table end-to-end check (.github/scripts/libc-e2e-ci.sh). expectedTable is the table build-libc-symbols.py produced from libc-symbols-arm64.json in two identical runs on 2026-12-15; CI compares against it in place of a review record. The .deb pins rest on the sha256 and sizes recorded on 2026-12-15, which equal debian-security 20261208T173612Z binary-arm64 Packages.xz; the InRelease signature over Packages.xz was not verified.",
+  "arch": "aarch64",
+  "recipe": "libc-symbols-arm64.json",
+  "buildId": "de434b6abb901313cb1b989f26ef77a4e48eb2a6",
+  "libc6Version": "2.41-12+deb13u6",
+  "package": {
+    "name": "libc6",
+    "version": "2.41-12+deb13u6",
+    "debianArch": "arm64",
+    "file": "libc6_2.41-12+deb13u6_arm64.deb",
+    "sha256": "ebcfd639bfc151e63d4826ea573aebc2a1cda2e0558b544fe712ea0fbd58ac30",
+    "size": 2480848,
+    "url": "https://snapshot.debian.org/archive/debian-security/20261208T173612Z/pool/updates/main/g/glibc/libc6_2.41-12+deb13u6_arm64.deb"
+  },
+  "expectedTable": {
+    "sha256": "4af01f07adbda737b822e2b095ecbcdef33f818ab4a8f7d07fdf227f7e54c73c",
+    "size": 36960,
+    "rows": 1238
+  }
+}

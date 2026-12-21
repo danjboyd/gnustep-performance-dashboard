@@ -79,10 +79,16 @@ clang $OBJCFLAGS -g -O0 -Wl,--export-dynamic "$ROOT/Tests/fixtures/method-race.m
   $(gnustep-config --base-libs) -ldl || exit 1
 clang $OBJCFLAGS -g -O0 -shared -fPIC "$ROOT/Tests/fixtures/method-category.m" \
   -o "$OUT/method-category.so" $(gnustep-config --base-libs) || exit 1
+clang $OBJCFLAGS -g -O0 -shared -fPIC "$ROOT/Tests/fixtures/method-unload.m" \
+  -o "$OUT/method-unload.so" $(gnustep-config --base-libs) || exit 1
 cc -std=gnu11 -Wall -Wextra -Werror -I"$ROOT/Runtime" \
   "$ROOT/Tests/fixtures/selector-section.c" -o "$OUT/selector-section" || exit 1
-cc -std=gnu11 -Wall -Wextra -Werror -I"$ROOT/Runtime" \
+cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I"$ROOT/Runtime" \
   "$ROOT/Tests/fixtures/objc-ranges.c" -o "$OUT/objc-ranges" || exit 1
+cc -std=gnu11 -Wall -Wextra -Werror -shared -fPIC \
+  "$ROOT/Tests/fixtures/objc-reindex-lib.c" -o "$OUT/objc-reindex-lib.so" || exit 1
+cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I"$ROOT/Runtime" \
+  "$ROOT/Tests/fixtures/objc-reindex.c" -o "$OUT/objc-reindex" -ldl || exit 1
 clang $OBJCFLAGS -g -O1 -fno-omit-frame-pointer "$ROOT/Tests/fixtures/condpool.m" -o "$OUT/condpool" \
   $(gnustep-config --base-libs) || exit 1
 clang $OBJCFLAGS -O0 "$ROOT/docs/upstream-issues/jpeg_probe_leak.m" \
@@ -162,14 +168,26 @@ else
   fail "agent: AArch64 signal-context samples can call libunwind (see above)"
 fi
 
+echo "== Publication wrapper receipts"
+if python3 "$ROOT/Tests/publish-execute-checks.py" >"$OUT/publish-execute.log" 2>&1; then
+  pass "publication wrapper: Pages receipt status, account count only, relative paths, feed gate independent of the receipt"
+else
+  cat "$OUT/publish-execute.log"
+  fail "publication wrapper receipts (see above)"
+fi
+
 echo "== Stress timeout and crash evidence"
 if python3 "$ROOT/Tests/stress-record-checks.py"; then
   pass "stress timeout preserves diagnostics and continues both arms"
 else
   fail "stress timeout preserves diagnostics and continues both arms"
 fi
-if python3 "$ROOT/Tests/crash-evidence-checks.py"; then
+python3 "$ROOT/Tests/crash-evidence-checks.py" 2>&1 | tee "$OUT/crash-evidence-checks.log"
+rc=${PIPESTATUS[0]}
+if [ $rc -eq 0 ]; then
   pass "crash evidence: a target path over 80 bytes is named and symbolized"
+elif [ $rc -eq 77 ]; then
+  skip "crash evidence: $(sed -n 's/^crash evidence: skipped: //p' "$OUT/crash-evidence-checks.log" | tail -1)"
 else
   fail "crash evidence: a long target path loses its executable (see above)"
 fi
@@ -209,6 +227,12 @@ if [ "$(uname -s)" = Linux ]; then
     pass "CSD harness: nested make overrides and reserved-display refusal"
   else
     fail "CSD harness contracts"
+  fi
+  echo "== Bundled GNUstep library toolchain check"
+  if bash "$ROOT/Tests/runtime-libs-checks.sh" "$OUT"; then
+    pass "bundled GNUstep libraries: missing build ID, another compiler and a missing library are refused by name"
+  else
+    fail "bundled GNUstep library toolchain check"
   fi
   echo "== Static custom CSD packaging gates"
   if python3 "$ROOT/Tests/csd-package-checks.py"; then
@@ -367,6 +391,20 @@ if [ "$(uname -s)" = Linux ]; then
   else
     fail "native signal context build"
   fi
+  if [ "$(uname -m)" = x86_64 ]; then
+    # The hook (normal-context) unwinder's AArch64 policy, forced on x86_64:
+    # a proxy for the logic only, not ARM qualification (native evidence is
+    # the aarch64 job's "native context" line, which runs the same checks).
+    if cc -D_GNU_SOURCE -DGSP_TEST_HERE_FP -std=gnu11 -Wall -Wextra -Werror -fPIC -pie \
+        -Wl,-z,nocopyreloc -I"$ROOT/Runtime/include" \
+        "$ROOT/Tests/fixtures/arch-context.c" -o "$OUT/arch-context-here-fp" \
+        && "$OUT/arch-context-here-fp" >"$OUT/arch-context-here-fp.log" 2>&1; then
+      pass "x86_64 proxy (not ARM qualification): hook stacks under the AArch64 policy never call libunwind and fail closed"
+    else
+      cat "$OUT/arch-context-here-fp.log"
+      fail "x86_64 proxy: hook stacks under the AArch64 policy (see above)"
+    fi
+  fi
 fi
 
 echo "== C fixture: time profiler, allocations, leaks"
@@ -485,6 +523,13 @@ record bash-children --instrument time-profiler --launch /bin/bash -c '/bin/true
 check "bash's children are not traced by default" \
   "[ \$(ls '$OUT/bash-children.gstrace' | grep -c '^events-.*\\.bin\$') = 1 ]"
 
+# The fixture itself: each worker writes and reads back its own scratch
+# files.  Shared files let one worker's write truncate a file another is
+# reading, which libs-base reports as an out-of-memory exception.
+HTTPISH_SCRATCH_REPORT=1 "$OUT/httpish" 1 6 8 >"$OUT/httpish-scratch.txt" 2>&1
+check "httpish: every worker that served /file used its own scratch files" \
+  "[ \$(grep -c '^scratch: ' '$OUT/httpish-scratch.txt') -ge 2 ] && [ \$(awk '/^scratch: /{print \$3}' '$OUT/httpish-scratch.txt' | sort | uniq -d | wc -l) = 0 ]"
+
 # Server-shaped target: worker threads named after they start are reported
 # by name (rename records), and blocked partial leaves name their syscall.
 record httpish --wall-threads blocked --instrument time-profiler --launch "$OUT/httpish" 2 3 3
@@ -501,40 +546,17 @@ capture_ok httpish-short
 "$GSTRACE" report "$OUT/httpish-short.gstrace" threads >"$OUT/httpish-short-threads.txt" 2>/dev/null
 check "a pool named at start and gone in under 1 s shows all 16 names, none as httpish" \
   "[ \$(grep -c -E '^(http-worker|load-client)-[0-7] ' '$OUT/httpish-short-threads.txt') = 16 ] && ! grep -q -E '^httpish [0-9]' '$OUT/httpish-short-threads.txt'"
-# The packaged libc symbol table, read by this tree's gstrace.  CI's review
-# phase exports PD_LIBC_SYMBOLS_DIR (build-libc-symbols.py's output);
-# without it, or on a libc of another build, this is a counted skip.
+# The packaged libc symbol table, read by this tree's gstrace
+# (Tests/libc-e2e.sh, shared with CI's dedicated step).  The CSD review
+# phase exports PD_LIBC_SYMBOLS_DIR (build-libc-symbols.py's output); a
+# libc of another build is a counted skip.  CI's x86_64 runner has Ubuntu's
+# glibc, so CI runs this check in its own step, "libc symbol table e2e
+# (deb13u6 libc bound)", with the table's libc in a mount namespace.
+. "$ROOT/Tests/libc-e2e.sh"
 if [ -n "${PD_LIBC_SYMBOLS_DIR:-}" ]; then
-  python3 "$ROOT/Tests/libc-symbols-e2e.py" --gstrace "$GSTRACE" --httpish "$OUT/httpish" \
-    --tables "$PD_LIBC_SYMBOLS_DIR" >"$OUT/libc-symbols-e2e.log" 2>&1
-  rc=$?
-  if [ $rc -eq 0 ]; then
-    pass "libc symbol table: libc frames named from the table, the locator without it"
-    # The AppImage's layout, with GSP_LIBC_SYMBOLS unset: the table in
-    # usr/runtime/share (the packager rewrites usr/share), found by gstrace
-    # from usr/runtime/bin and by the app from usr/app/<name>.app.
-    walk="$OUT/libc-walkup"
-    rm -rf "$walk"
-    mkdir -p "$walk/usr/runtime/bin" "$walk/usr/runtime/share/gsperformance/libc-symbols" \
-             "$walk/usr/app/PerformanceDashboard.app" "$walk/usr/share/applications"
-    cp "$PD_LIBC_SYMBOLS_DIR"/*.tsv "$walk/usr/runtime/share/gsperformance/libc-symbols/"
-    cp "$GSTRACE" "$walk/usr/runtime/bin/gstrace-bin"
-    cp "$GSTRACE" "$walk/usr/app/PerformanceDashboard.app/PerformanceDashboard"
-    walk_info() { env -u GSP_LIBC_SYMBOLS LD_LIBRARY_PATH="$ROOT/GSPerformance/obj:${LD_LIBRARY_PATH:-}" \
-                    "$1" info "$OUT/httpish.gstrace" 2>/dev/null | grep -c 'libc\.so\.6: [1-9][0-9]* of [0-9]* named from the packaged table'; }
-    check "libc symbol table in usr/runtime/share: found from usr/runtime/bin and from usr/app" \
-      "[ \$(walk_info '$walk/usr/runtime/bin/gstrace-bin') = 1 ] && [ \$(walk_info '$walk/usr/app/PerformanceDashboard.app/PerformanceDashboard') = 1 ]"
-    rm -rf "$walk/usr/runtime/share/gsperformance"
-    check "libc symbol table walk-up: without the table, no frames named from it" \
-      "[ \$(walk_info '$walk/usr/runtime/bin/gstrace-bin') = 0 ]"
-  elif [ $rc -eq 77 ]; then
-    skip "libc symbol table e2e: $(tail -1 "$OUT/libc-symbols-e2e.log")"
-  else
-    cat "$OUT/libc-symbols-e2e.log"
-    fail "libc symbol table e2e"
-  fi
+  libc_e2e "$PD_LIBC_SYMBOLS_DIR"
 else
-  skip "libc symbol table e2e: PD_LIBC_SYMBOLS_DIR is not set"
+  skip "libc symbol table e2e: runner $(uname -m); PD_LIBC_SYMBOLS_DIR is not set; only reviewed table is x86_64 Debian build e907bd205d03af51e2d0b55c81ba97353bd2e3f5 (A5 recipe), checked on x86_64 CI by the step \"libc symbol table e2e (deb13u6 libc bound)\"; no reviewed native ARM table: aarch64 CI checks Debian arm64 build de434b6abb901313cb1b989f26ef77a4e48eb2a6 with a CI-pinned table in the step \"libc symbol table e2e (deb13u6 arm64 libc bound)\""
 fi
 
 # libgsperf for targets: the AppImage's libgsperf-only directory (staged here
@@ -917,6 +939,8 @@ check "objcwork: -[Worker crunch:] is the top function" "first_row '$OUT/objcwor
 echo "== Method dump while a method list changes"
 check "selector metadata reader refuses truncated and malformed ELF" "'$OUT/selector-section'"
 check "indexed image lookup preserves overlapping and adjacent range semantics" "'$OUT/objc-ranges'"
+check "image ranges re-index after a dlclose: epoch bump, segments dropped, old address not an image" \
+  "'$OUT/objc-reindex' '$OUT/objc-reindex-lib.so'"
 cp "$OUT/method-category.so" "$OUT/method-unavailable.so" || exit 1
 for mode in stale badnext imagenext category unavailable; do
   category_image="$OUT/method-category.so"
@@ -931,8 +955,30 @@ check "method dump still names compiled methods" \
 check "a stale next pointer skips the class and says so" \
   "grep -E -q 'Method names: [1-9][0-9]* class method tables changed while they were read' '$OUT/method-race-badnext.txt'"
 
-check "heap next into image data is rejected without a phantom; cross-image category retained" \
+# A library is unloaded from inside the dump, while the writer holds its
+# ranges and one of its method names (the fixture's sel_getName does it).
+record method-race-unload --instrument time-profiler --launch "$OUT/method-race" unload "$OUT/method-unload.so"
+"$GSTRACE" info "$OUT/method-race-unload.gstrace" >"$OUT/method-race-unload.txt" 2>&1
+check "method dump survives a library unloaded while the dump reads it" \
+  "grep -q 'unloaded during the dump: yes' '$OUT/method-race-unload.log' && grep -q 'method-race unload done' '$OUT/method-race-unload.log' && grep -q 'finished cleanly: yes' '$OUT/method-race-unload.txt'"
+
+check "heap next into image data is rejected without a phantom; cross-image category retained; unloaded class counted" \
   "python3 '$ROOT/Tests/method-dump-checks.py' '$OUT'"
+
+# The documented bound on libobjc2's selector table (docs/profiling.md),
+# at the boundary: one selector short of a reallocation the dump survives;
+# the reallocating one faults in sel_getName.  Skips with its reason when
+# libobjc's symbol table is stripped.
+python3 "$ROOT/Tests/selector-boundary-checks.py" >"$OUT/selector-boundary.log" 2>&1
+rc=$?
+if [ $rc -eq 0 ]; then
+  pass "B5 boundary: the method dump survives 131,072 selector entries and faults in sel_getName at 131,073"
+elif [ $rc -eq 77 ]; then
+  skip "B5 boundary: $(sed -n 's/^B5 boundary: skipped: //p' "$OUT/selector-boundary.log" | tail -1)"
+else
+  cat "$OUT/selector-boundary.log"
+  fail "B5 boundary: selector-table bound (see above)"
+fi
 
 echo "== File Activity and Network"
 record io --template "File Activity" --instrument file-activity --instrument network \
@@ -973,6 +1019,16 @@ record zombie --template Zombies --launch "$OUT/objcwork" zombie
 "$GSTRACE" report "$OUT/zombie.gstrace" zombies >"$OUT/zombie.txt" 2>/dev/null
 check "zombie: -description to deallocated NSObject" "grep -q -- '-description sent to deallocated NSObject' '$OUT/zombie.txt'"
 check "zombie: history Malloc, Release, Zombie" "grep -q Malloc '$OUT/zombie.txt' && grep -q Release '$OUT/zombie.txt' && grep -q 'Zombie' '$OUT/zombie.txt'"
+
+echo "== Hook stacks: allocation, file, network and refcount callers"
+# The native agent everywhere; on x86_64 also the AArch64 hook policy built
+# with GSP_TEST_HERE_FP, a proxy for the logic, not ARM qualification.
+if python3 "$ROOT/Tests/hook-stack-checks.py" "$OUT" >"$OUT/hook-stacks.txt" 2>&1; then
+  pass "hook stacks: allocation, thread-start allocation, file, network and refcount stacks name their callers ($(uname -m) agent$([ "$(uname -m)" = x86_64 ] && echo '; plus the x86_64 proxy of the AArch64 policy, not ARM qualification'))"
+else
+  cat "$OUT/hook-stacks.txt"
+  fail "hook stacks (see above)"
+fi
 
 echo "== Exports and symbol embedding"
 for f in chrome speedscope; do

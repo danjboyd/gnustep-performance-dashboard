@@ -116,6 +116,17 @@ then calls `mmap()` with that length, which fails with EINVAL.
 
 Workaround: `GSPTrace` maps event streams with `mmap()` itself.
 
+## Fixed upstream: libs-base raised reading a file truncated mid-read
+
+Reading a file that another thread truncates mid-read raised
+NSMallocException ("Default zone has run out of memory") on libs-base
+before b00e5aa28 (getContentsOfFile shrinks its buffer with a realloc to 0,
+which default_realloc treated as an allocation failure); fixed on master
+since base-1_32_0 (NSZoneRealloc calls realloc directly for the default
+zone). Our SDK pin (d898f703) predates the fix. Nothing to report upstream;
+the httpish fixture no longer shares files between workers (v0.1.16
+candidate 2d).
+
 ## Lead: quitting under the Sombre theme recurses until the stack overflows
 
 **Status:** explained 2026-10-17: the pool-list lead above. Built without
@@ -127,7 +138,8 @@ SIGTERM); with the `NSAutoreleasePool` `main.m`, all 6 exited with status
 closes every window (`makeObjectsPerformSelector: @selector(close)`), and
 `-[NSWindow close]` ↔ `-[NSAutoreleasePool emptyPool]` recursed through 19
 `GSCacheW` image-cache windows until the stack overflowed (seen in gdb on
-2026-10-16). A small program with a table, scroll bars and a pop-up button
+2026-10-16; that host's gnustep-cli libgnustep-gui had probably been
+replaced by another project's build, found in v0.1.16's B3). A small program with a table, scroll bars and a pop-up button
 under Sombre (9 windows, cache windows included) quits cleanly, so the
 trigger may be in how this app's windows and controllers are torn down.
 Workaround: the app exits from `-applicationWillTerminate:`.

@@ -6,9 +6,16 @@
 # - For each recording that Tests/run.sh's capture_ok reported as failed
 #   (TESTS_OUT/capture-failures.txt), keep its incomplete trace directory
 #   and its log.
+#   The last lines of each such log (the target's stderr is in it, so an
+#   uncaught exception's "Uncaught exception ..., reason: ..." line too) go
+#   to EVIDENCE_DIR/summary.txt, and any uncaught-exception line is printed
+#   to the job log.
 # - For each core file in CORE_DIR, write every thread's backtrace with
-#   gdb -batch.  Cores themselves are not kept: they are large, and the
-#   backtraces are what a reader needs.
+#   gdb -batch, the exception's name and reason when a thread died in an
+#   Objective-C exception (gdb-exception.py, best effort), and the map
+#   pressure at the crash: the core's PT_LOAD count (one per mapping) next to
+#   this host's vm.max_map_count and ulimit -v.  Cores themselves are not
+#   kept: they are large, and the backtraces are what a reader needs.
 #
 # Text written here has the workspace, home and runner-temp paths replaced
 # by <workspace>, <home> and <runner-temp>.  Trace directories are copied
@@ -31,7 +38,11 @@ if [ -f "$out/capture-failures.txt" ]; then
   sort -u "$out/capture-failures.txt" | while read -r name; do
     [ -n "$name" ] || continue
     [ -d "$out/$name.gstrace" ] && cp -r "$out/$name.gstrace" "$ev/"
-    [ -f "$out/$name.log" ] && scrub <"$out/$name.log" >"$ev/$name.log"
+    if [ -f "$out/$name.log" ]; then
+      scrub <"$out/$name.log" >"$ev/$name.log"
+      { echo "=== $name: last 40 lines of $name.log"; tail -n 40 "$ev/$name.log"; echo; } >>"$ev/summary.txt"
+      grep -h 'Uncaught exception' "$ev/$name.log" | sed "s/^/crash evidence: $name: /"
+    fi
   done
   kept=$(sort -u "$out/capture-failures.txt" | grep -c .)
 fi
@@ -76,6 +87,23 @@ core_executable() {
   done
 }
 
+# One PT_LOAD program header per mapping the process had when it dumped.
+core_maps() {
+  python3 - "$1" <<'PY' 2>/dev/null
+import struct, sys
+with open(sys.argv[1], 'rb') as f:
+    ident = f.read(64)
+    if ident[:4] != b'\x7fELF' or ident[4] != 2:
+        sys.exit(1)
+    end = '<' if ident[5] == 1 else '>'
+    phoff, = struct.unpack_from(end + 'Q', ident, 0x20)
+    phentsize, phnum = struct.unpack_from(end + 'HH', ident, 0x36)
+    f.seek(phoff)
+    table = f.read(phentsize * phnum)
+print(sum(1 for i in range(phnum) if struct.unpack_from(end + 'I', table, i * phentsize)[0] == 1))
+PY
+}
+
 traced=0
 for core in "$cores"/core*; do
   [ -f "$core" ] || continue
@@ -89,11 +117,14 @@ for core in "$cores"/core*; do
     echo "=== $base (executable: ${exe:-unknown})"
     if [ -n "$exe" ] && [ -f "$exe" ] && [ -r "$exe" ]; then
       timeout 120 gdb -batch -nx -ex 'set pagination off' \
-        -ex 'bt' -ex 'thread apply all bt' "$exe" "$core" 2>&1
+        -ex 'bt' -ex 'thread apply all bt' -x "$(dirname "$0")/gdb-exception.py" "$exe" "$core" 2>&1
     else
       timeout 120 gdb -batch -nx -ex 'set pagination off' \
-        -ex 'bt' -ex 'thread apply all bt' -c "$core" 2>&1
+        -ex 'bt' -ex 'thread apply all bt' -x "$(dirname "$0")/gdb-exception.py" -c "$core" 2>&1
     fi
+    echo "maps at the crash: $(core_maps "$core" || echo unknown) (PT_LOAD headers);" \
+      "vm.max_map_count: $(cat /proc/sys/vm/max_map_count 2>/dev/null || echo unknown);" \
+      "ulimit -v: $(ulimit -v)"
     echo
   } | scrub >>"$ev/backtraces.txt"
   traced=$((traced + 1))

@@ -194,6 +194,10 @@ if [[ "$csd_mode" = 1 ]]; then
   echo "package-linux: $appimage checked; custom CSD review provenance written"
   exit 0
 fi
+# A local package bundles the gnustep-cli install's libraries: refuse one
+# rebuilt or replaced outside that toolchain (no build ID, or another
+# compiler than libgnustep-base's).
+bash "$repo_root/scripts/check-runtime-libs.sh" "$root/runtime" || die "bundled GNUstep libraries failed the toolchain check"
 
 python3 - "dist/packages/PerformanceDashboard-$version-x86_64.provenance.json" <<PY
 import json, sys, pathlib, subprocess, os, importlib.util

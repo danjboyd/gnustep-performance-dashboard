@@ -120,7 +120,8 @@ image: what the compiler emitted, linked by the loader under its lock.
   metadata once per image identity and caches the section bounds. It reads
   immutable compiler selector fields after membership validation, checks
   the registered-index range, and bounds types and names by their loaded
-  image segments. Names outside images use a fault-safe bounded copy.
+  image segments. Names, inside images or not, use a fault-safe bounded
+  copy.
   The writer indexes ranges when the loader's image set changes; overlapping
   ranges retain the previous lookup's selection order. An image
   with unavailable section metadata produces `N method names withheld:
@@ -129,11 +130,21 @@ image: what the compiler emitted, linked by the loader under its lock.
   explicitly; there is no fallback to treating arbitrary image data as a
   selector. Rejected entries retain the partial-method-table diagnostic.
 - **Runtime-made classes** (`objc_allocateClassPair`) are skipped.
-- **Residual: an image unloaded mid-walk.** The image ranges are taken with
-  `dl_iterate_phdr` at the start of each walk. A `dlclose` between that and
-  the walk could leave a stale range, and a read through it could fault.
-  This is theoretical: the walk is short and unloading an Objective-C image
-  is rare, so it is not guarded.
+- **An image unloaded mid-walk.** The image ranges are a snapshot taken
+  with `dl_iterate_phdr`, tagged with the loader's add and remove counters.
+  A `dlclose` on another thread can unmap an image after the snapshot, so
+  the walk never dereferences image memory: class words, method lists,
+  selector entries and names are copied with `process_vm_readv`, which
+  fails with `EFAULT` on an unmapped page, and a failed copy skips the class
+  under the partial-method-table diagnostic. The metaclass is found as
+  `object_getClass` finds it (past hidden classes), from copies. Where
+  `process_vm_readv` is denied (seccomp, some containers) every class is
+  skipped, and the diagnostic says so. Before each class the walk
+  compares the counters with the snapshot's; on a change it stops, and the
+  next walk (the one on stop at the latest) re-indexes and reads the rest.
+  A final walk cut short this way says how many classes it left unread. If
+  a new mapping reuses the unloaded address range within one class's walk,
+  its words still have to pass the selector-table membership checks above.
 - **Other runtimes**, such as GCC's libobjc, which takes its runtime lock in
   these calls, use `class_copyMethodList`.
 

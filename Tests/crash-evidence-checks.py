@@ -7,13 +7,14 @@ truncated path and the backtrace had no symbols (aarch64 CI run 48369201141).
 This builds a crasher under a path over 80 bytes, launches it by its absolute
 path, lets it dump core in its directory and runs crash-evidence.sh on that
 core. The evidence must name the full executable and a symbolized frame, for
-the crashing thread and through `thread apply all`.
+the crashing thread and through `thread apply all`, and the map pressure at
+the crash (the core's PT_LOAD count beside vm.max_map_count and ulimit -v).
 
 Newer gdb (16) reads the full path from the core's file notes itself; the
 runner's gdb 15 printed the cut command line. A `gdb` shim first on PATH cuts
 that one line to 80 bytes, as gdb 15 did, and runs the real gdb otherwise.
 
-It needs gdb and cc; readelf is optional. When the host core pattern writes elsewhere,
+It needs gdb and cc (without them it exits 77, a skip); readelf is optional. When the host core pattern writes elsewhere,
 gdb generates a fixture core directly without changing that global pattern.
 The explicit mapping also works when NT_FILE discovery returns nothing.
 Set PD_CRASH_EVIDENCE_GDB_CORE=1 to force GDB core generation regardless of
@@ -41,8 +42,9 @@ int main(void) { crash_evidence_fault(NULL); return 0; }
 
 
 def skip(reason):
+    # 77 tells run.sh this check did not run, so it is counted as a skip.
     print('crash evidence: skipped:', reason)
-    return 0
+    return 77
 
 
 def main():
@@ -165,6 +167,9 @@ def main():
             failures.append(label + ': evidence does not name full executable ' + expected)
         if text.count('crash_evidence_fault') < 2:
             failures.append(label + ': missing symbolized crash frames in both backtraces')
+        maps = re.search(r'^maps at the crash: (\d+) \(PT_LOAD headers\); vm\.max_map_count: \S+; ulimit -v: \S+', text, re.M)
+        if not maps or int(maps[1]) < 1:
+            failures.append(label + ': no map-pressure line (PT_LOAD count, vm.max_map_count, ulimit -v)')
     for failure in failures:
         print('FAIL:', failure)
     if failures:

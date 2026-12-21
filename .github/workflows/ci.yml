@@ -39,7 +39,7 @@ jobs:
             libcurl4-gnutls-dev libjpeg-dev libtiff-dev libpng-dev \
             libcairo2-dev libfreetype-dev libfontconfig-dev \
             libx11-dev libxext-dev libxft-dev libxrender-dev libxt-dev libxmu-dev \
-            libunwind8 python3 python3-yaml libglib2.0-dev imagemagick squashfs-tools
+            libunwind8 python3 python3-yaml libglib2.0-dev imagemagick squashfs-tools gdb
 
       - name: Unsigned release producer boundary
         run: |
@@ -96,6 +96,49 @@ jobs:
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           sh Tests/run.sh
 
+      # The libc symbol table is keyed to Debian 13's libc6 2.41-12+deb13u6
+      # (build e907bd20...); this runner has Ubuntu's glibc, so make check
+      # counts that e2e as a skip.  Here the table is built and verified
+      # against the review record, and the e2e runs with --require against
+      # the pinned deb13u6 glibc bound over the runner's in a mount
+      # namespace scoped to the step (.github/scripts/libc-e2e-ci.sh).
+      - name: libc symbol table pins
+        id: libc-pins
+        run: echo "key=$(bash .github/scripts/libc-e2e-ci.sh key)" >>"$GITHUB_OUTPUT"
+
+      - name: Cache pinned Debian libc packages
+        uses: actions/cache@v4
+        with:
+          path: out/ci-libc-debs
+          key: ${{ steps.libc-pins.outputs.key }}
+
+      - name: Stage and verify the A5 libc table
+        run: bash .github/scripts/libc-e2e-ci.sh stage
+
+      - name: libc symbol table e2e (deb13u6 libc bound)
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          bash .github/scripts/libc-e2e-ci.sh run
+
+      - name: Keep x86 gate diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: x86-gate-diagnostics
+          path: |
+            Tests/out/repeat-noise.log
+            Tests/out/httpish-route-gate.log
+            Tests/out/signpost-abs-floor.log
+            Tests/out/httpish-set-abs.log
+            Tests/out/httpish-routes.txt
+            Tests/out/httpish-after-routes.txt
+            Tests/out/repeat-noise/gate-fixtures/**/*.txt
+            Tests/out/repeat-noise/gate-fixtures/**/*.err
+            Tests/out/repeat-noise/gate-fixtures/**/results.json
+            Tests/out/signpost-abs-floor/**/*.txt
+            Tests/out/signpost-abs-floor/**/*.err
+
       - name: GCC and Clang recording compatibility
         run: |
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
@@ -150,6 +193,10 @@ jobs:
             Tests/out/gui-*
           if-no-files-found: ignore
 
+  # make check counts the libc e2e as a skip here (the runner has Ubuntu's
+  # glibc); the steps after it run it against Debian's arm64 libc6
+  # 2.41-12+deb13u6 (build de434b6a...) with a CI-pinned table, not part of a
+  # review record (no aarch64 package exists).
   linux-arm64:
     name: Linux aarch64 (headless CLI and agent)
     runs-on: ubuntu-24.04-arm
@@ -170,6 +217,12 @@ jobs:
             libcairo2-dev libfreetype-dev libfontconfig-dev \
             libx11-dev libxext-dev libxft-dev libxrender-dev libxt-dev libxmu-dev \
             libunwind8 python3 python3-yaml libglib2.0-dev gdb
+      - name: Log native ARM libc identity
+        continue-on-error: true
+        run: |
+          dpkg -s libc6 | grep '^Version:' || true
+          readelf -n /lib/aarch64-linux-gnu/libc.so.6 | grep 'Build ID:' || true
+          file -L /lib/aarch64-linux-gnu/libc.so.6 || true
       - name: Cache native ARM GNUstep
         id: cache
         uses: actions/cache@v4
@@ -196,6 +249,31 @@ jobs:
           ulimit -c unlimited
           python3 scripts/with-private-home.py "$RUNNER_TEMP/pd-arm-check-home" -- \
             make HEADLESS=1 CC=clang check
+      - name: libc symbol table pins
+        id: libc-pins
+        run: echo "key=$(bash .github/scripts/libc-e2e-ci.sh key)" >>"$GITHUB_OUTPUT"
+      - name: Cache pinned Debian libc packages
+        uses: actions/cache@v4
+        with:
+          path: out/ci-libc-debs
+          key: ${{ steps.libc-pins.outputs.key }}
+      - name: Stage and verify the CI-pinned arm64 libc table
+        run: bash .github/scripts/libc-e2e-ci.sh stage
+      - name: libc symbol table e2e (deb13u6 arm64 libc bound)
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          bash .github/scripts/libc-e2e-ci.sh run
+      - name: Hook stress (native ARM, 50 allocation, file and network recordings)
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          # Hook-stack coverage, separate from the time-profiler stress in
+          # aarch64-stress.yml. Any crash, timeout, incomplete capture or
+          # missing stack fails; no retry. Cores go to the same directory.
+          ulimit -c unlimited
+          python3 scripts/with-private-home.py "$RUNNER_TEMP/pd-arm-hook-home" -- \
+            python3 Tests/hook-stack-checks.py Tests/out --repeat 50 2>&1 | tee Tests/out/hook-stress.txt
       - name: Collect crash evidence
         if: always()
         run: .github/scripts/crash-evidence.sh "$RUNNER_TEMP/cores" Tests/out Tests/out/crash-evidence Tests/out/crash-executables.tsv
@@ -205,6 +283,7 @@ jobs:
         with:
           name: native-arm64-checks
           path: |
+            Tests/out/cburn-leafdefault.folded
             Tests/out/*.log
             Tests/out/*.txt
             Tests/out/*.err

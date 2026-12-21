@@ -7,8 +7,11 @@ Windows remains experimental and its existing CI/build scripts are retained.
 ## Approval and artifacts
 
 Tags use `vX.Y.Z`, with `vX.Y.Z-rcN` for candidates. Every tag and every
-publication requires Dan's approval in-session. Scripts and workflows only
-build and validate; they do not create tags or publish releases or feeds.
+publication requires Daniel's approval in-session. Workflows only build and
+validate; they do not create tags or publish releases or feeds. The one
+script that does is `.github/scripts/publish-execute.py`, and only when run
+by hand for one step of a frozen publication plan that Daniel approved (see
+Publication steps below).
 Commits use Daniel Boyd <danieljboyd@icloud.com>.
 
 Linux assets are `PerformanceDashboard-<version>-x86_64.AppImage`, its
@@ -90,15 +93,26 @@ v0.1.13 record is restored to the bytes released at the v0.1.13 tag, and a test
 pins it by SHA-256 with v0.1.7 through v0.1.12's. See the
 [v0.1.14 release notes](releases/v0.1.14.md) for feature scope and limitations.
 
-The v0.1.15 integration derives its product identity (0.1.15) from the package
-manifest and selects `packaging/linux/v0115-review-inputs.json` in both release
-selection and `csd-ci-inputs.json`. It adds no packaging input and changes no
+The v0.1.15 integration derived its product identity (0.1.15) from the package
+manifest and selected `packaging/linux/v0115-review-inputs.json` in both release
+selection and `csd-ci-inputs.json`. It added no packaging input and changed no
 file the record binds, so the record equals v0.1.14's apart from its texts; a
 test pins v0.1.14's record by SHA-256 with the earlier ones. Its one inputs
-change is policy: the CSD builder's apt reads snapshot.debian.org serial
+change was policy: the CSD builder's apt reads snapshot.debian.org serial
 `20261214T144816Z` (see "Debian snapshot serial" below), which still serves
-the glibc of the unchanged libc table (2.41-12+deb13u6). The release push's
-aarch64 stress run compares against v0.1.14 (`e163158`) as its before arm.
+the glibc of the unchanged libc table (2.41-12+deb13u6). Its release push's
+aarch64 stress run compared against v0.1.14 (`e163158`) as its before arm.
+
+The v0.1.16 integration derives its product identity (0.1.16) from the package
+manifest and selects `packaging/linux/v0116-review-inputs.json` in both release
+selection and `csd-ci-inputs.json`. It adds no packaging input and changes no
+file the record binds, so the record equals v0.1.15's apart from its texts; a
+test pins v0.1.15's record by SHA-256 with the earlier ones. The arm64 libc
+table and the pinned glibc runtimes that CI binds for the libc e2e
+(`packaging/linux/libc-symbols-arm64.json`, `ci-libc-runtime.json`,
+`ci-libc-runtime-arm64.json`) are CI inputs, not packaged, and no record
+binds them. The snapshot serial is unchanged. The release push's aarch64
+stress run compares against v0.1.15 (`f13b9ba`) as its before arm.
 
 ### Debian snapshot serial
 
@@ -214,7 +228,12 @@ Adwaita and Sombre, and rejects skipped checks. Checks that do not apply to
 the current architecture print informational `n/a` lines, which the gate
 ignores; counted skips fail it. Packaging additionally needs
 PowerShell 7, squashfs-tools, desktop-file-utils and a gnustep-cli-new install
-(`GNUSTEP_CLI_ROOT`, default `~/.local/share/gnustep-cli`).
+(`GNUSTEP_CLI_ROOT`, default `~/.local/share/gnustep-cli`). The bundled GNUstep
+libraries come from that install, and a libgnustep-gui replaced there (for
+example by another project's build) reproduces a crash at activation or quit,
+so set `GNUSTEP_CLI_ROOT` to an install used only for these packages;
+`package-linux.sh` refuses a bundled library without a build ID or from
+another compiler than libgnustep-base's.
 
 `packaging/package.manifest.json` describes the package. `package-build.sh`
 and `package-stage.sh` build and stage the app, gstrace, the helper and polkit
@@ -320,11 +339,28 @@ failed-download acceptance; the v0.1.5 ledger records the exact hosted
 AppImage's old-client update/relaunch and recovery checks. Keep the legacy,
 zsync and metadata/rollback limits distinct from payload authentication.
 
-The [v0.1.15 release ledger](v0.1.15-validation.md#published-v0115-2026-12-15-utc-2026-12-15-ct)
+### Publication steps
+
+`.github/scripts/publish-execute.py --plan PLAN.json --step N` runs one step
+of the approved plan: 0 preflight (read-only), 1 tag, 2 release, 3 hosted
+assets gate, 4 feed push, 5 Pages run and live feed gate (read-only). Every
+per-release value (version, SHAs, hashes, worktrees, the approval) is in
+PLAN.json; the script holds none. Its execution ledger lets each step run
+once and in order, and each receipt is created once, never overwritten.
+Receipts keep `gh auth status` only as the configured account count, key
+frozen hashes by their path within the source tree or the preparation
+directory, and write every path relative to its root. Step 5 writes the
+Pages receipt and runs the live feed gate independently, so one cannot stop
+the other (the v0.1.15 step 5 stopped on the receipt before the gate ran).
+`--dry-run` runs step 5 read-only into a new evidence directory, to rehearse
+against a live feed. `Tests/publish-execute-checks.py` covers the receipts
+without a network.
+
+The [v0.1.16 release ledger](v0.1.16-validation.md#published-v0116-2026-12-21-utc-2026-12-21-ct)
 records the most recent publication: source and tag, hosted CI, Release,
 signing and Pages runs, the seven asset identities, the live stable-feed
 check and gate 2. The
-[v0.1.14 ledger](v0.1.14-validation.md#published-v0114-2026-12-12-utc-2026-12-11-ct) records
+[v0.1.15 ledger](v0.1.15-validation.md#published-v0115-2026-12-15-utc-2026-12-15-ct) records
 the one before.
 
 ## Packaging boundaries

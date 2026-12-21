@@ -87,7 +87,9 @@ gsp_thread_start_timers(gsp_thread *t)
   if (!atomic_load(&sampling_on))
     return;
   /* libunwind's per-thread cache lives in dynamic TLS that is allocated on
-     first use; make that happen here, not inside the first SIGPROF.  */
+     first use; make that happen here, not inside the first SIGPROF.  Where
+     both unwinders walk frame pointers only (AArch64) this is a bounded walk
+     that touches no libunwind state, and it changes no counter.  */
   {
     uint64_t frames[4];
     gsp_unwind_here(t, frames, 4);
