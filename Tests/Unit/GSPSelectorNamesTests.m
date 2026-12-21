@@ -8,6 +8,8 @@
 #import "TraceBuilder.h"
 
 #include <GSPerformance/gsp_format.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 enum
 {
@@ -430,6 +432,52 @@ selector_ref_payload(uint64_t imp, uint64_t handle, uint64_t offset, uint32_t cl
   XCTAssertEqualObjects(p.selectorUnresolved, @{ @(GSPSelectorFileUnavailable): @4 });
   XCTAssertNil(p.methodNames[@0x401000]);
   XCTAssertEqualObjects(p.methodNames[@0x401300], @"-[Worker fromMethodRecord]");
+}
+
+/* libs-base's mapped-file reader writes through a NULL error pointer when
+   the file is missing (7474ed7e, in base-1_32_0): an image file or event
+   stream that is gone must leave the references unresolved, not crash.  */
+- (void) testMissingImageFileAndVanishedStreamAreUnresolvedNotFatal
+{
+  NSFileManager *fm = [NSFileManager defaultManager];
+  NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+    [NSString stringWithFormat: @"gsp-unit-%d-vanished", getpid()]];
+  [fm removeItemAtPath: dir error: NULL];
+  XCTAssertTrue([fm createDirectoryAtPath: dir withIntermediateDirectories: YES
+                               attributes: nil error: NULL]);
+
+  NSMutableDictionary *names = [NSMutableDictionary dictionary];
+  NSMutableDictionary *reasons = [NSMutableDictionary dictionary];
+  GSPSelectorResolution why = GSPSelectorResolved;
+  for (NSString *path in @[[dir stringByAppendingPathComponent: @"gone.so"], dir])
+    {
+      [names removeAllObjects];
+      [reasons removeAllObjects];
+      why = GSPSelectorResolved;
+      XCTAssertFalse(GSPSelectorResolveFile(path, image_for(build_id(4), 1), @[@0x3000, @0x3010],
+                                            names, reasons, &why), @"%@", path);
+      XCTAssertEqual(why, GSPSelectorFileUnavailable, @"%@", path);
+      XCTAssertEqual(names.count, (NSUInteger)0);
+      XCTAssertEqualObjects(reasons[@0x3000], @(GSPSelectorFileUnavailable));
+      XCTAssertEqualObjects(reasons[@0x3010], @(GSPSelectorFileUnavailable));
+    }
+
+  /* A stream listed in the bundle but gone when it is read (a dangling
+     link), and one that cannot be read: no pool, no crash.  */
+  NSString *bundle = [dir stringByAppendingPathComponent: @"vanished.gstrace"];
+  XCTAssertTrue([fm createDirectoryAtPath: bundle withIntermediateDirectories: YES
+                               attributes: nil error: NULL]);
+  XCTAssertTrue([fm createSymbolicLinkAtPath: [bundle stringByAppendingPathComponent: @"events-1.bin"]
+                         withDestinationPath: [dir stringByAppendingPathComponent: @"no-such-stream"]
+                                       error: NULL]);
+  NSString *locked = [bundle stringByAppendingPathComponent: @"events-2.bin"];
+  XCTAssertTrue([[NSData dataWithBytes: "GSPTRACE" length: 8] writeToFile: locked atomically: NO]);
+  chmod([locked fileSystemRepresentation], 0);
+  NSString *error = nil;
+  XCTAssertEqual(GSPSelectorWriteNamePool(bundle, &error), (NSUInteger)0);
+  XCTAssertFalse([fm fileExistsAtPath: [bundle stringByAppendingPathComponent: @"selector-names.bin"]]);
+  chmod([locked fileSystemRepresentation], 0600);
+  [fm removeItemAtPath: dir error: NULL];
 }
 
 - (void) testRecordLayoutIsFixed

@@ -4,6 +4,7 @@
    Linux are opened on any platform, so no <elf.h>.  */
 
 #import "GSPSelectorNames.h"
+#import "GSPFileMap.h"
 #include <GSPerformance/gsp_format.h>
 #include <string.h>
 
@@ -259,7 +260,7 @@ GSPSelectorResolveFile(NSString *path, GSPSelectorImage *image, NSArray *offsets
                        NSMutableDictionary *names, NSMutableDictionary *reasons,
                        GSPSelectorResolution *fileReason)
 {
-  NSData *data = path ? [NSData dataWithContentsOfMappedFile: path] : nil;
+  NSData *data = path ? GSPMapFile(path, NULL) : nil;
   if (data == nil)
     {
       if (fileReason)
@@ -456,7 +457,7 @@ static void
 scan_stream(NSString *path, NSMutableDictionary *images, NSMutableDictionary *offsets,
             NSMutableArray *paths, NSUInteger *references)
 {
-  NSData *data = [NSData dataWithContentsOfMappedFile: path];
+  NSData *data = GSPMapFile(path, NULL);
   const uint8_t *b = [data bytes];
   uint64_t size = [data length];
   if (size < GSP_FILE_HEADER_V1_SIZE || memcmp(b, GSP_MAGIC, 8) != 0

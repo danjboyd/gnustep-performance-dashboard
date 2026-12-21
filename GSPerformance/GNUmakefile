@@ -22,6 +22,7 @@ libGSPerformance_OBJC_FILES = \
   GSPComparison.m \
   GSPRunSet.m \
   GSPSelectorNames.m \
+  GSPFileMap.m \
   GSPSyscallNames.m
 
 libGSPerformance_HEADER_FILES = \
