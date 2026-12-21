@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "pd-csd-review-inputs",
-  "note": "v0.1.17 moves the SDK's libs-base pin from d898f703 (1.31.1) to base-1_32_0 (15dd3752, 1.32.0, soname libgnustep-base.so.1.32), which contains b00e5aa28 and all eight Base carry patches upstream, so packaging/linux/libs-base/0001-0008 are dropped; the backend dependency policy names the new soname. The CSD builder's apt stays pinned to snapshot.debian.org serial 20261214T144816Z (inputs policy, docs/release.md); the libc symbol table is unchanged (2.41-12+deb13u6). The arm64 libc table is CI-pinned and not packaged.",
+  "note": "v0.1.17 moves the SDK's libs-base pin from d898f703 (1.31.1) to base-1_32_0 (15dd3752, 1.32.0, soname libgnustep-base.so.1.32), which contains b00e5aa28 and all eight Base carry patches upstream, so packaging/linux/libs-base/0001-0008 are dropped; the backend dependency policy names the new soname. The CSD builder's apt stays pinned to snapshot.debian.org serial 20261214T144816Z (inputs policy, docs/release.md); the libc symbol table is unchanged (2.41-12+deb13u6). The arm64 libc table is CI-pinned and not packaged. v017-backend-needed.json keeps retainedBackendSHA256 9ff7360a..., the digest of the pre-1.32 retained backend; no code checks it.",
   "toolchainLock": {
     "path": "v017-custom-toolchain.lock.proposed.json",
     "sha256": "7df3d35af5eb0d950c389bb7a48ff42592aace54719025c851ede48a1e586081"
