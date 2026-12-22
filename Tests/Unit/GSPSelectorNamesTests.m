@@ -6,8 +6,10 @@
 #import <GSPerformance/GSPerformance.h>
 #import <GSPerformance/GSPSelectorNames.h>
 #import "TraceBuilder.h"
+#import "GSPerformance/GSPFileMap.h"
 
 #include <GSPerformance/gsp_format.h>
+#include <errno.h>
 #include <fcntl.h>
 #if !defined(_WIN32)
 #include <sys/resource.h>
@@ -529,6 +531,44 @@ selector_ref_payload(uint64_t imp, uint64_t handle, uint64_t offset, uint32_t cl
   XCTAssertLessThan(after.ru_maxrss - before.ru_maxrss, 512L * 1024,
                     @"peak RSS grew from %ld to %ld KiB", before.ru_maxrss, after.ru_maxrss);
   [fm removeItemAtPath: bundle error: NULL];
+}
+#endif
+
+#if !defined(_WIN32)
+/* GSPMapFile() reports why open() failed with the matching Cocoa read error,
+   and keeps the POSIX error underneath.  */
+- (void) testMapFileErrorsNameTheOpenFailure
+{
+  NSFileManager *fm = [NSFileManager defaultManager];
+  NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+    [NSString stringWithFormat: @"gsp-unit-%d-maperr", getpid()]];
+  [fm removeItemAtPath: dir error: NULL];
+  XCTAssertTrue([fm createDirectoryAtPath: dir withIntermediateDirectories: YES
+                               attributes: nil error: NULL]);
+  NSString *file = [dir stringByAppendingPathComponent: @"file"];
+  XCTAssertTrue([[NSData dataWithBytes: "x" length: 1] writeToFile: file atomically: NO]);
+  NSError *error = nil;
+
+  /* An existing file used as a directory: ENOTDIR.  */
+  XCTAssertNil(GSPMapFile([file stringByAppendingPathComponent: @"child"], &error));
+  XCTAssertEqualObjects([error domain], NSCocoaErrorDomain);
+  XCTAssertEqual([error code], (NSInteger)NSFileReadNoSuchFileError);
+  XCTAssertEqual([[[error userInfo] objectForKey: NSUnderlyingErrorKey] code], (NSInteger)ENOTDIR);
+
+  /* A file without read permission: EACCES, except for root, who can read it.  */
+  if (geteuid() != 0)
+    {
+      error = nil;
+      XCTAssertEqual(chmod([file fileSystemRepresentation], 0), 0);
+      XCTAssertNil(GSPMapFile(file, &error));
+      XCTAssertEqualObjects([error domain], NSCocoaErrorDomain);
+      XCTAssertEqual([error code], (NSInteger)NSFileReadNoPermissionError);
+      XCTAssertEqualObjects([[[error userInfo] objectForKey: NSUnderlyingErrorKey] domain],
+                            NSPOSIXErrorDomain);
+      XCTAssertEqual([[[error userInfo] objectForKey: NSUnderlyingErrorKey] code], (NSInteger)EACCES);
+      chmod([file fileSystemRepresentation], 0600);
+    }
+  [fm removeItemAtPath: dir error: NULL];
 }
 #endif
 

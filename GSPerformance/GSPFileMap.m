@@ -72,6 +72,25 @@ map_error(NSString *path, NSInteger code, int posix)
              forKey: NSUnderlyingErrorKey];
   return [NSError errorWithDomain: NSCocoaErrorDomain code: code userInfo: info];
 }
+
+/* The Cocoa read error for an open() that failed with errno.  */
+static NSInteger
+open_error_code(int posix)
+{
+  switch (posix)
+    {
+    case ENOENT:
+    case ENOTDIR:
+      return NSFileReadNoSuchFileError;
+    case EACCES:
+    case EPERM:
+      return NSFileReadNoPermissionError;
+    case ENAMETOOLONG:
+      return NSFileReadInvalidFileNameError;
+    default:
+      return NSFileReadUnknownError;
+    }
+}
 #else
 /* libs-base 1.32 declares -initWithContentsOfFile:options:error:; with
    NSDataReadingMappedAlways it maps the file as +dataWithContentsOfMappedFile:
@@ -103,8 +122,10 @@ GSPMapFile(NSString *path, NSError **error)
       struct stat st;
 
       if (fd < 0)
-        failure = map_error(path, errno == ENOENT ? NSFileReadNoSuchFileError
-                                                  : NSFileReadNoPermissionError, errno);
+        {
+          int posix = errno;
+          failure = map_error(path, open_error_code(posix), posix);
+        }
       else if (fstat(fd, &st) != 0)
         failure = map_error(path, NSFileReadUnknownError, errno);
       else if (!S_ISREG(st.st_mode))
