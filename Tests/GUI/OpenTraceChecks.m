@@ -13,6 +13,12 @@
 #include <stdarg.h>
 #include <string.h>
 
+/* The least share of the workers' sleeping samples that the hover must name
+   as lock (Thread States check).  */
+#ifndef PD_HOVER_MIN_LOCK_SHARE
+#define PD_HOVER_MIN_LOCK_SHARE 0.10
+#endif
+
 static unsigned checks, begins, ends, alerts;
 static os_signpost_id_t nextID, activeID;
 static const char *lastOutcome;
@@ -218,9 +224,28 @@ int main(int argc, const char **argv)
             for (NSString *k in set) if (!best || [set countForObject: k] > [set countForObject: best]) best = k;
             return best;
           };
-          check([top(workerKinds) hasPrefix: @"sleeping: lock"] && [top(clientKinds) hasPrefix: @"sleeping: socket/poll"],
-            [NSString stringWithFormat: @"hover names the wait kind (worker mostly %@, client mostly %@)",
-              top(workerKinds), top(clientKinds)]);
+          /* The workers' /db requests wait on the lock, but their /file requests
+             wait in openat and read, and on a slow disk those can be the larger
+             part.  So the worker row is judged by the lock's share of its
+             sleeping samples, not by which kind is the largest. */
+          NSUInteger workerSleeping = 0, workerLock = 0;
+          for (NSString *k in workerKinds)
+            {
+              if ([k hasPrefix: @"sleeping: "]) workerSleeping += [workerKinds countForObject: k];
+              if ([k hasPrefix: @"sleeping: lock"]) workerLock += [workerKinds countForObject: k];
+            }
+          double lockShare = workerSleeping ? (double)workerLock / workerSleeping : 0;
+          NSArray *byCount = [[workerKinds allObjects] sortedArrayUsingComparator: ^NSComparisonResult (NSString *x, NSString *y) {
+            NSUInteger cx = [workerKinds countForObject: x], cy = [workerKinds countForObject: y];
+            return cx > cy ? NSOrderedAscending : cx < cy ? NSOrderedDescending : [x compare: y];
+          }];
+          NSMutableArray *breakdown = [NSMutableArray array];
+          for (NSString *k in byCount)
+            [breakdown addObject: [NSString stringWithFormat: @"%@ %lu", k, (unsigned long)[workerKinds countForObject: k]]];
+          check(lockShare >= PD_HOVER_MIN_LOCK_SHARE && [top(clientKinds) hasPrefix: @"sleeping: socket/poll"],
+            [NSString stringWithFormat: @"hover names the wait kind (worker lock %.0f%% of %lu sleeping samples, at least %.0f%%: %@; client mostly %@)",
+              100 * lockShare, (unsigned long)workerSleeping, 100 * PD_HOVER_MIN_LOCK_SHARE,
+              [breakdown componentsJoinedByString: @", "], top(clientKinds)]);
           /* Pixels: the worker row shows the lock colour, the client row the socket colour. */
           [[w window] setFrame: NSMakeRect(0, 0, 1200, 880) display: YES];
           [[w window] orderFront: nil];
