@@ -406,13 +406,28 @@ def elf_build_id(path):
     return match[1] if match else None
 
 
-def check_libc_symbols(stage, container_inputs=None, libc=None):
+def recorded_libc_table(tables_path, recipe):
+    """The table record's entry for the recipe's libc build: its SHA-256,
+    size and rows (LIBC_SYMBOLS_TABLES, one entry per build)."""
+    tables = json.loads(Path(tables_path).read_text())
+    require(tables.get("schemaVersion") == 1 and tables.get("kind") == "pd-libc-symbols-tables",
+            "libc-symbols table record format mismatch")
+    known = [entry for entry in tables["tables"] if entry["buildId"] == recipe["buildId"]]
+    require(len(known) == 1 and known[0]["libc6Version"] == recipe["libc6Version"],
+            "libc-symbols table record has no single entry for the recipe's libc build")
+    return {key: known[0][key] for key in ("sha256", "size", "rows")}
+
+
+def check_libc_symbols(stage, container_inputs=None, libc=None, tables=None):
     """Static gate for the staged libc symbol table: the recipe is the
     repository's, the table is the receipt's (by SHA-256 and size) and
     carries the recipe's build-id and package, the notice is the recipe's,
     and nothing else is in the table directory.  With container_inputs, the
     builder image's libc6 version must be the recipe's; with libc, that
-    file's build-id must be the recipe's (the table names that build)."""
+    file's build-id must be the recipe's (the table names that build).  The
+    receipt's table must also be the one the table record (tables, by default
+    the repository's) gives for that build, so a build that did not
+    reproduce it fails here."""
     stage = Path(stage).resolve(strict=True)
     root = Path(__file__).resolve().parents[1]
     recipe_path = inside(stage, stage / STAGED_LIBC_SYMBOLS_RECIPE)
@@ -463,6 +478,13 @@ def check_libc_symbols(stage, container_inputs=None, libc=None):
             and header.get("deb-sha256") == recipe["package"]["sha256"],
             "libc symbol table header differs from the recipe")
     require(rows == receipt["table"]["rows"] and rows > 0, "libc symbol table row count differs from the receipt")
+    known = recorded_libc_table(root / LIBC_SYMBOLS_TABLES if tables is None else tables, recipe)
+    built = {key: receipt["table"][key] for key in ("sha256", "size", "rows")}
+    require(built == known,
+            "libc symbol table did not reproduce: the build receipt has sha256 %s (%d bytes, %d rows), "
+            "the table record has %s (%d bytes, %d rows) for build %s"
+            % (built["sha256"], built["size"], built["rows"], known["sha256"], known["size"], known["rows"],
+               build_id))
     notice = inside(stage, stage / STAGED_LIBC_SYMBOLS_NOTICES / Path(recipe["notice"]["path"]).name)
     verified_digest(notice, recipe["notice"]["sha256"], "libc-symbols notice")
     result = {"buildId": build_id, "tableSHA256": receipt["table"]["sha256"], "rows": rows}
@@ -509,14 +531,8 @@ def check_libc_symbols_record(manifest_path, record):
     require(re.fullmatch("[0-9a-f]{64}", table["sha256"]) is not None
             and all(isinstance(table[key], int) and table[key] > 0 for key in ("size", "rows")),
             "review libc-symbols table needs its SHA-256, size and rows")
-    tables = json.loads(inside(base, base / Path(LIBC_SYMBOLS_TABLES).name).read_text())
-    require(tables.get("schemaVersion") == 1 and tables.get("kind") == "pd-libc-symbols-tables",
-            "libc-symbols table record format mismatch")
-    known = [entry for entry in tables["tables"] if entry["buildId"] == recipe["buildId"]]
-    require(len(known) == 1 and known[0]["libc6Version"] == recipe["libc6Version"],
-            "libc-symbols table record has no single entry for the recipe's libc build")
-    require({key: table[key] for key in ("sha256", "size", "rows")}
-            == {key: known[0][key] for key in ("sha256", "size", "rows")},
+    known = recorded_libc_table(inside(base, base / Path(LIBC_SYMBOLS_TABLES).name), recipe)
+    require({key: table[key] for key in ("sha256", "size", "rows")} == known,
             "review libc-symbols table differs from the table record's for this libc build")
     require(record["stagedFiles"] == libc_symbols_staged_files(recipe),
             "review libc-symbols staged files differ from package-stage.sh's")

@@ -420,6 +420,9 @@ class LibcSymbolsGate(unittest.TestCase):
                           "# package %s %s" % (package["name"], package["version"]),
                           "# deb-sha256 " + package["sha256"], "8a2c0 2a __syscall_cancel_arch",
                           "9e9f0 2d0 start_thread"])
+        # The table record, naming this synthetic table for the recipe's build.
+        self.tables = self.root / "libc-symbols-tables.json"
+        self.write_tables(self.receipt["table"])
         self.inputs = self.root / "container-inputs.json"
         self.inputs.write_text(json.dumps({"distributionPackages": [
             "libc-bin\t" + self.recipe["libc6Version"], "libc6:amd64\t" + self.recipe["libc6Version"]]}))
@@ -437,12 +440,17 @@ class LibcSymbolsGate(unittest.TestCase):
                           "rows": sum(1 for l in lines if not l.startswith("#"))}}
             self.write_receipt()
 
+    def write_tables(self, table):
+        self.tables.write_text(json.dumps({"schemaVersion": 1, "kind": "pd-libc-symbols-tables", "tables": [
+            dict(buildId=self.id, libc6Version=self.recipe["libc6Version"],
+                 **{key: table[key] for key in ("sha256", "size", "rows")})]}))
+
     def write_receipt(self):
         self.receipt_path.write_text(json.dumps(self.receipt))
 
     def gate(self, build_id=None, **kwargs):
         with patch.object(check, "elf_build_id", return_value=build_id or self.id):
-            return check.check_libc_symbols(self.stage, **kwargs)
+            return check.check_libc_symbols(self.stage, tables=self.tables, **kwargs)
 
     def test_repository_recipe_includes_its_source(self):
         source = self.recipe["source"]
@@ -478,6 +486,31 @@ class LibcSymbolsGate(unittest.TestCase):
                 damage()
                 with self.assertRaisesRegex((ValueError, FileNotFoundError), message):
                     self.gate()
+
+    def test_a_table_that_did_not_reproduce_fails(self):
+        # The receipt agrees with the staged table, but not with the table
+        # record: the build gave other bytes than the reproduced ones.
+        recorded = dict(self.receipt["table"])
+        self.write_table(self.table.read_text().splitlines() + ["9f000 10 extra_row"])
+        self.write_tables(recorded)
+        with self.assertRaisesRegex(ValueError, "did not reproduce: the build receipt has sha256 %s .*"
+                                    "the table record has %s" % (self.receipt["table"]["sha256"], recorded["sha256"])):
+            self.gate()
+        built = self.receipt["table"]
+        for key, value in (("sha256", "0" * 64), ("size", built["size"] + 1), ("rows", built["rows"] + 1)):
+            with self.subTest(record=key):
+                self.write_tables(dict(built, **{key: value}))
+                with self.assertRaisesRegex(ValueError, "did not reproduce"):
+                    self.gate()
+        self.write_tables(self.receipt["table"])
+        self.assertEqual(self.gate()["rows"], 3)
+        self.tables.write_text(json.dumps({"schemaVersion": 1, "kind": "pd-libc-symbols-tables", "tables": []}))
+        with self.assertRaisesRegex(ValueError, "no single entry"):
+            self.gate()
+
+    def test_repository_table_record_names_the_recipes_build(self):
+        entry = check.recorded_libc_table(ROOT / check.LIBC_SYMBOLS_TABLES, self.recipe)
+        self.assertEqual(set(entry), {"sha256", "size", "rows"})
 
     def test_image_must_be_the_recipes(self):
         newer = self.recipe["libc6Version"] + ".1"
