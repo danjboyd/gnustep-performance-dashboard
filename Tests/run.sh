@@ -272,6 +272,16 @@ if [ "$(uname -s)" = Linux ]; then
       fail "CI static check: $static"
     fi
   done
+  echo "== GUI config gate's temporary directory (Tests/target-config-gui-checks.py --self-check)"
+  # libs-base 1.32 puts NSMessagePort sockets under TMPDIR; csd-review run
+  # 51120904845 failed all three GUI cases because the gate's TMPDIR, deep in
+  # its evidence directory, had no room left in sun_path for them.
+  if python3 "$ROOT/Tests/target-config-gui-checks.py" --self-check >"$OUT/target-config-gui-self.log" 2>&1; then
+    pass "GUI config gate: its TMPDIR leaves room for NSMessagePort socket paths"
+  else
+    cat "$OUT/target-config-gui-self.log"
+    fail "GUI config gate: TMPDIR room for NSMessagePort socket paths"
+  fi
   echo "== Packaged libc symbol table build (synthetic libc6-dbg)"
   python3 "$ROOT/Tests/libc-symbols-build-checks.py" >"$OUT/libc-symbols-build.log" 2>&1
   libcsyms=$?
