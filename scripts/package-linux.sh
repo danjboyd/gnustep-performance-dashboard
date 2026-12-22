@@ -5,8 +5,9 @@
 #
 #   scripts/package-linux.sh [--release] [--version VERSION]
 #
-# --version packages VERSION instead of package.version (release
-# candidates: --version 0.1.0-rc1). --release refuses inputs that are not at
+# --version packages VERSION instead of package.version, for a local test
+# package; the signed release is built by CI at package.version
+# (docs/release.md). --release refuses inputs that are not at
 # their pins (GNUSTEP_PACKAGER, ADWAITA_THEME or LIBS_BACK_BUNDLE naming
 # another tree); without it they are used with a warning.
 #

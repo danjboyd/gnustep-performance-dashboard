@@ -11,6 +11,8 @@ def select(manifest, production, ref, override=''):
     if config.get('schemaVersion') != 1 or config.get('linuxProducer') not in ('managed', 'custom-csd'):
         raise ValueError('Explicit managed/custom-csd release producer required')
     base = json.loads(Path(manifest).read_text())['package']['version']
+    if ref.startswith('refs/heads/release/') and ref != 'refs/heads/release/v' + base:
+        raise ValueError('Release branch must be release/v' + base + ' (package.version), not ' + ref[len('refs/heads/'):])
     version = ref[len('refs/tags/v'):] if ref.startswith('refs/tags/v') else override or base
     if not re.fullmatch(r'\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?', version) or version.split('-', 1)[0] != base:
         raise ValueError('Release version must match package.version')

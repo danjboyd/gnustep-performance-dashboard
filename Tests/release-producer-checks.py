@@ -51,6 +51,24 @@ class ProducerChecks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'package.version'):
                 selection.select(self.manifest, self.production, ref, override)
 
+    def test_release_branch_must_name_package_version(self):
+        for ref in ('refs/heads/release/v0.1.6', 'refs/heads/release/v0.1.8', 'refs/heads/release/0.1.7',
+                    'refs/heads/release/v0.1.7-rc1', 'refs/heads/release/v0.1.7/fix', 'refs/heads/release/next'):
+            for override in ('', '0.1.7'):
+                with self.subTest(ref=ref, override=override), \
+                        self.assertRaisesRegex(ValueError, 'Release branch must be release/v0.1.7'):
+                    selection.select(self.manifest, self.production, ref, override)
+        result = subprocess.run([sys.executable, str(ROOT / '.github/scripts/release-selection.py'),
+            '--manifest', str(self.manifest), '--production', str(self.production),
+            '--ref', 'refs/heads/release/v0.1.8'], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertIn('Release branch must be release/v0.1.7', result.stderr)
+        # Other branches and dispatches keep selecting package.version.
+        for ref in ('refs/heads/feature/v0118', 'refs/heads/main', ''):
+            with self.subTest(ref=ref):
+                self.assertEqual(selection.select(self.manifest, self.production, ref)['version'], '0.1.7')
+
     def test_managed_is_explicit(self):
         self.production.write_text(json.dumps({'schemaVersion': 1, 'linuxProducer': 'managed'}))
         self.assertEqual(selection.select(self.manifest, self.production, 'refs/tags/v0.1.7')['producer'], 'managed')

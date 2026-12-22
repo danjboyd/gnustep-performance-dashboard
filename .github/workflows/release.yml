@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to package instead of package.version (a release candidate such as 0.1.0-rc1)"
+        description: "Version to package; empty means package.version. The custom-csd producer accepts only package.version itself"
         required: false
         default: ""
 
