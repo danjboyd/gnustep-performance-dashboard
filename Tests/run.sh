@@ -678,11 +678,38 @@ work_pct() { grep 'drift / PointsOfInterest / Work' "$1" | grep -o -E -- '-?[0-9
 # exactly 0.0%, with 3 deschedules over 1 ms absorbed.  It costs ~4.5 s per
 # bench.  The bounds are unchanged; --pairs stays 5.
 bench_drift abba --order abba --env DRIFT_INTERVALS=20 -- "$OUT/drift" --vs "$OUT/drift"
-check "bench --order abba: a steady 1%/run drift cancels (paired change within 0.4%)" \
-  "grep -q '^Paired comparison' '$OUT/bench-abba.txt' && awk -v p=\$(work_pct '$OUT/bench-abba.txt') 'BEGIN { exit !(p > -0.4 && p < 0.4) }'"
+# The abba bench is also the host's noise measure.  On a quiet host the
+# drift alone spreads its pair differences by one step, about 1% of the
+# median; on a busy one by more, and then neither drift check below nor the
+# slowdown check can read a 1% effect.  Above 1.1% they are skipped, never
+# passed (the release gate rejects any skip).  The abba check is judged on
+# the spread only: how far the null bench moved is what it tests.  The
+# alternate and two-run-sets checks are gated the same way.
+# 2026-12-22, 6 cores, 8 rounds each: idle, the null bench spread
+# 0.95-0.97% and all three checks passed in all 8 (abba 0.0%, alternate
+# +1.0%, two run sets +4.9%); beside 6 busy loops it spread 1.74-5.18%, and
+# abba failed in 6 of 8, alternate in 7 and two run sets in 7.
+# work_spread: the Work row's +-MAD(d) as a percent of its before median.
+work_spread() {
+  awk 'function ms(v, u) { return u == "s" ? v * 1000 : u == "ms" ? v : u == "µs" || u == "us" ? v / 1000 : u == "ns" ? v / 1e6 : -1 }
+       /drift \/ PointsOfInterest \/ Work$/ { m = ms($1, $2); d = ms($7, $8)
+         if (m > 0 && d >= 0) printf "%.2f\n", 100 * d / m; exit }' "$1"
+}
+spread=$(work_spread "$OUT/bench-abba.txt")
+noisy_host() { awk -v s="${spread:-x}" 'BEGIN { exit !(s + 0 == s && s > 1.1) }'; }
+if noisy_host; then
+  skip "bench --order abba: a steady 1%/run drift cancels (noisy host: the null bench spread ${spread}% of its median; limit 1.1%)"
+else
+  check "bench --order abba: a steady 1%/run drift cancels (paired change within 0.4%)" \
+    "grep -q '^Paired comparison' '$OUT/bench-abba.txt' && awk -v p=\$(work_pct '$OUT/bench-abba.txt') 'BEGIN { exit !(p > -0.4 && p < 0.4) }'"
+fi
 bench_drift alternate --order alternate --env DRIFT_INTERVALS=20 -- "$OUT/drift" --vs "$OUT/drift"
-check "bench --order alternate: the same drift leaves about +1%" \
-  "awk -v p=\$(work_pct '$OUT/bench-alternate.txt') 'BEGIN { exit !(p > 0.6 && p < 1.4) }'"
+if noisy_host; then
+  skip "bench --order alternate: the same drift leaves about +1% (noisy host: the null bench spread ${spread}% of its median; limit 1.1%)"
+else
+  check "bench --order alternate: the same drift leaves about +1%" \
+    "awk -v p=\$(work_pct '$OUT/bench-alternate.txt') 'BEGIN { exit !(p > 0.6 && p < 1.4) }'"
+fi
 rm -f "$OUT/drift-seq.count"
 for side in before after; do
   record drift-seq-$side --repeat 5 --warmup 0 --instrument points-of-interest \
@@ -690,8 +717,12 @@ for side in before after; do
 done
 "$GSTRACE" diff "$OUT/drift-seq-before.gstrace" "$OUT/drift-seq-after.gstrace" --kind signposts \
   >"$OUT/drift-seq.txt" 2>/dev/null
-check "two sequential run sets show the drift, about +5%" \
-  "awk -v p=\$(work_pct '$OUT/drift-seq.txt') 'BEGIN { exit !(p > 4 && p < 6) }'"
+if noisy_host; then
+  skip "two sequential run sets show the drift, about +5% (noisy host: the null bench spread ${spread}% of its median; limit 1.1%)"
+else
+  check "two sequential run sets show the drift, about +5%" \
+    "awk -v p=\$(work_pct '$OUT/drift-seq.txt') 'BEGIN { exit !(p > 4 && p < 6) }'"
+fi
 check "bench run sets: one Bench identifier, roles, and abba Sequence/Pair numbering" "python3 -c '
 import plistlib, sys
 a = plistlib.load(open(sys.argv[1] + \"/before.gstrace/RunSet.plist\", \"rb\"))
@@ -714,13 +745,7 @@ sys.exit(0 if ok else 1)
 # 0.74-1.02% and moved at most 0.2%, and the slow check passed in 24 of them;
 # 20 beside 6 or 12 busy loops spread 1.14-8.39%, and the slow check failed
 # in all 20.  One more beside 6 busy loops spread 1.01% but moved -1.7%.
-# work_spread: the Work row's +-MAD(d) as a percent of its before median.
-work_spread() {
-  awk 'function ms(v, u) { return u == "s" ? v * 1000 : u == "ms" ? v : u == "µs" || u == "us" ? v / 1000 : u == "ns" ? v / 1e6 : -1 }
-       /drift \/ PointsOfInterest \/ Work$/ { m = ms($1, $2); d = ms($7, $8)
-         if (m > 0 && d >= 0) printf "%.2f\n", 100 * d / m; exit }' "$1"
-}
-spread=$(work_spread "$OUT/bench-abba.txt"); moved=$(work_pct "$OUT/bench-abba.txt")
+moved=$(work_pct "$OUT/bench-abba.txt")
 if awk -v s="${spread:-x}" -v m="${moved:-x}" 'BEGIN { exit !((s + 0 == s && s > 1.1) || (m + 0 == m && (m >= 0.4 || m <= -0.4))) }'; then
   skip "bench gates a 3% slowdown under drift (noisy host: the null bench spread ${spread}% of its median and moved ${moved}%; limits 1.1% and 0.4%)"
 else
