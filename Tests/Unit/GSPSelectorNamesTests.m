@@ -8,6 +8,10 @@
 #import "TraceBuilder.h"
 
 #include <GSPerformance/gsp_format.h>
+#include <fcntl.h>
+#if !defined(_WIN32)
+#include <sys/resource.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -484,6 +488,49 @@ selector_ref_payload(uint64_t imp, uint64_t handle, uint64_t offset, uint32_t cl
 #endif
   [fm removeItemAtPath: dir error: NULL];
 }
+
+#if !defined(_WIN32)
+/* An event stream of 2 GiB or more is mapped, not read into memory, while
+   the pool is written: libs-base up to base-1_32_0 cannot map such a file
+   and reads all of it instead.  The stream is sparse: a valid header, then
+   zeros, which end the scan at once.  */
+- (void) testPoolScanMapsAStreamOver2GiB
+{
+  NSFileManager *fm = [NSFileManager defaultManager];
+  NSString *bundle = [NSTemporaryDirectory() stringByAppendingPathComponent:
+    [NSString stringWithFormat: @"gsp-unit-%d-large.gstrace", getpid()]];
+  [fm removeItemAtPath: bundle error: NULL];
+  XCTAssertTrue([fm createDirectoryAtPath: bundle withIntermediateDirectories: YES
+                               attributes: nil error: NULL]);
+  NSString *stream = [bundle stringByAppendingPathComponent: @"events-1.bin"];
+  uint8_t head[GSP_FILE_HEADER_V1_SIZE];
+  memset(head, 0, sizeof(head));
+  memcpy(head, GSP_MAGIC, 8);
+  head[8] = GSP_FORMAT_VERSION;
+  head[12] = GSP_FILE_HEADER_V1_SIZE & 0xff;
+  head[13] = GSP_FILE_HEADER_V1_SIZE >> 8;
+  int fd = open([stream fileSystemRepresentation], O_CREAT | O_WRONLY | O_TRUNC, 0600);
+  XCTAssertTrue(fd >= 0);
+  XCTAssertEqual(write(fd, head, sizeof(head)), (ssize_t)sizeof(head));
+  BOOL sized = ftruncate(fd, (off_t)2147483648LL + 4096) == 0;
+  close(fd);
+  if (!sized)
+    {
+      [fm removeItemAtPath: bundle error: NULL];
+      XCTFail(@"cannot size a sparse 2 GiB stream under %@", NSTemporaryDirectory());
+      return;
+    }
+  struct rusage before, after;
+  getrusage(RUSAGE_SELF, &before);
+  NSString *error = nil;
+  XCTAssertEqual(GSPSelectorWriteNamePool(bundle, &error), (NSUInteger)0);
+  getrusage(RUSAGE_SELF, &after);
+  /* ru_maxrss is in KiB on Linux.  Reading the stream would add 2 GiB.  */
+  XCTAssertLessThan(after.ru_maxrss - before.ru_maxrss, 512L * 1024,
+                    @"peak RSS grew from %ld to %ld KiB", before.ru_maxrss, after.ru_maxrss);
+  [fm removeItemAtPath: bundle error: NULL];
+}
+#endif
 
 - (void) testRecordLayoutIsFixed
 {
