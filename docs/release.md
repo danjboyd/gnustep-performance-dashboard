@@ -114,6 +114,18 @@ table and the pinned glibc runtimes that CI binds for the libc e2e
 binds them. The snapshot serial is unchanged. The release push's aarch64
 stress run compares against v0.1.15 (`f13b9ba`) as its before arm.
 
+The v0.1.17 integration derives its product identity (0.1.17) from the package
+manifest and selects `packaging/linux/v0117-review-inputs.json` in both release
+selection and `csd-ci-inputs.json`. Its record differs from v0.1.16's in the
+SDK lock (libs-base base-1_32_0, 15dd3752, with no patches, so the record
+reviews 8 SDK patches and 9 in all) and in the backend dependency policy,
+which names `libgnustep-base.so.1.32`. v0.1.16's record is unchanged and
+pinned by SHA-256 with the earlier ones, and a test requires v0.1.17's to keep
+every other v0.1.16 input. The libc table and the snapshot serial are
+unchanged. The release push's aarch64 stress run compares against v0.1.16
+(`bd9b255`) as its before arm. See the
+[v0.1.17 release notes](releases/v0.1.17.md) for feature scope and limitations.
+
 ### Debian snapshot serial
 
 From v0.1.15 the CSD builder no longer reads the live Debian archive.
