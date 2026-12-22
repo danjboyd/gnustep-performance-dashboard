@@ -28,6 +28,16 @@
   `packaging/linux`, and hosted CI builds the same release. Local packages
   refuse a stale `libgnustep-base.so.1.31` beside or instead of it.
 
+- Event streams, image and debug files of 2 GiB or more are mapped instead
+  of read into memory: libs-base up to 1.32.0 cannot map such a file (fixed
+  on libs-base master, not yet released), so on Linux the recorder and
+  reader map them themselves. Writing the selector-name pool for a 3 GiB
+  stream had raised the recorder's peak memory to 3.1 GB.
+
+- The symbolicator no longer looks for embedded symbols of a process that
+  has no event stream, which made libs-base 1.31 log "Open ((null)) attempt
+  failed" in the unit tests.
+
 ## 0.1.16
 
 - Local packages refuse a bundled GNUstep library that was rebuilt or
