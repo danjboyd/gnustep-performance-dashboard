@@ -282,6 +282,16 @@ if [ "$(uname -s)" = Linux ]; then
     cat "$OUT/target-config-gui-self.log"
     fail "GUI config gate: TMPDIR room for NSMessagePort socket paths"
   fi
+  # The model only: --layout (this checkout's path) fails on CI's checkout
+  # until the packager gives the smoke a short private TMPDIR, and joins the
+  # suite with that pin.
+  echo "== AppImage smoke socket path model"
+  if python3 "$ROOT/Tests/smoke-socket-path-checks.py" >"$OUT/smoke-socket-path.log" 2>&1; then
+    pass "smoke socket path model: packager v0.1.12 TMPDIR, GNUstepSecure subdirectory, sun_path bytes"
+  else
+    cat "$OUT/smoke-socket-path.log"
+    fail "smoke socket path model"
+  fi
   echo "== Packaged libc symbol table build (synthetic libc6-dbg)"
   python3 "$ROOT/Tests/libc-symbols-build-checks.py" >"$OUT/libc-symbols-build.log" 2>&1
   libcsyms=$?
