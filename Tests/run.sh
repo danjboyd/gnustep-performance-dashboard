@@ -704,9 +704,30 @@ sys.exit(0 if ok else 1)
 ' '$OUT/bench-abba'"
 # A real 3% slowdown on the after side, on top of the drift: paired abba
 # catches it at --fail-above 2 and names the row.
-bench_drift slow --order abba --env DRIFT_INTERVALS=20 --fail-above 2 -- "$OUT/drift" --vs /usr/bin/env DRIFT_SLOWDOWN_PERCENT=3 "$OUT/drift"
-check "bench gates a 3% slowdown under drift at --fail-above 2 (exit 1, row named)" \
-  "[ $? = 1 ] && grep -q 'drift / PointsOfInterest / Work' '$OUT/bench-slow.err' && awk -v p=\$(work_pct '$OUT/bench-slow.txt') 'BEGIN { exit !(p > 2.5 && p < 3.5) }'"
+# The gate needs noise above 3, and a quiet host gives about 3.2: the drift
+# alone spreads the pair differences by one step, about 1% of the median.
+# On a busy host the spread is wider and a 3% change cannot clear noise 3,
+# so the check is skipped (never passed) when the null abba bench above,
+# same against same, spread its pair differences by more than 1.1% of its
+# median, or moved by 0.4% or more (its own check fails then).
+# 2026-12-22, 6 cores: 25 null benches idle or beside 3 busy loops spread
+# 0.74-1.02% and moved at most 0.2%, and the slow check passed in 24 of them;
+# 20 beside 6 or 12 busy loops spread 1.14-8.39%, and the slow check failed
+# in all 20.  One more beside 6 busy loops spread 1.01% but moved -1.7%.
+# work_spread: the Work row's +-MAD(d) as a percent of its before median.
+work_spread() {
+  awk 'function ms(v, u) { return u == "s" ? v * 1000 : u == "ms" ? v : u == "µs" || u == "us" ? v / 1000 : u == "ns" ? v / 1e6 : -1 }
+       /drift \/ PointsOfInterest \/ Work$/ { m = ms($1, $2); d = ms($7, $8)
+         if (m > 0 && d >= 0) printf "%.2f\n", 100 * d / m; exit }' "$1"
+}
+spread=$(work_spread "$OUT/bench-abba.txt"); moved=$(work_pct "$OUT/bench-abba.txt")
+if awk -v s="${spread:-x}" -v m="${moved:-x}" 'BEGIN { exit !((s + 0 == s && s > 1.1) || (m + 0 == m && (m >= 0.4 || m <= -0.4))) }'; then
+  skip "bench gates a 3% slowdown under drift (noisy host: the null bench spread ${spread}% of its median and moved ${moved}%; limits 1.1% and 0.4%)"
+else
+  bench_drift slow --order abba --env DRIFT_INTERVALS=20 --fail-above 2 -- "$OUT/drift" --vs /usr/bin/env DRIFT_SLOWDOWN_PERCENT=3 "$OUT/drift"
+  check "bench gates a 3% slowdown under drift at --fail-above 2 (exit 1, row named)" \
+    "[ $? = 1 ] && grep -q 'drift / PointsOfInterest / Work' '$OUT/bench-slow.err' && awk -v p=\$(work_pct '$OUT/bench-slow.txt') 'BEGIN { exit !(p > 2.5 && p < 3.5) }'"
+fi
 bench_drift rand1 --order random --seed 7 --pairs 4 -- "$OUT/drift" --vs "$OUT/drift"
 bench_drift rand2 --order random --seed 7 --pairs 4 -- "$OUT/drift" --vs "$OUT/drift"
 check "bench --order random --seed: the order is recorded and reproducible" "python3 -c '
