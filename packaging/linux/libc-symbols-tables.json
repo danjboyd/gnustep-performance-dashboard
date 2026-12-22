@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "kind": "pd-libc-symbols-tables",
+  "note": "The libc symbol table each libc build gives, recorded once from reproduced builds. A review record's libcSymbols.table must equal the entry for its recipe's build (check-csd-package.py review-inputs), so a record cannot carry a table nobody reproduced. When libc-symbols.json moves to another libc build, add that build's entry from two identical runs of build-libc-symbols.py.",
+  "tables": [
+    {
+      "buildId": "e907bd205d03af51e2d0b55c81ba97353bd2e3f5",
+      "libc6Version": "2.41-12+deb13u6",
+      "sha256": "556c981011c452d6e35ce75ff608489e0e62c3a7c0d646b27a07235edc86f8a2",
+      "size": 48747,
+      "rows": 1590,
+      "basis": "packaging/linux/build-libc-symbols.py on this recipe's libc6-dbg .deb and libc.so.6 2.41-12+deb13u6 (build-id e907bd20\u2026): on 2026-12-08, two runs gave identical bytes"
+    }
+  ]
+}

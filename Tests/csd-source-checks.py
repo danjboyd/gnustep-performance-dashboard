@@ -391,6 +391,10 @@ class CSDSourceChecks(unittest.TestCase):
         notice = review_path.parent / record['notice']['path']
         notice.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / 'packaging/linux' / record['notice']['path'], notice)
+        # check_review_inputs also compares the record's table with the table
+        # record beside it.
+        tables = Path(source.package_check.LIBC_SYMBOLS_TABLES).name
+        shutil.copy2(ROOT / 'packaging/linux' / tables, review_path.parent / tables)
         with tarfile.open(self.tree / 'PerformanceDashboard.tar', 'w', format=tarfile.PAX_FORMAT,
                           pax_headers={'comment': COMMIT}) as archive:
             for file in self.project.rglob('*'):

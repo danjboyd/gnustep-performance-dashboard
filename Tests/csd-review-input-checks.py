@@ -300,6 +300,9 @@ class ReviewChecks(unittest.TestCase):
             (".deb differs", lambda r: r["package"].update(size=1)),
             ("source files differ", lambda r: r["sourceFiles"].pop()),
             ("needs its SHA-256", lambda r: r["table"].update(rows=0)),
+            ("differs from the table record", lambda r: r["table"].update(sha256="0" * 64)),
+            ("differs from the table record", lambda r: r["table"].update(size=r["table"]["size"] + 1)),
+            ("differs from the table record", lambda r: r["table"].update(rows=r["table"]["rows"] - 1)),
             ("staged files differ", lambda r: r["stagedFiles"].pop()),
         ]
         for message, mutate in mutations:
@@ -319,8 +322,27 @@ class ReviewChecks(unittest.TestCase):
         self.update_manifest(lambda value: value["libcSymbols"]["recipe"].update(sha256=check.digest(recipe_path)))
         with self.assertRaisesRegex(ValueError, "not included"):
             check.check_review_inputs(self.manifest)
-        # The notice's bytes changed under an unchanged record.
         recipe_path.write_bytes((ROOT / "packaging/linux/libc-symbols.json").read_bytes())
+        # A table record that names another table, or no entry for the
+        # recipe's libc build, refuses an unchanged review record.
+        tables_path = self.inputs / "libc-symbols-tables.json"
+        original_tables = tables_path.read_bytes()
+        for message, mutate in (
+                ("differs from the table record", lambda t: t["tables"][0].update(sha256="f" * 64)),
+                ("no single entry", lambda t: t["tables"][0].update(buildId="0" * 40)),
+                ("no single entry", lambda t: t["tables"].append(dict(t["tables"][0]))),
+                ("no single entry", lambda t: t["tables"][0].update(libc6Version="2.41-12+deb13u5"))):
+            with self.subTest(table_record=message):
+                tables = json.loads(original_tables)
+                mutate(tables)
+                tables_path.write_text(json.dumps(tables))
+                self.update_manifest(lambda value: value.update(libcSymbols=record))
+                with self.assertRaisesRegex(ValueError, message):
+                    check.check_review_inputs(self.manifest)
+        tables_path.write_bytes(original_tables)
+        self.assertEqual(check.check_review_inputs(self.manifest)["libcSymbols"]["tableSHA256"],
+                         record["table"]["sha256"])
+        # The notice's bytes changed under an unchanged record.
         self.update_manifest(lambda value: value.update(libcSymbols=record))
         (self.inputs / record["notice"]["path"]).write_text("changed")
         with self.assertRaisesRegex(ValueError, "notice"):
