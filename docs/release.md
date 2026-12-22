@@ -6,7 +6,13 @@ Windows remains experimental and its existing CI/build scripts are retained.
 
 ## Approval and artifacts
 
-Tags use `vX.Y.Z`, with `vX.Y.Z-rcN` for candidates. Every tag and every
+Releases are tagged `vX.Y.Z`. A candidate is a push of the
+`release/vX.Y.Z` branch, whose Release run builds the custom producer in
+production mode at the exact `package.version`. `vX.Y.Z-rcN` tags are not
+used with the custom producer: production mode requires the exact
+`package.version`, so such a tag's Release run fails at its custom job. The
+`X.Y.Z-review` and `X.Y.Z-review.N` versions are csd-review.yml's review
+mode, started only by dispatch. Every tag and every
 publication requires Daniel's approval in-session. Workflows only build and
 validate; they do not create tags or publish releases or feeds. The one
 script that does is `.github/scripts/publish-execute.py`, and only when run
@@ -444,6 +450,11 @@ python3 scripts/collect-release-sources.py 0.1.7 \
   --builder-source "$PD_BUILDER_SOURCE" \
   --work "$PD_NEW_SOURCE_WORK" --output "$PD_NEW_SOURCE_ARCHIVE"
 ```
+
+For an older release, take `v017-custom-toolchain.lock.proposed.json` and
+`v017-backend-needed.json` from that release's tag, not from HEAD: v0.1.17
+changed both in place (libs-base 1.32.0), and the records of v0.1.7 through
+v0.1.16 bind their earlier bytes.
 
 This performs source acquisition in the disposable Debian builder, including
 Debian sources; it is not an offline check. The custom bundle includes ordered
