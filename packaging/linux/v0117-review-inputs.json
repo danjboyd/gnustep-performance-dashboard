@@ -179,5 +179,5 @@
       "metadata/licenses/libc-symbols/libc-symbols-NOTICE"
     ]
   },
-  "applicationReview": "v0.1.17 application review pending; this record binds the libs-base pin move (L2) and otherwise retains the v0.1.16 patch identities, symbolizer, libc symbol table and package-stage.sh"
+  "applicationReview": "v0.1.17 (integrated head f404554, reviewed 2026-12-21) names compiled methods from the image files instead of libobjc2's selector table (B5a), moves libs-base to the base-1_32_0 release with no Base patches (L2), keeps GitHub account fields out of publication receipts (R1), keeps the aarch64 gate diagnostics in the x86_64 artifact shape (S5), maps image and stream files through its own helper so files of 2 GiB or more are mapped and a missing file is an error, not a crash, and no longer looks for embedded symbols of a process without a stream; retains the v0.1.16 application patch, symbolizer, libc symbol table and package-stage.sh"
 }
