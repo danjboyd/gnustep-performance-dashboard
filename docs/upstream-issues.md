@@ -145,6 +145,25 @@ integration run, when the selector-name reader resolved a missing image.
 Workaround: `GSPMapFile()` (`GSPerformance/GSPFileMap.m`) passes a real
 error pointer on libs-base 1.32 and checks the path first on older releases.
 
+## Lead: libs-base 1.32 NSMessagePort fails under a long TMPDIR
+
+**Status:** drafted 2026-12-22, not posted, and not filed for review yet
+(entry 7 is waiting for Daniel's review):
+`upstream-issues/8-libs-base-message-port-long-tmpdir.md`, reproducer
+`message_port_long_tmpdir.m`. Reproduced on master 74ffadc62 built with GCC
+and the GNU runtime, and on base-1_32_0; base-1_31_1 ignores TMPDIR.
+
+`+_portWithName:listener:` (`Source/NSMessagePort.m`) copies the socket path
+into `sun_path` with `strncpy`, cutting a longer one without an error, so
+every port after the first fails to bind. libs-base 1.32 takes
+`NSTemporaryDirectory()` from TMPDIR, so a TMPDIR longer than about 75 bytes
+(57 when not private) is enough. In the app, services registration fails at
+launch with an alert. Found when v0.1.17's CSD review run failed the GUI
+config gate, whose TMPDIR was 108 bytes.
+
+Workaround: the GUI config gate gives each case a short private TMPDIR;
+the v0.1.17 release notes list a long TMPDIR as a known limit.
+
 ## Lead: quitting under the Sombre theme recurses until the stack overflows
 
 **Status:** explained 2026-10-17: the pool-list lead above. Built without
