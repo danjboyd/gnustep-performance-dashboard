@@ -755,13 +755,32 @@ sys.exit(0 if ok else 1)
 # 0.74-1.02% and moved at most 0.2%, and the slow check passed in 24 of them;
 # 20 beside 6 or 12 busy loops spread 1.14-8.39%, and the slow check failed
 # in all 20.  One more beside 6 busy loops spread 1.01% but moved -1.7%.
+# A host can turn busy between the null bench and the planted one, so the
+# planted bench's own spread is read too, but only when the check fails: a
+# pass stays a pass, and a failure with a planted spread above 1.1% is a skip
+# (never a pass), while one at or below 1.1% stays a failure, with both
+# spreads in its name.  2026-12-22/23, 6 cores: 44 rounds idle or beside 3
+# busy loops passed with planted spreads of 0.89-1.00%; the two planted
+# failures the null bench let through (null spreads 0.98% here, beside 3 busy
+# loops, and 0.96% on a second host) had planted spreads of 1.22% and 1.45%.
 moved=$(work_pct "$OUT/bench-abba.txt")
 if awk -v s="${spread:-x}" -v m="${moved:-x}" 'BEGIN { exit !((s + 0 == s && s > 1.1) || (m + 0 == m && (m >= 0.4 || m <= -0.4))) }'; then
   skip "bench gates a 3% slowdown under drift (noisy host: the null bench spread ${spread}% of its median and moved ${moved}%; limits 1.1% and 0.4%)"
 else
   bench_drift slow --order abba --env DRIFT_INTERVALS=20 --fail-above 2 -- "$OUT/drift" --vs /usr/bin/env DRIFT_SLOWDOWN_PERCENT=3 "$OUT/drift"
-  check "bench gates a 3% slowdown under drift at --fail-above 2 (exit 1, row named)" \
-    "[ $? = 1 ] && grep -q 'drift / PointsOfInterest / Work' '$OUT/bench-slow.err' && awk -v p=\$(work_pct '$OUT/bench-slow.txt') 'BEGIN { exit !(p > 2.5 && p < 3.5) }'"
+  slow_rc=$?
+  slow_check="bench gates a 3% slowdown under drift at --fail-above 2 (exit 1, row named)"
+  if [ $slow_rc = 1 ] && grep -q 'drift / PointsOfInterest / Work' "$OUT/bench-slow.err" \
+     && awk -v p="$(work_pct "$OUT/bench-slow.txt")" 'BEGIN { exit !(p > 2.5 && p < 3.5) }'; then
+    pass "$slow_check"
+  else
+    slow_spread=$(work_spread "$OUT/bench-slow.txt")
+    if awk -v s="${slow_spread:-x}" 'BEGIN { exit !(s + 0 == s && s > 1.1) }'; then
+      skip "bench gates a 3% slowdown under drift (noisy host: the planted bench spread ${slow_spread}% of its median; the null bench spread ${spread}% and moved ${moved}%; limit 1.1%)"
+    else
+      fail "$slow_check (the planted bench spread ${slow_spread}% of its median and read $(work_pct "$OUT/bench-slow.txt")%; the null bench spread ${spread}% and moved ${moved}%; limit 1.1%)"
+    fi
+  fi
 fi
 bench_drift rand1 --order random --seed 7 --pairs 4 -- "$OUT/drift" --vs "$OUT/drift"
 bench_drift rand2 --order random --seed 7 --pairs 4 -- "$OUT/drift" --vs "$OUT/drift"
