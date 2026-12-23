@@ -3255,6 +3255,82 @@ leaf_caller_builder(int pid)
   return b;
 }
 
+/* st_value of a local function in an ELF file's .symtab, or 0. */
+static uint64_t
+elf_symbol_value(NSString *path, const char *want)
+{
+  NSData *d = [NSData dataWithContentsOfFile: path];
+  const unsigned char *bytes = [d bytes];
+  NSUInteger size = [d length];
+  if (size < sizeof(Elf64_Ehdr) || memcmp(bytes, ELFMAG, SELFMAG) != 0)
+    return 0;
+  const Elf64_Ehdr *eh = (const Elf64_Ehdr *)bytes;
+  if (eh->e_shoff + (uint64_t)eh->e_shnum * sizeof(Elf64_Shdr) > size)
+    return 0;
+  const Elf64_Shdr *sh = (const Elf64_Shdr *)(bytes + eh->e_shoff);
+  for (unsigned i = 0; i < eh->e_shnum; i++)
+    {
+      if (sh[i].sh_type != SHT_SYMTAB || sh[i].sh_link >= eh->e_shnum)
+        continue;
+      const Elf64_Shdr *str = &sh[sh[i].sh_link];
+      if (sh[i].sh_offset + sh[i].sh_size > size || str->sh_offset + str->sh_size > size)
+        return 0;
+      const Elf64_Sym *sym = (const Elf64_Sym *)(bytes + sh[i].sh_offset);
+      for (uint64_t k = 0; k < sh[i].sh_size / sizeof(Elf64_Sym); k++)
+        if (sym[k].st_name < str->sh_size && sym[k].st_value
+            && strcmp((const char *)bytes + str->sh_offset + sym[k].st_name, want) == 0)
+          return sym[k].st_value;
+    }
+  return 0;
+}
+
+/* A sample taken while the agent's own libunwind call runs: the agent puts
+   an address inside gsp_unwind_here at frame 1 (libunwind has no frame
+   records, so nothing else of the agent appears).  Readers must drop the
+   libunwind leaf and that frame and charge the allocating function, and a
+   libunwind leaf without it must stay as it was.  Uses the real agent
+   library and the address the agent stores (function + 1), so the caller
+   lookup at address - 1 is proved to land on an agent symbol.  */
+- (void) testAgentUnwindWorkFrameFoldsLibunwindIntoTheCaller
+{
+#if defined(__linux__)
+  NSString *agent = [GSPRecorder agentLibraryPath];
+  uint64_t here = elf_symbol_value(agent, "gsp_unwind_here");
+  XCTAssertNotEqual(here, (uint64_t)0, @"no gsp_unwind_here symbol in %@", agent);
+  if (here == 0)
+    return;
+  const uint64_t agentBase = 0x7f0000000000ULL, unwind = 0x9000000;
+  TraceBuilder *b = named_builder();
+  [b image: "/missing/libunwind.so.8" base: unwind start: unwind end: unwind + 0x10000];
+  [b image: [agent fileSystemRepresentation] base: agentBase start: agentBase
+       end: agentBase + 0x1000000];
+  const uint64_t marked[] = { unwind + 0x40, agentBase + here + 1,
+                              A_HELPER + 0x10, A_RUN + 0x10, A_MAIN + 0x10 };
+  const uint64_t plain[] = { unwind + 0x40, A_HELPER + 0x10, A_RUN + 0x10, A_MAIN + 0x10 };
+  [b sampleAt: b.start + MS tid: 4242 kind: GSP_SAMPLE_CPU weight: 1 frames: marked count: 5];
+  [b sampleAt: b.start + 2 * MS tid: 4242 kind: GSP_SAMPLE_CPU weight: 1 frames: plain count: 4];
+  [b end: b.start + 3 * MS];
+  GSPTrace *t = [self traceFrom: b name: @"agent-unwind-frame" instruments: nil];
+  GSPProcess *p = t.targetProcess;
+  GSPSymbolicator *sym = p.symbolicator;
+  XCTAssertEqual(p.sampleCount, (NSUInteger)2);
+
+  GSPSymbol *work = [sym symbolForFrame: agentBase + here + 1 index: 1];
+  XCTAssertEqualObjects(work.name, @"gsp_unwind_here");
+  XCTAssertTrue([work.imageName hasPrefix: @"libgsperf-agent"], @"%@", work.imageName);
+
+  NSArray *folded = [sym symbolsForStack: p.samples[0].stack];
+  XCTAssertEqual([folded count], (NSUInteger)3, @"%@", folded);
+  XCTAssertEqualObjects([[folded firstObject] name], @"helper");
+  XCTAssertEqualObjects([[folded lastObject] name], @"main");
+
+  NSArray *kept = [sym symbolsForStack: p.samples[1].stack];
+  XCTAssertEqual([kept count], (NSUInteger)4, @"%@", kept);
+  XCTAssertEqualObjects([[kept firstObject] imageName], @"libunwind.so.8");
+  XCTAssertEqualObjects([[kept objectAtIndex: 1] name], @"helper");
+#endif
+}
+
 - (void) testLeafCallerFoldDropsOnlyASameFunctionLRFrame
 {
   const uint64_t stale[] = { A_COMPUTE + 0x10, A_COMPUTE + 0x40, A_RUN + 0x10, A_MAIN + 0x10 };

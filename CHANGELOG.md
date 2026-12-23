@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- With Allocations on, the agent's own stack unwinding no longer shows as
+  libunwind time under the allocating function. A CPU sample taken while the
+  allocation hook ran libunwind went from the libunwind frame straight to
+  the target's frames, so the Time Profiler charged it to libunwind (about
+  a third of the CPU time in an allocation-heavy test, 7% in a web server).
+  The agent now records an address inside its own unwinder as the
+  sample's second frame, and the sample is charged to the allocating
+  function, as when the agent's frames were visible. No trace format
+  change; older readers apply the same rule.
+
 ## 0.1.18
 
 - Carries v0.1.17's bundled updater, which matches gnustep-packager

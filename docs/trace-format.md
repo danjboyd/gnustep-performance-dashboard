@@ -299,6 +299,14 @@ of libunwind. With the stream bit, a missing flag means no fallback and the
 count is known (including zero); without it, older readers and traces leave
 the count unrecorded.
 
+From v0.1.18 a CPU sample that interrupts the agent's own libunwind call (for
+an allocation, I/O or refcount stack) has an address inside the agent's
+`gsp_unwind_here` as frame 1, after the interrupted PC: libunwind has no frame
+records, so without it the walk went from libunwind straight to the target.
+No flag or stream bit marks it; readers that drop a leading run of agent
+frames (as the Dashboard does) charge the sample to the target function that
+called the allocator, as they already did when the agent's frames were visible.
+
 From v0.1.15 AArch64 agents set `GSP_STREAM_LR_CALLER` (bit 6): SAMPLE records
 may then carry `GSP_FRAMES_LR_CALLER` (flag 8), meaning frame 1 is the
 interrupted function's link register (PAC-stripped), not a frame-record

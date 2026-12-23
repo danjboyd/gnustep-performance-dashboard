@@ -356,6 +356,24 @@ gsp_unwind_signal(gsp_thread *t, void *ucontext, uint64_t *frames,
       return 1;
     }
 #else
+#ifndef GSP_TEST_NO_AGENT_WORK_FRAME
+  /* Interrupted inside the agent's own libunwind call (gsp_unwind_here for
+     an allocation, I/O or refcount stack, or a signal unwind).  libunwind
+     has no frame records, so the walk below goes from its PC straight to
+     the target's frames and the agent never appears: readers would charge
+     the unwinding to the target as libunwind time.  Put an address inside
+     gsp_unwind_here at index 1 so readers' leading-agent-run rule drops
+     these frames, as it does when the agent's own frames are visible.
+     Readers look a caller frame up at address - 1, so use the function's
+     address + 1: that lookup lands on its first byte.  Address arithmetic
+     and one store; nothing here locks or allocates.  */
+  if (t->in_unwind && max > 1)
+    {
+      frames[0] = gsp_strip_return_address(pc);
+      frames[1] = (uint64_t)(uintptr_t)gsp_unwind_here + 1;
+      return walk_chain(t, fp, sp, frames, 2, max);
+    }
+#endif
   if (have_libunwind && !t->in_unwind && !gsp_loader_busy())
     {
       /* A signal may interrupt malloc while its arena lock is held. Libunwind
