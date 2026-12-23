@@ -1,7 +1,7 @@
 # Draft for gnustep-cli-new agent — Linux v0.1.0
 
-Prepared with Codex assistance for Dan's review. Do not publish or send before
-Dan approves the exact draft hash under docs/upstream-policy.md.
+Prepared with Codex assistance for Daniel's review. Do not publish or send before
+Daniel approves the exact draft hash under docs/upstream-policy.md.
 
 Performance Dashboard's first release now targets Linux x86_64/glibc only.
 Dashboard/framework/gstrace use Clang/ARC/libobjc2; the injected C agent stays

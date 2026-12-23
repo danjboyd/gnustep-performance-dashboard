@@ -1,7 +1,8 @@
 # Release process
 
 The first release, v0.1.0, targets Debian 13 amd64 only. [The release plan](v0.1.0-plan.md) defines the acceptance
-gates; [the validation ledger](v0.1.0-validation.md) records their evidence.
+gates; each release's validation ledger, `docs/v<version>-validation.md`, records their evidence
+(the first is [v0.1.0's](v0.1.0-validation.md)).
 Windows remains experimental and its existing CI/build scripts are retained.
 
 ## Approval and artifacts

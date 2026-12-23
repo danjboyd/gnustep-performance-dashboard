@@ -3,7 +3,7 @@
 Leads found while building and using Performance Dashboard. None has been
 reported. Anything sent upstream follows `upstream-policy.md`: a draft
 and reproducer under `upstream-issues/`, re-checked on current master,
-reviewed and signed off by Dan (`upstream-signoff.md`), then sent only when
+reviewed and signed off by Daniel (`upstream-signoff.md`), then sent only when
 he asks. The notes below are from earlier sessions and are not yet
 verified to that standard. Each has a workaround here.
 
@@ -64,7 +64,7 @@ pointer in a volatile local and free that. Same pattern in
 ## libs-gui: `-state` declared both `NSInteger` and `NSControlStateValue` (`NSUInteger`)
 
 **Status:** drafted and re-checked on master fdc5cfe83 and 0.32.0
-(2026-10-16), waiting for Dan's review:
+(2026-10-16), waiting for Daniel's review:
 `upstream-issues/4-libs-gui-state-signature-mismatch.md`. Workaround: `PDIsOn` asks the cell through an `NSCell *`.
 
 ## Lead: libs-base's pool list breaks when only libobjc2's pool is at the bottom
@@ -98,7 +98,7 @@ Workaround: `Dashboard/main.m` is built without ARC and keeps an
 
 ## Lead: libs-base can't map a file of 2 GiB or more
 
-**Status:** drafted 2026-10-17, waiting for Dan's review:
+**Status:** drafted 2026-10-17, waiting for Daniel's review:
 `upstream-issues/5-libs-base-mapped-file-2gib.md`, reproducer
 `mapped_file_2gib.m`. Seen with the installed libs-base
 1.31.1, and the same with master a767a1623 built from source (the test
@@ -212,7 +212,7 @@ pipe.
 ## Lead: libs-back labels a UTF-8 window title as STRING when Xlib can't convert it
 
 **Status:** drafted 2026-10-17 (re-checked on master 36ac709 built from
-source), waiting for Dan's review: `upstream-issues/6-libs-back-wm-name-string.md`,
+source), waiting for Daniel's review: `upstream-issues/6-libs-back-wm-name-string.md`,
 reproducer `wm_name_title.m`. Seen 2026-10-16. `-[XGServer titlewindow::]`
 (`Source/x11/XGServerWindow.m`, same on master 36ac709 and 0.32.0) asks
 `Xutf8TextListToTextProperty` for a UTF8_STRING `WM_NAME`; when that fails

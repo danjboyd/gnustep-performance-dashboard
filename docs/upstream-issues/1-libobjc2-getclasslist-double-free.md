@@ -4,7 +4,7 @@
 
 **Status:** sent. Under `docs/upstream-policy.md` this report
 contains no code of ours. The reproducer `getclasslist_overallocate.c` next
-to this file is for our own checks and is not sent unless Dan decides
+to this file is for our own checks and is not sent unless Daniel decides
 otherwise.
 
 **Checked before drafting (2026-10-16):** libobjc2 issues and pull requests,

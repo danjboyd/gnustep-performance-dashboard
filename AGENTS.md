@@ -49,9 +49,9 @@ other theme (Sombre). Use standard controls and theme colours (`PDTheme`).
 - Objective-C: ARC in GSPerformance, gstrace, Dashboard and tests; GNU
   brace style; match the surrounding code.
 - Commits as Daniel Boyd <danieljboyd@icloud.com>. Releases follow
-  docs/release.md; every tag and publish needs Dan's approval in-session.
+  docs/release.md; every tag and publish needs Daniel's approval in-session.
 - Anything sent to another project (issues, pull requests, patches,
-  comments) follows docs/upstream-policy.md: nothing leaves without Dan's
+  comments) follows docs/upstream-policy.md: nothing leaves without Daniel's
   sign-off on the exact hash, recorded in docs/upstream-signoff.md.
   libobjc2 gets bug reports only, never code of ours.
 - Never mention private package repositories or build hosts in this repo.

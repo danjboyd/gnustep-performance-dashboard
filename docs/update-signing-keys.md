@@ -1,6 +1,6 @@
-# Update-signing key procedure for Dan
+# Update-signing key procedure for Daniel
 
-These are manual provisioning steps for Dan. No product key or repository
+These are manual provisioning steps for Daniel. No product key or repository
 setting has been created by the local preparation. Use a dedicated Ed25519
 pair for Performance Dashboard updates. Keep the private PEM, DER and base64
 seed files on encrypted offline storage, with an offline backup. Never put
@@ -65,9 +65,9 @@ exact public key; payload signatures must verify before final feed assembly.
 
 ## Add the private repository secret
 
-Dan adds `UPDATE_ED_PRIVATE_KEY` under repository **Settings → Secrets and
+Daniel adds `UPDATE_ED_PRIVATE_KEY` under repository **Settings → Secrets and
 variables → Actions → Secrets → New repository secret**. Its value is the
-single line in `update-private-seed.b64`. As an alternative, on Dan's trusted
+single line in `update-private-seed.b64`. As an alternative, on Daniel's trusted
 online machine with a protected temporary copy available, pass the file on
 stdin so the value is absent from command arguments and shell history:
 
@@ -84,7 +84,7 @@ The released v0.1.4 client contains no public key. Its initial update follows
 the legacy path; the new signature cannot enforce trust on that old client.
 The key-configured v0.1.5 in-app updater verifies payload signatures.
 Independent AppImageUpdate/zsync updates do not use that verification.
-Dan must choose and communicate the first trust-anchor delivery before release.
+Daniel must choose and communicate the first trust-anchor delivery before release.
 Provisioning keys alone does not finish update acceptance or authorize a push,
 tag, publication or feed deployment.
 

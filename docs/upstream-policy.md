@@ -3,12 +3,12 @@
 How we prepare, review and send anything to another project: pull requests
 and patches, issue reports, and comments on their issues, pull requests and
 mailing lists. It exists to keep us within GNUstep's policy on AI-generated
-content, and to make sure Dan has seen and signed off on every line before
+content, and to make sure Daniel has seen and signed off on every line before
 it leaves this machine.
 
 Adopted for Performance Dashboard on 2026-10-16, from the policy the GNUstep
 Adwaita theme adopted on 2026-10-06 (plugins-themes-adwaita,
-`Docs/UPSTREAM_POLICY.md`). Applies to Dan and to every Claude session
+`Docs/UPSTREAM_POLICY.md`). Applies to Daniel and to every Claude session
 working for him, for every upstream project: GNUstep's own rules below
 apply to GNUstep repositories, our rules apply everywhere.
 
@@ -50,7 +50,7 @@ What individual maintainers have added:
 
 ## Our rules
 
-1. **Nothing goes upstream without Dan's sign-off** on the exact version
+1. **Nothing goes upstream without Daniel's sign-off** on the exact version
    sent (see Review, below). No exceptions for "small" things: a one-line
    comment on an upstream issue goes through the same gate.
 2. **Disclose, every time.** Commits end with
@@ -69,12 +69,12 @@ What individual maintainers have added:
    memory or an earlier session's notes. If it wasn't run, it isn't said.
    Findings in `upstream-issues.md` are leads, not claims: each is
    re-checked on current master when it is drafted.
-6. **Never write in Dan's voice that he checked something**, and never add
+6. **Never write in Daniel's voice that he checked something**, and never add
    `Reviewed-by`, `Signed-off-by` or "I tested" for him. He adds those
    himself if he wants them.
 7. **Only what we wrote.** No code copied from elsewhere; numbers measured
    from another project are said to be measured.
-8. **Paced.** Items go one at a time, when Dan says so, spaced out; one
+8. **Paced.** Items go one at a time, when Daniel says so, spaced out; one
    pull request per change.
 
 ## Stage 1: Prepare (Claude)
@@ -122,9 +122,9 @@ What individual maintainers have added:
 the conversation or in a file, with the disclosure line, and every claim in
 it from a run.
 
-## Stage 2: Review (Dan)
+## Stage 2: Review (Daniel)
 
-For each item Claude gives Dan a **review packet**:
+For each item Claude gives Daniel a **review packet**:
 
 - what the change does and why it is correct, in plain words, walking
   through the diff hunk by hunk (patches), or what the bug is and how the
@@ -135,7 +135,7 @@ For each item Claude gives Dan a **review packet**:
 - the exact identity of what is being reviewed: the commit hash for a
   patch, or `git hash-object` of the draft and its reproducer for an issue.
 
-Dan then:
+Daniel then:
 
 1. **Reads the diff or the draft himself**: `git show <hash>` in the
    series worktree, or the `.patch` / `.md` file. Not only the packet.
@@ -152,13 +152,13 @@ Dan then:
 
 **Recording an approval given in chat.** Claude records it in
 `upstream-signoff.md` at once: the date, the item, the hash it presented
-for review, and Dan's words quoted, marked "approved in chat". The
+for review, and Daniel's words quoted, marked "approved in chat". The
 approval covers that hash only. Claude doesn't record one:
 
 - from anything less than an explicit approval of a named item ("looks
   good", "thanks", "go ahead" in answer to a different question, an
   approval of "the patches" in general);
-- for a version Dan wasn't shown, or when it isn't clear which version he
+- for a version Daniel wasn't shown, or when it isn't clear which version he
   means: it asks instead;
 - for a review document that has changed since he was shown it.
 
@@ -172,10 +172,10 @@ the item goes back to Review.
 
 ## Stage 3: Send
 
-Only when Dan asks in the conversation for that specific item to be sent
+Only when Daniel asks in the conversation for that specific item to be sent
 ("send libs-gui issue 2"). Claude then, before sending:
 
-- [ ] finds Dan's sign-off line for the item, with a hash equal to what is
+- [ ] finds Daniel's sign-off line for the item, with a hash equal to what is
       about to be sent (`git rev-parse` the commit, or `git hash-object`
       the draft and reproducer); if there is none, or it differs, stops and
       says so;
@@ -184,11 +184,11 @@ Only when Dan asks in the conversation for that specific item to be sent
       master; if master moved and it needs a rebase, that is a change:
       back to Review.
 
-Then Claude sends it as Dan asked (a pull request from Dan's fork with
-`gh pr create`, an issue with `gh issue create`, or the text for Dan to
+Then Claude sends it as Daniel asked (a pull request from Daniel's fork with
+`gh pr create`, an issue with `gh issue create`, or the text for Daniel to
 paste), and records it: a `**Filed:**` line with the link and date in the
 issue draft or the upstream-patches README, and the link added to the
-sign-off line's row by Dan or, if he asks, by Claude in the "Sent" column.
+sign-off line's row by Daniel or, if he asks, by Claude in the "Sent" column.
 
 ## Stage 4: After it is sent
 

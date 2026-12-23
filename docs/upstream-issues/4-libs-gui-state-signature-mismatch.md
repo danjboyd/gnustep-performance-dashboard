@@ -1,6 +1,6 @@
 **Repository:** gnustep/libs-gui
 
-**Status:** draft, re-checked 2026-10-16 (below), not yet reviewed by Dan.
+**Status:** draft, re-checked 2026-10-16 (below), not yet reviewed by Daniel.
 Reproducer: `button_state_signature.m` (next to this file).
 
 **Re-checked 2026-10-16:** master is still fdc5cfe83 (`git fetch`); the

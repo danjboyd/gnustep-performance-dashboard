@@ -1,9 +1,9 @@
 # Upstream sign-off
 
-Dan's record that he has reviewed an item and that exact version may be
+Daniel's record that he has reviewed an item and that exact version may be
 sent upstream (`docs/upstream-policy.md`, stage 2).
 
-A line is added by Dan, or by Claude recording an approval Dan gave in the
+A line is added by Daniel, or by Claude recording an approval Daniel gave in the
 chat: explicit, naming the item, given after Claude presented that item's
 review document and hash, quoted in Notes. Claude adds nothing else here,
 and reads this table before sending anything: nothing is sent whose hash

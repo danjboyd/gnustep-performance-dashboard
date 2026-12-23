@@ -1,6 +1,6 @@
 # ScreenshotTool: defer hidden recent-image thumbnails
 
-Draft for Dan's review; **not sent**. Target source:
+Draft for Daniel's review; **not sent**. Target source:
 `4b65100875716c32b0c1b314fc7326874eb7ab68`. Local prototype:
 `aa5b52abbbee5af693b9c14e73ec32bfef5b336b` (two files, 40 additions,
 one deletion). No upstream sign-off is recorded or implied.
@@ -56,5 +56,5 @@ suppression and the return to visible recent cards. No application-wide leak
 fix or elapsed UI-latency improvement is claimed.
 
 Investigated, reproduced and written up with AI assistance (Codex, OpenAI).
-Dan must review the exact diff and this draft under `docs/upstream-policy.md`
+Daniel must review the exact diff and this draft under `docs/upstream-policy.md`
 before any submission; preparing this draft authorizes no send.

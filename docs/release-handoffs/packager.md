@@ -1,7 +1,7 @@
 # Draft for gnustep-packager agent — Linux v0.1.0
 
-Prepared with Codex assistance for Dan's review. Do not publish or send before
-Dan approves the exact draft hash under docs/upstream-policy.md.
+Prepared with Codex assistance for Daniel's review. Do not publish or send before
+Daniel approves the exact draft hash under docs/upstream-policy.md.
 
 Performance Dashboard's v0.1.0 is Linux-only. Its local AppImage build,
 package validation, GUI recording and bundled-CLI recording passed on

@@ -1,6 +1,6 @@
 # Arlen response headers: measured cost and observability path
 
-Prepared locally for Dan's review; **not sent**. Target source is
+Prepared locally for Daniel's review; **not sent**. Target source is
 `9cfdc5b2d1d58906c9acda3bddc5328c9780351d`; the unchanged API-reference
 server executable has SHA256
 `9e844bdf9fea1e13d318420d860150709997d8ef826a7879bd91c2b76f4f22c0`.
@@ -58,7 +58,7 @@ CPU-only/combined call trees; this v0.1.4 worktree's
 No server was exposed beyond loopback and no owners were contacted.
 
 Investigated, reproduced and written up with AI assistance (Codex, OpenAI).
-Dan must review the exact material under `docs/upstream-policy.md` before any
+Daniel must review the exact material under `docs/upstream-policy.md` before any
 submission. This draft authorizes no send.
 
 ## Isolated prototype and matched 900-request pair

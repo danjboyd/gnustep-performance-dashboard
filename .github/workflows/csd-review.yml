@@ -1,4 +1,4 @@
-# Source-only implementation until Dan approves an exact future dispatch.
+# Source-only implementation until Daniel approves an exact future dispatch.
 name: Custom CSD unsigned producer
 on:
   workflow_dispatch:

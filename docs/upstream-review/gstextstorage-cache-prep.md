@@ -149,8 +149,8 @@ of suite prerequisites is an incomplete gate, not a passing result.
   passing-after results, test counts, limitations and AI assistance. The
   current repo policy contains historical Claude-specific disclosure/trailer
   wording. Identify the actual assistance truthfully as OpenAI Codex; do not
-  falsely credit Claude or copy a `Reviewed-by`/`Signed-off-by` for Dan.
-  Resolve the policy wording with Dan through AIManager before any
+  falsely credit Claude or copy a `Reviewed-by`/`Signed-off-by` for Daniel.
+  Resolve the policy wording with Daniel through AIManager before any
   transmission. This does not block preparing local code/tests later.
 - Export the exact reviewed series with `git format-patch`, verify it applies
   to the recorded current master in a separate owned checkout, and update
@@ -193,7 +193,7 @@ instrumented release-revision pair.
 The completed future packet must give the exact master/fix hashes, explained
 diff, GNUstep before/after results, complete-suite baseline differences, GCC
 output, ownership/mutation risks, uninstrumented measurements and truthful
-disclosure. Dan must review the exact material under stages 2/3 of
+disclosure. Daniel must review the exact material under stages 2/3 of
 [the policy](../upstream-policy.md). Use AIManager for the review/approval
 request; do not send an issue, patch, PR or comment now. A later rebase,
 changed description, test or patch invalidates an earlier exact-hash review.
