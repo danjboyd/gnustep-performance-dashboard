@@ -29,6 +29,7 @@
 @property (nonatomic, strong) NSTextField *directoryField;
 @property (nonatomic, strong) NSTextField *durationField;
 @property (nonatomic, strong) NSTextField *intervalField;
+@property (nonatomic, strong) NSTextField *sizeWarning;
 @property (nonatomic, strong) NSButton *showAdvanced;
 @property (nonatomic, strong) NSButton *showAtLaunch;
 @property (nonatomic, strong) NSTextField *summary;

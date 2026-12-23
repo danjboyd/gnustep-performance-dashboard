@@ -73,6 +73,8 @@ usage(void)
       @"    --time-limit <duration>  stop after e.g. 10s, 500ms, 2m\n"
 #if defined(__linux__)
       @"    --max-size <bytes|K|M|G> graceful size threshold (default: none)\n"
+      @"                            Allocations (also in Leaks and Zombies) can write\n"
+      @"                            about 150 MB/s on a busy server; set --max-size\n"
       @"    --min-free <bytes|K|M|G> free-space floor; 0 disables it\n"
       @"                            default: max(1 GiB, 5% capacity); units 1024\n"
 #endif

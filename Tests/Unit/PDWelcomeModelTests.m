@@ -92,6 +92,23 @@ process(int pid, NSString *name, PDGNUstepIdentity identity)
   _model.mode = PDWelcomeAttach;
   XCTAssertEqualObjects([_model recordDisabledReason], @"No GNUstep apps. Show all processes.");
 }
+- (void) testAllocationTemplatesWarnAboutTraceSize
+{
+  _model.executablePath = @"/usr/bin/Gorm";
+  XCTAssertNil([_model sizeWarning]);
+  XCTAssertEqualObjects([_model selectionSummary], @"Gorm · Time Profiler");
+  for (NSString *name in [NSArray arrayWithObjects: @"Allocations", @"Leaks", @"Zombies", nil])
+    {
+      _model.templateName = name;
+      XCTAssertTrue([[_model sizeWarning] rangeOfString: @"150 MB/s"].location != NSNotFound, @"%@", name);
+      XCTAssertTrue([[_model sizeWarning] rangeOfString: @"--max-size"].location != NSNotFound, @"%@", name);
+      NSString *summary = [NSString stringWithFormat: @"Gorm · %@", name];
+      XCTAssertEqualObjects([_model selectionSummary], summary);
+    }
+  _model.templateName = @"Hangs";
+  XCTAssertNil([_model sizeWarning]);
+  XCTAssertEqualObjects([_model selectionSummary], @"Gorm · Hangs");
+}
 - (void) testGNUstepFilterRequiresConfirmedIdentityAndAllIncludesUnknown
 {
   PDWelcomeProcess *gorm = process(48213, @"Gorm", PDGNUstepYes);

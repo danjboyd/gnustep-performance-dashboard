@@ -74,6 +74,9 @@ typedef NS_ENUM(NSUInteger, PDGNUstepIdentity)
 - (NSString *) unavailableReasonForProcess: (PDWelcomeProcess *)process;
 - (NSString *) recordDisabledReason;
 - (NSString *) selectionSummary;
+/* A size warning for the chosen template when it records every allocation,
+   else nil.  Shown under the template choice. */
+- (NSString *) sizeWarning;
 /* Revalidates the process incarnation immediately before constructing options;
    does not start a recorder or mutate history. */
 - (GSPRecordingOptions *) recordingOptionsWithError: (NSError **)error;

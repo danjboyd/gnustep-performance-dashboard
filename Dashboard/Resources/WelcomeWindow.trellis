@@ -46,6 +46,7 @@
       <radio id="hangsTemplate" action="chooseTemplate:">Hangs</radio>
       <popup id="moreTemplates" action="chooseTemplate:" items="More…" a11y-label="More recording templates"/>
     </row>
+    <text id="sizeWarning" class="muted size-warning" hidden="yes">Allocations can write about 150 MB/s on a busy server.</text>
     <checkbox id="showAdvanced" action="advancedChanged:">Show advanced options</checkbox>
     <column id="advancedPane" class="advanced" hidden="yes">
       <row class="form"><label label-for="argumentsField">Arguments</label><field id="argumentsField" action="fieldsChanged:" placeholder="Optional arguments (quotes supported)"/></row>
@@ -85,6 +86,7 @@ radio { min-height: 24px; }
 .processes { height: 210px; min-height: 150px; }
 .templates { flex-wrap: wrap; }
 .advanced { gap: 6px; }
+.size-warning { margin-right: 16px; }
 .form { gap: 8px; }
 .form > label { flex: 0 0 150px; }
 .form > field { flex: 1; min-width: 100px; }

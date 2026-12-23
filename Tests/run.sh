@@ -487,6 +487,9 @@ check "--force over a run set replaces every run, the set plist and the identifi
 "$GSTRACE" record --repeat 2 --attach $$ >/dev/null 2>"$OUT/repeat-attach.err"
 check "--repeat with --attach is a usage error (exit 2) that says why" \
   "[ $? = 2 ] && grep -q 'needs --launch' '$OUT/repeat-attach.err'"
+"$GSTRACE" --help >"$OUT/help.txt" 2>&1
+check "--help says Allocations can write about 150 MB/s and names --max-size" \
+  "grep -q 'about 150 MB/s on a busy server; set --max-size' '$OUT/help.txt'"
 "$GSTRACE" record --repeat 3 --warmup 0 --instrument time-profiler -o "$OUT/repeat-fail.gstrace" --force \
   --launch /bin/false >/dev/null 2>&1
 check "--repeat stops at the first failed run without --keep-going" \

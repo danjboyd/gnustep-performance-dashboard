@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The New Recording window and `gstrace --help` now warn that
+  Allocations (also part of the Leaks and Zombies templates) can write about
+  150 MB/s on a busy server: a web server under load wrote 1.02 GB in 6.9 s.
+  The window suggests a duration; the command line suggests `--max-size`.
+
 - With Allocations on, the agent's own stack unwinding no longer shows as
   libunwind time under the allocating function. A CPU sample taken while the
   allocation hook ran libunwind went from the libunwind frame straight to

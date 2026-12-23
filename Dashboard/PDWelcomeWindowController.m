@@ -142,6 +142,10 @@
       [item setToolTip: reason];
       [item setTitle: reason ? [NSString stringWithFormat: @"%@ — %@", t.name, reason] : t.name];
     }
+  NSString *warning = [_model sizeWarning];
+  if (warning)
+    [_sizeWarning setStringValue: warning];
+  [self setPane: _sizeWarning visible: warning != nil];
   /* A disabled selected placeholder makes Adwaita gray the entire popup. */
   [[_moreTemplates itemAtIndex: 0] setEnabled: YES];
   NSInteger selectedTemplate = 0;

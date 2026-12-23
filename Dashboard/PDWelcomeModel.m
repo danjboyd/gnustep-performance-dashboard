@@ -250,6 +250,16 @@
     : [_executablePath lastPathComponent];
   return [target length] ? [NSString stringWithFormat: @"%@ · %@", target, _templateName] : @"Choose a target to record";
 }
+- (NSString *) sizeWarning
+{
+  /* Measured on a web server under load in v0.1.17: 1.02 GB in 6.9 s.  This
+     window has no size cap, so name its duration; the CLI has --max-size. */
+  if (![[[GSPTemplate templateNamed: _templateName] instrumentIdentifiers]
+         containsObject: GSPInstrumentAllocations])
+    return nil;
+  return @"Allocations can write about 150 MB/s on a busy server. Set a duration "
+    @"under advanced options, or record with gstrace record --max-size.";
+}
 - (GSPRecordingOptions *) recordingOptionsWithError: (NSError **)error
 {
   NSString *problem = [self recordDisabledReason];
