@@ -164,6 +164,25 @@ config gate, whose TMPDIR was 108 bytes.
 Workaround: the GUI config gate gives each case a short private TMPDIR;
 the v0.1.18 release notes list a long TMPDIR as a known limit.
 
+## Lead: libs-gui's services registration alert does the opposite of its buttons
+
+**Status:** drafted 2026-12-22, not posted, and not filed for review yet
+(entry 7 is waiting for Daniel's review, and entry 8 is queued behind it):
+`upstream-issues/9-libs-gui-services-alert-buttons-swapped.md`, reproducer
+`services_alert_buttons.m`. Reproduced on libs-gui master b9c1b5d4e built
+with GCC and the GNU runtime.
+
+When `-[GSServicesManager registerAsServiceProvider]`
+(`Source/GSServicesManager.m`) cannot register the application under any
+name, it asks "Unable to register application with ANY name" with the
+default button Abort and the other Continue. Abort keeps the application
+running and Continue terminates it. The test has been the same since 1999.
+Found through entry 8: with a long TMPDIR, registration fails at launch and
+this panel appears.
+
+Workaround: none in Performance Dashboard itself; entry 8's workaround keeps
+registration from failing, so the panel does not appear.
+
 ## Lead: quitting under the Sombre theme recurses until the stack overflows
 
 **Status:** explained 2026-10-17: the pool-list lead above. Built without
