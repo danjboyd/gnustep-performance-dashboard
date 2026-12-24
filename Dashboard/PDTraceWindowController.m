@@ -11,7 +11,8 @@
 #import "PDRecordingStatus.h"
 
 @interface PDTraceWindowController () <PDTimelineDelegate, PDDetailControllerDelegate,
-                                       GSPRecorderDelegate, NSWindowDelegate>
+                                       GSPRecorderDelegate, NSWindowDelegate,
+                                       NSSplitViewDelegate>
 @end
 
 @implementation PDTraceWindowController
@@ -194,6 +195,7 @@ push_button(NSString *title, NSRect frame, id target, SEL action)
   [main adjustSubviews];
   [content addSubview: main];
   _mainSplit = main;
+  [main setDelegate: self];
 
   /* zoom buttons target the timeline */
   for (NSView *v in [bar subviews])
@@ -339,6 +341,24 @@ push_button(NSString *title, NSRect frame, id target, SEL action)
   [_timeline reloadData];
   [_leaksButton setHidden: !([trace.instrumentIdentifiers containsObject: GSPInstrumentLeaks]
                              && _recorder.isRecording)];
+}
+
+/* The detail pane keeps room for its view popups, its options row, the column
+   header and a few rows: dragging the divider down used to squeeze it until
+   those controls were clipped (Adwaita) or hidden (Sombre).  Tracks below the
+   timeline's height are reached with the wheel over the track names.  */
+static const CGFloat PDDetailPaneMinHeight = 160;
+
+- (CGFloat) splitView: (NSSplitView *)splitView
+constrainMaxCoordinate: (CGFloat)proposedMax
+          ofSubviewAt: (NSInteger)index
+{
+  if (splitView != _mainSplit)
+    return proposedMax;
+  /* The split is flipped: the coordinate is the timeline's height.  */
+  CGFloat limit = NSMaxY([splitView bounds]) - [splitView dividerThickness]
+    - PDDetailPaneMinHeight;
+  return MIN(proposedMax, MAX(limit, 0));
 }
 
 /* Give the timeline just the height its tracks need (once per track count). */

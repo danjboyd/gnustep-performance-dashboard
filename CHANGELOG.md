@@ -22,6 +22,12 @@
   image itself already was. A debug file of 2 GiB or more used to cost its
   full size in memory while symbols were loaded.
 
+- In a trace window, dragging the divider down no longer squeezes the detail
+  pane until its controls are clipped (Adwaita) or hidden (Sombre): the pane
+  keeps 160 px, room for its view menus, options and a few rows. Tracks below
+  the timeline, such as the Thread States lanes, scroll into view with the
+  wheel over the track names.
+
 ## 0.1.18
 
 - Carries v0.1.17's bundled updater, which matches gnustep-packager
