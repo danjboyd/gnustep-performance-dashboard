@@ -31,6 +31,9 @@ with tempfile.TemporaryDirectory(prefix='pd-report-kind-') as tmp:
         return p.stdout + p.stderr
     cpu = run('report', trace, 'top')
     assert 'cpu_only' in cpu and 'wall_only' not in cpu and 'other_worker' not in cpu, cpu
+    # One CPU sample of weight 3: the header counts samples and names the
+    # two missed timer ticks its weight carries, as the Dashboard footer does.
+    assert 'Time Profiler: 3.00 ms of CPU time in 1 sample, which also count 2 missed timer ticks' in cpu, cpu
     wall = run('report', trace, 'top', '--kind', 'wall', '--thread', '43', '--thread', '44')
     assert 'wall_only' in wall and 'other_worker' in wall and 'cpu_only' not in wall, wall
     assert '90' in wall and 'sampled thread wall time' in wall, wall
@@ -106,7 +109,8 @@ with tempfile.TemporaryDirectory(prefix='pd-report-kind-') as tmp:
     assert '6.0' in running and 'recorded CPU interval' in running and 'cpu_only' in running, running
     assert 'wall_only' not in running and 'partial_pc' not in running, running
     info = run('info', trace)
-    assert 'CPU samples: 3' in info and 'partial leaves' in info, info
+    assert 'CPU samples: 1 (6.00 ms CPU, which also counts 2 missed timer ticks)' in info, info
+    assert 'partial leaves' in info, info
     assert 'blocked unwind budget: 4 new walks/pass' in info, info
     stream = trace / 'events-42.bin'
     data = bytearray(stream.read_bytes())

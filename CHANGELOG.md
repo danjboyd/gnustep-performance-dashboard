@@ -34,6 +34,11 @@
   ticks it missed, so the CPU time could look larger than the sample count
   allows.
 
+- `gstrace report` prints the same wording in its Time Profiler header, and
+  `gstrace info` now counts CPU samples rather than their timer ticks:
+  "CPU samples: 1918 (7.63 s CPU, which also counts 5711 missed timer
+  ticks)" where it used to say "CPU samples: 7629".
+
 ## 0.1.18
 
 - Carries v0.1.17's bundled updater, which matches gnustep-packager

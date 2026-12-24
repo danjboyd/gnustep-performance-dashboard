@@ -943,12 +943,15 @@ cmd_info(NSArray *args)
     out(@"CaptureStatus: unverified (trace metadata was not finalized)\n");
   for (GSPProcess *p in t.processes)
     {
-      uint64_t cpu = 0, wall = 0;
+      uint64_t cpu = 0, cpuSamples = 0, wall = 0;
       for (NSUInteger i = 0; i < p.sampleCount; i++)
         if (p.samples[i].kind == GSP_SAMPLE_WALL)
           wall += p.samples[i].weight;
         else if (gsp_sample_is_cpu(p.samples[i].kind))
-          cpu += p.samples[i].weight;
+          {
+            cpu += p.samples[i].weight;
+            cpuSamples++;
+          }
       out([NSString stringWithFormat: @"\nProcess %d%@: %@\n", p.pid,
            p == t.targetProcess ? @" (target)" : @"", p.executablePath]);
       out([NSString stringWithFormat: @"  start_ns: %llu\n  start_realtime_ns: %llu\n",
@@ -1027,9 +1030,16 @@ cmd_info(NSArray *args)
           out([NSString stringWithFormat: @"  blocked wall: %@ full stacks; %@ partial leaves (caller stacks unavailable)\n",
             GSPFormatDuration(full / 1e9), GSPFormatDuration(partial / 1e9)]);
         }
-      out([NSString stringWithFormat: @"  CPU samples: %llu (%@ CPU)  wall samples: %llu  dropped: %llu\n",
-           (unsigned long long)cpu,
+      /* A CPU sample's weight also counts the timer ticks that expired
+         before it was taken, so the CPU time can exceed one interval per
+         sample; name those ticks rather than calling them samples. */
+      out([NSString stringWithFormat: @"  CPU samples: %llu (%@ CPU%@)  wall samples: %llu  dropped: %llu\n",
+           (unsigned long long)cpuSamples,
            GSPFormatDuration(cpu * (p.sampleIntervalMicroseconds ?: 1000) / 1e6),
+           cpu > cpuSamples
+             ? [NSString stringWithFormat: @", which also counts %llu missed timer %@",
+                (unsigned long long)(cpu - cpuSamples), cpu - cpuSamples == 1 ? @"tick" : @"ticks"]
+             : @"",
            (unsigned long long)wall, (unsigned long long)p.droppedSamples]);
       out([NSString stringWithFormat: @"  allocation events: %lu  class tags: %lu  refcount events: %lu\n",
            (unsigned long)p.allocationEventCount, (unsigned long)p.tagEventCount,
@@ -1264,6 +1274,11 @@ report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
   if (allocations)
     out([NSString stringWithFormat: @"Allocations: %@ %@%@, process %d\n\n", formatWeight(tree.totalWeight),
          byCount ? @"allocations" : @"allocated", o->persistent ? @" still alive at the end (persistent)" : @"",
+         p.pid]);
+  else if (!blocked && !running && !wall)
+    out([NSString stringWithFormat: @"Time Profiler: %@, process %d\n\n",
+         GSPFormatCPUSampleSummary(tree.totalWeight * interval / 1e6, tree.totalWeight,
+                                   tree.root.sampleCount),
          p.pid]);
   else
   out([NSString stringWithFormat: @"%@: %@ of %@, process %d\n\n",
