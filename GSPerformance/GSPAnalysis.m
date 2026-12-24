@@ -22,6 +22,19 @@ GSPFormatDuration(double seconds)
   return [NSString stringWithFormat: @"%.2f µs", seconds * 1e6];
 }
 
+NSString *
+GSPFormatCPUSampleSummary(double cpuSeconds, uint64_t weightTicks, uint64_t samples)
+{
+  NSString *summary = [NSString stringWithFormat: @"%@ of CPU time in %llu %@",
+    GSPFormatDuration(cpuSeconds), (unsigned long long)samples,
+    samples == 1 ? @"sample" : @"samples"];
+  if (weightTicks <= samples)
+    return summary;
+  uint64_t missed = weightTicks - samples;
+  return [NSString stringWithFormat: @"%@, which also count %llu missed timer %@",
+    summary, (unsigned long long)missed, missed == 1 ? @"tick" : @"ticks"];
+}
+
 /* ------------------------------------------------------------------ */
 /* Hangs                                                               */
 

@@ -537,9 +537,12 @@ col(NSString *ident, NSString *title, CGFloat width)
     ? [NSString stringWithFormat: @"%@ in %llu allocations",
        [GSPAllocationAnalysis formatBytes: _tree.totalWeight],
        (unsigned long long)_tree.root.sampleCount]
-    : [NSString stringWithFormat: ioTree ? @"%@ spent in %llu calls" : @"%@ of CPU time in %llu samples",
-       GSPFormatDuration(_tree.totalWeight * _weightScale),
-       (unsigned long long)_tree.root.sampleCount]];
+    : ioTree
+      ? [NSString stringWithFormat: @"%@ spent in %llu calls",
+         GSPFormatDuration(_tree.totalWeight * _weightScale),
+         (unsigned long long)_tree.root.sampleCount]
+      : GSPFormatCPUSampleSummary(_tree.totalWeight * _weightScale, _tree.totalWeight,
+                                  _tree.root.sampleCount)];
   if ([_instrument isEqual: GSPInstrumentHangs])
     [_status setStringValue: @"Wall-sampled stacks in the inspection range; weights estimate observed time, not CPU time or scheduler state."];
 }

@@ -280,6 +280,15 @@ NSArray *GSPZombieHistory(GSPProcess *process, GSPZombieEvent *zombie);
 /* Formatting helpers shared by the CLI and the app. */
 NSString *GSPFormatDuration(double seconds);
 
+/* A CPU call tree's summary: its CPU time and how many samples it holds.
+   A timer signal that arrives late carries the ticks it missed as extra
+   weight, so a busy thread's samples can weigh several ticks each; when
+   weightTicks exceeds samples the summary says how many ticks were missed,
+   so that "485 ms in 131 samples" at 1 ms per tick does not read as a
+   contradiction.  */
+NSString *GSPFormatCPUSampleSummary(double cpuSeconds, uint64_t weightTicks,
+                                    uint64_t samples);
+
 /* GNUstep base display-method measurements, not isolated drawRect timing.
    Only complete intervals fully inside [start,end) are summarized. Latencies
    pair each main-thread event with its next pass starting after event handling.

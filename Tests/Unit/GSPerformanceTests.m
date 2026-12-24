@@ -1607,6 +1607,21 @@ top_rows(GSPCallTree *tree)
   XCTAssertTrue([GSPComparison row: slow regressesAbove: 2 noiseK: 3]);
 }
 
+/* Late timer signals carry the ticks they missed, so the summary names them
+   rather than claiming more CPU time than the samples could hold. */
+- (void) testCPUSampleSummaryNamesMissedTimerTicks
+{
+  XCTAssertEqualObjects(GSPFormatCPUSampleSummary(0.131, 131, 131),
+                        @"131.00 ms of CPU time in 131 samples");
+  XCTAssertEqualObjects(GSPFormatCPUSampleSummary(0.485, 485, 131),
+                        @"485.00 ms of CPU time in 131 samples, which also count 354 missed timer ticks");
+  XCTAssertEqualObjects(GSPFormatCPUSampleSummary(0.002, 2, 1),
+                        @"2.00 ms of CPU time in 1 sample, which also count 1 missed timer tick");
+  /* Charged-to-caller or pruned trees can weigh less than their count. */
+  XCTAssertEqualObjects(GSPFormatCPUSampleSummary(0.0, 0, 3),
+                        @"0.00 µs of CPU time in 3 samples");
+}
+
 - (void) testFormatValueKeepsTheSignOfNegativeValues
 {
   /* A paired After of -1.5 ms printed as "1.50 ms", the same as +1.5 ms. */

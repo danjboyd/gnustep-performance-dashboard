@@ -28,6 +28,12 @@
   the timeline, such as the Thread States lanes, scroll into view with the
   wheel over the track names.
 
+- The call tree's footer now says how many timer ticks its samples carry
+  beyond one each: "7.63 s of CPU time in 1918 samples, which also count
+  5711 missed timer ticks". A busy thread's late timer signal carries the
+  ticks it missed, so the CPU time could look larger than the sample count
+  allows.
+
 ## 0.1.18
 
 - Carries v0.1.17's bundled updater, which matches gnustep-packager
