@@ -510,7 +510,10 @@ file_stamp(NSString *path)
       if (![fm fileExistsAtPath: c] || [c isEqual: path])
         continue;
       GSPELFFile *dbg = [GSPELFFile new];
-      NSData *data = [NSData dataWithContentsOfFile: c];
+      /* Mapped, as the image itself is: libs-base reads a file of 2 GiB or
+         more whole into memory (and raises on it with its 9750aec7, after
+         base-1_32_0).  The parse copies what it keeps out of the map.  */
+      NSData *data = GSPMapFile(c, NULL);
       if (data != nil && [dbg loadData: data] && !dbg->isPE
           && ([buildID length] ? [dbg->buildID isEqual: buildID]
                                 : (hasDebugLinkCRC && debuglink_crc(data) == debugLinkCRC))

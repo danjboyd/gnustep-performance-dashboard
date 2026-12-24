@@ -17,6 +17,11 @@
   function, as when the agent's frames were visible. No trace format
   change; older readers apply the same rule.
 
+- A separate debug file (from a `.build-id` directory, a debug link or
+  `GSP_DEBUG_ROOTS`) is now mapped rather than read into memory, as the
+  image itself already was. A debug file of 2 GiB or more used to cost its
+  full size in memory while symbols were loaded.
+
 ## 0.1.18
 
 - Carries v0.1.17's bundled updater, which matches gnustep-packager

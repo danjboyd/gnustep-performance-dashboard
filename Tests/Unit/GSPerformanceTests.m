@@ -9,6 +9,7 @@
 #if defined(__linux__)
 #import "GSPerformance/GSPChildTask.h"
 #include <fcntl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -1940,6 +1941,19 @@ top_rows(GSPCallTree *tree)
                               expected: (BOOL)expected
                                 layout: (BOOL)layout
 {
+  [self checkRuntimeDebugSymbolsWithID: candidateID imageID: imageID
+                              expected: expected layout: layout sparseSize: 0];
+}
+
+/* sparseSize, when not 0, extends the debug file to that many bytes with a
+   hole after its sections, and the test also checks that symbolizing did not
+   raise the process's peak memory by anything near that size.  */
+- (void) checkRuntimeDebugSymbolsWithID: (NSData *)candidateID
+                               imageID: (NSData *)imageID
+                              expected: (BOOL)expected
+                                layout: (BOOL)layout
+                            sparseSize: (off_t)sparseSize
+{
   NSFileManager *fm = [NSFileManager defaultManager];
   NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
   [fm createDirectoryAtPath: root withIntermediateDirectories: YES attributes: nil error: NULL];
@@ -1953,6 +1967,14 @@ top_rows(GSPCallTree *tree)
     }
   [symbol_elf_fixture(imageID, NO) writeToFile: image atomically: YES];
   [symbol_elf_fixture(candidateID, YES) writeToFile: debug atomically: YES];
+  if (sparseSize > 0 && truncate(debug.fileSystemRepresentation, sparseSize) != 0)
+    {
+      NSLog(@"skipping: cannot extend %@ to %lld bytes (errno %d)", debug, (long long)sparseSize, errno);
+      [fm removeItemAtPath: root error: NULL];
+      return;
+    }
+  struct rusage before;
+  getrusage(RUSAGE_SELF, &before);
   const char *current = getenv("GSP_DEBUG_ROOTS");
   NSString *saved = current ? [NSString stringWithUTF8String: current] : nil;
   @try
@@ -1970,6 +1992,15 @@ top_rows(GSPCallTree *tree)
       XCTAssertEqual(symbol.isUnknown, !expected);
       if (expected)
         XCTAssertEqualObjects(symbol.name, @"hidden_runtime");
+      if (sparseSize > 0)
+        {
+          struct rusage after;
+          getrusage(RUSAGE_SELF, &after);
+          long grownKB = after.ru_maxrss - before.ru_maxrss;   /* KB on Linux */
+          XCTAssertLessThan(grownKB, 512L * 1024,
+                            @"symbolizing a %lld-byte debug file raised peak memory by %ld KB",
+                            (long long)sparseSize, grownKB);
+        }
       /* A changed root set must not reuse an adopted debug table. */
       setenv("GSP_DEBUG_ROOTS", "/nonexistent/pd-debug-root", 1);
       XCTAssertNil([GSPSymbolicator matchingDebugFileForImageAtPath: image]);
@@ -2402,6 +2433,18 @@ packaged_table_fixture(NSString *dir, NSString *fileID, NSString *headerID)
   NSData *identifier = [NSData dataWithBytes: "\x11\x22\x33\x44" length: 4];
   [self checkRuntimeDebugSymbolsWithID: [NSData data] imageID: identifier expected: NO layout: NO];
   [self checkRuntimeDebugSymbolsWithID: identifier imageID: [NSData data] expected: NO layout: NO];
+}
+
+/* A separate debug file of 2 GiB or more is mapped, not read: libs-base reads
+   such a file whole into memory, and with its 9750aec7 (after base-1_32_0) it
+   raises instead.  The file is sparse, so it costs no disk.  */
+- (void) testRuntimeDebugSymbolsMapDebugFileOver2GiB
+{
+  if (sizeof(NSUInteger) < 8)
+    return;
+  NSData *identifier = [NSData dataWithBytes: "\x11\x22\x33\x44" length: 4];
+  [self checkRuntimeDebugSymbolsWithID: identifier imageID: identifier expected: YES layout: YES
+                            sparseSize: (off_t)2200000000LL];
 }
 #endif
 
