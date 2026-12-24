@@ -380,6 +380,36 @@ top_rows(GSPCallTree *tree)
   XCTAssertEqual(analysis.recordCount, (NSUInteger)2049);
 }
 
+/* Threads flush their rings one after another, so events arrive as sorted
+   runs that overlap in time. The merge orders them by time and keeps file
+   order on ties: run A's event comes before run C's at the same time. */
+- (void) testAllocationSortMergesOverlappingRunsStably
+{
+  TraceBuilder *b = named_builder();
+  for (uint64_t k = 0; k < 300; k++)        /* run A */
+    [b allocAt: b.start + 10 * k * 1000ull address: 0x100000 + k * 64 size: 16 stack: 0];
+  for (uint64_t k = 0; k < 300; k++)        /* run B, between A's events */
+    [b allocAt: b.start + (10 * k + 5) * 1000ull address: 0x200000 + k * 64 size: 32 stack: 0];
+  for (uint64_t k = 0; k < 300; k++)        /* run C, tied with A */
+    [b allocAt: b.start + 10 * k * 1000ull address: 0x300000 + k * 64 size: 48 stack: 0];
+  [b allocAt: b.start + 1 * 1000ull address: 0x400000 size: 64 stack: 0];   /* a one-event run */
+  [b end: b.start + 10 * MS];
+  GSPTrace *trace = [self traceFrom: b name: @"run-merge-allocation-sort" instruments: nil];
+  const GSPAllocationEvent *events = trace.targetProcess.allocationEvents;
+  XCTAssertEqual(trace.targetProcess.allocationEventCount, (NSUInteger)901);
+  NSUInteger i = 0;
+  for (uint64_t k = 0; k < 300; k++)
+    {
+      XCTAssertEqual(events[i++].address, 0x100000 + k * 64);
+      XCTAssertEqual(events[i++].address, 0x300000 + k * 64);
+      if (k == 0)
+        XCTAssertEqual(events[i++].address, (uint64_t)0x400000);
+      XCTAssertEqual(events[i++].address, 0x200000 + k * 64);
+    }
+  for (NSUInteger j = 1; j < 901; j++)
+    XCTAssertTrue(events[j - 1].time <= events[j].time);
+}
+
 - (void) testAllocationStacksResolveBeforeAndAfterTheirDefinitions
 {
   TraceBuilder *b = named_builder();

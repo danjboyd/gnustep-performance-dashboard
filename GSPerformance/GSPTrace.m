@@ -112,6 +112,38 @@ typedef struct pending_ref
 - (GSPProcess *) parseMore: (NSError **)error;
 @end
 
+/* One sorted run of allocation events for the heap merge in -resolve. */
+typedef struct alloc_run { NSUInteger next, end; } alloc_run;
+
+/* Earlier time first; on a tie, the run that comes first in the array. */
+static inline BOOL
+alloc_run_before(const alloc_run *runs, const GSPAllocationEvent *events,
+                 NSUInteger a, NSUInteger b)
+{
+  GSPTime x = events[runs[a].next].time, y = events[runs[b].next].time;
+  return x != y ? x < y : a < b;
+}
+
+static void
+alloc_heap_sift(NSUInteger *heap, NSUInteger count, NSUInteger at,
+                const alloc_run *runs, const GSPAllocationEvent *events)
+{
+  NSUInteger item = heap[at];
+  for (;;)
+    {
+      NSUInteger child = 2 * at + 1;
+      if (child >= count)
+        break;
+      if (child + 1 < count && alloc_run_before(runs, events, heap[child + 1], heap[child]))
+        child++;
+      if (!alloc_run_before(runs, events, heap[child], item))
+        break;
+      heap[at] = heap[child];
+      at = child;
+    }
+  heap[at] = item;
+}
+
 @implementation GSPProcess
 {
   NSString *_streamPath;
@@ -1152,32 +1184,52 @@ compare_refs(const void *a, const void *b)
          unresolved references (rare) are dropped.  */
       _pendingCount = 0;
       /* Sort indices, then permute records in place. A second full event
-         array costs 48 bytes per event; two index arrays cost 16 on 64-bit. */
-      NSUInteger *indices = malloc(_allocCount * sizeof(NSUInteger));
-      NSUInteger *scratch = malloc(_allocCount * sizeof(NSUInteger));
-      if (indices == NULL || scratch == NULL)
+         array costs 48 bytes per event; one index array costs 8 on 64-bit.
+         Each thread's ring flushes in time order, so the array is a few
+         thousand sorted runs (3957 in a 38-million-event server trace):
+         merge them in one pass with a heap of run heads instead of
+         merge-sorting the whole array, which made about 26 passes of
+         random reads over every event. Ties go to the earlier run, so the
+         order stays stable. */
+      NSUInteger *src = malloc(_allocCount * sizeof(NSUInteger));
+      NSUInteger runCount = 1;
+      for (NSUInteger i = 1; i < _allocCount; i++)
+        if (_allocs[i].time < _allocs[i - 1].time)
+          runCount++;
+      alloc_run *runs = src ? malloc(runCount * sizeof(alloc_run)) : NULL;
+      NSUInteger *heap = runs ? malloc(runCount * sizeof(NSUInteger)) : NULL;
+      if (src == NULL || runs == NULL || heap == NULL)
         {
-          free(indices);
-          free(scratch);
+          free(src);
+          free(runs);
+          free(heap);
           [NSException raise: NSMallocException format: @"Cannot sort allocation events"];
         }
-      for (NSUInteger i = 0; i < _allocCount; i++) indices[i] = i;
-      NSUInteger *src = indices, *dst = scratch;
-      for (NSUInteger width = 1; width < _allocCount; width *= 2)
+      NSUInteger r = 0;
+      runs[0].next = 0;
+      for (NSUInteger i = 1; i < _allocCount; i++)
+        if (_allocs[i].time < _allocs[i - 1].time)
+          {
+            runs[r].end = i;
+            runs[++r].next = i;
+          }
+      runs[r].end = _allocCount;
+      for (NSUInteger k = 0; k < runCount; k++)
+        heap[k] = k;
+      for (NSUInteger k = runCount / 2; k-- > 0; )
+        alloc_heap_sift(heap, runCount, k, runs, _allocs);
+      NSUInteger live = runCount;
+      for (NSUInteger out = 0; out < _allocCount; out++)
         {
-          for (NSUInteger lo = 0; lo < _allocCount; lo += 2 * width)
-            {
-              NSUInteger mid = MIN(lo + width, _allocCount);
-              NSUInteger hi = MIN(lo + 2 * width, _allocCount);
-              NSUInteger a = lo, b = mid, k = lo;
-              while (a < mid && b < hi)
-                dst[k++] = (_allocs[src[b]].time < _allocs[src[a]].time)
-                  ? src[b++] : src[a++];
-              while (a < mid) dst[k++] = src[a++];
-              while (b < hi) dst[k++] = src[b++];
-            }
-          NSUInteger *swap = src; src = dst; dst = swap;
+          alloc_run *top = &runs[heap[0]];
+          src[out] = top->next++;
+          if (top->next == top->end)
+            heap[0] = heap[--live];
+          if (live)
+            alloc_heap_sift(heap, live, 0, runs, _allocs);
         }
+      free(runs);
+      free(heap);
       for (NSUInteger i = 0; i < _allocCount; i++)
         {
           if (src[i] == i) continue;
@@ -1193,8 +1245,7 @@ compare_refs(const void *a, const void *b)
           _allocs[at] = saved;
           src[at] = at;
         }
-      free(indices);
-      free(scratch);
+      free(src);
       /* Finished streams will not grow again. Drop geometric spare capacity. */
       if (_clean && _allocCount < _allocCap)
         {

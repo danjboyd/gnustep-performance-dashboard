@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A trace with tens of millions of allocation events opens faster and with
+  less memory. The reader merges each thread's already sorted runs of
+  events in one pass, instead of merge-sorting every event. On a 2.1 GB
+  server trace (37.9 million allocation events), the Dashboard went from
+  about 10 s to 6.8 s to open it, and its peak memory dropped by about
+  300 MB (4.82 to 4.53 GB); `gstrace info` went from 8.7 s to 5.5 s. The
+  sorted order is unchanged.
+
 - Growth per cycle: `gstrace report <trace> growth --cycle <interval>`
   and a Growth per Cycle mode in Allocation Generations show how much each
   call site added to the live heap between the end of the first interval
