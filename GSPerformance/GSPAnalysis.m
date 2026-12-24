@@ -728,6 +728,141 @@ alive_at(const GSPAllocationRecord *r, GSPTime t)
 @end
 
 /* ------------------------------------------------------------------ */
+/* Allocation growth                                                   */
+
+NSString *
+GSPFormatSignedBytes(int64_t bytes)
+{
+  uint64_t magnitude = bytes < 0 ? (uint64_t)0 - (uint64_t)bytes : (uint64_t)bytes;
+  return [NSString stringWithFormat: @"%@%@", bytes < 0 ? @"-" : bytes > 0 ? @"+" : @"",
+    [GSPAllocationAnalysis formatBytes: magnitude]];
+}
+
+@implementation GSPGrowthSite
+{
+  uint64_t _largestKept;
+}
+- (int64_t) netBytes { return (int64_t)_keptBytes - (int64_t)_releasedBytes; }
+- (int64_t) netCount { return (int64_t)_keptCount - (int64_t)_releasedCount; }
+- (void) keep: (const GSPAllocationRecord *)r
+{
+  _keptBytes += r->size; _keptCount++;
+  if (r->size > _largestKept || _keptCount == 1)
+    { _largestKept = r->size; _stack = r->stack; }
+}
+- (void) release: (const GSPAllocationRecord *)r
+{
+  _releasedBytes += r->size; _releasedCount++;
+  if (_keptCount == 0)
+    _stack = r->stack;
+}
+@end
+
+@implementation GSPGrowthAnalysis
+
++ (NSArray *) cycleEndsInProcess: (GSPProcess *)process name: (NSString *)name
+                         message: (NSString *)message
+{
+  NSMutableArray *ends = [NSMutableArray array];
+  for (GSPSignpost *post in process.signposts)
+    {
+      if (post.isEvent || post.isOpen || ![post.name isEqual: name])
+        continue;
+      NSString *text = post.beginMessage.length ? post.beginMessage : post.endMessage;
+      if (message && ![(text ?: @"") isEqual: message])
+        continue;
+      [ends addObject: [NSNumber numberWithUnsignedLongLong: post.endTime]];
+    }
+  [ends sortUsingSelector: @selector(compare:)];
+  return ends;
+}
+
++ (NSArray *) cycleNamesInProcess: (GSPProcess *)process
+{
+  NSCountedSet *names = [NSCountedSet set];
+  for (GSPSignpost *post in process.signposts)
+    if (!post.isEvent && !post.isOpen && post.name)
+      [names addObject: post.name];
+  NSMutableArray *repeated = [NSMutableArray array];
+  for (NSString *name in names)
+    if ([names countForObject: name] >= 2)
+      [repeated addObject: name];
+  [repeated sortUsingComparator: ^NSComparisonResult(NSString *a, NSString *b) {
+    NSUInteger x = [names countForObject: a], y = [names countForObject: b];
+    if (x != y) return x > y ? NSOrderedAscending : NSOrderedDescending;
+    return [a compare: b];
+  }];
+  return repeated;
+}
+
+- (instancetype) initWithAllocations: (GSPAllocationAnalysis *)allocations
+                             process: (GSPProcess *)process
+                                from: (GSPTime)from to: (GSPTime)to
+                              cycles: (NSUInteger)cycles
+{
+  if (!(self = [super init]))
+    return nil;
+  _from = from; _to = to; _cycles = cycles;
+  NSMutableDictionary *byStack = [NSMutableDictionary dictionary];  /* stack -> site */
+  NSMutableDictionary *byName = [NSMutableDictionary dictionary];   /* name -> site */
+  GSPGrowthSite *(^siteFor)(uint32_t) = ^GSPGrowthSite *(uint32_t stack) {
+    NSNumber *key = [NSNumber numberWithUnsignedInt: stack];
+    GSPGrowthSite *site = byStack[key];
+    if (site)
+      return site;
+    NSArray *symbols = [process.symbolicator symbolsForStack: stack];
+    NSString *name = nil;
+    for (GSPSymbol *symbol in symbols)
+      if (!symbol.isSystem) { name = symbol.name; break; }
+    if (!name)
+      name = [symbols count] ? [[symbols objectAtIndex: 0] name] : @"?";
+    site = byName[name];
+    if (!site)
+      {
+        site = [GSPGrowthSite new];
+        site.name = name;
+        site.stack = stack;
+        byName[name] = site;
+      }
+    byStack[key] = site;
+    return site;
+  };
+  const GSPAllocationRecord *records = allocations.records;
+  NSUInteger count = allocations.recordCount;
+  if (to > from)
+    for (NSUInteger i = 0; i < count; i++)
+      {
+        const GSPAllocationRecord *r = &records[i];
+        BOOL aliveAtTo = r->freeTime == 0 || r->freeTime > to;
+        if (r->allocTime > from && r->allocTime <= to && aliveAtTo)
+          {
+            [siteFor(r->stack) keep: r];
+            _keptBytes += r->size;
+            _netCount++;
+          }
+        else if (r->allocTime <= from && r->freeTime > from && r->freeTime <= to)
+          {
+            [siteFor(r->stack) release: r];
+            _releasedBytes += r->size;
+            _netCount--;
+          }
+      }
+  _netBytes = (int64_t)_keptBytes - (int64_t)_releasedBytes;
+  NSMutableArray *sites = [NSMutableArray array];
+  for (GSPGrowthSite *site in [byName allValues])
+    if (site.netBytes != 0 || site.netCount != 0)
+      [sites addObject: site];
+  [sites sortUsingComparator: ^NSComparisonResult(GSPGrowthSite *a, GSPGrowthSite *b) {
+    if (a.netBytes != b.netBytes) return a.netBytes > b.netBytes ? NSOrderedAscending : NSOrderedDescending;
+    return [a.name compare: b.name];
+  }];
+  _sites = sites;
+  return self;
+}
+
+@end
+
+/* ------------------------------------------------------------------ */
 /* Leaks                                                               */
 
 @implementation GSPKnownLeak

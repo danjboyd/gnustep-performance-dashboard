@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Growth per cycle: `gstrace report <trace> growth --cycle <interval>`
+  and a Growth per Cycle mode in Allocation Generations show how much each
+  call site added to the live heap between the end of the first interval
+  of a repeated signpost (one per request, say) and the end of the last,
+  and how much that is per cycle. A server that keeps memory on every
+  request without leaking it, such as an unpaged list route that memoizes
+  its rows, now names the function that keeps it: "+240.00 KiB per cycle"
+  for the call site, where the leaks instrument reports nothing.
+  `--message` picks one route's intervals, `--skip` leaves out warm-up
+  cycles, and `growth --range a-b` compares two moments directly. The
+  intervals only mark the moments: growth counts every thread's
+  allocations between them, not just those made inside the intervals.
+
 - The New Recording window and `gstrace --help` now warn that
   Allocations (also part of the Leaks and Zombies templates) can write about
   150 MB/s on a busy server: a web server under load wrote 1.02 GB in 6.9 s.

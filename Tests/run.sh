@@ -845,6 +845,14 @@ blocks = [r for r in csv.DictReader(open(sys.argv[1]))
 sys.exit(0 if requests > 0 and len(blocks) == requests and 245760 * len(blocks) == kept else 1)
 ' '$OUT/httpish-growth-allocations.csv' '$OUT/httpish-growth.log'"
 rm -f "$OUT/httpish-growth-allocations.csv"
+"$GSTRACE" report "$OUT/httpish-growth.gstrace" growth --cycle Request --message /json --limit 3 \
+  >"$OUT/httpish-growth-cycles.txt" 2>&1
+check "growth --cycle Request --message /json: cache_list_page grows about 240 KiB per cycle" "python3 -c '
+import re, sys
+text = open(sys.argv[1]).read()
+row = re.search(r\"^\s*\+\S+ \S+\s+\+([0-9.]+) KiB\s+\+\d+\s+(\S+)\s*$\", text, re.M)
+sys.exit(0 if row and row.group(2) == \"cache_list_page\" and 200 <= float(row.group(1)) <= 245 else 1)
+' '$OUT/httpish-growth-cycles.txt'"
 
 # --within: restrict call trees to time inside matching intervals on the
 # same thread.  "Where do /db requests wait" is the shared NSLock under

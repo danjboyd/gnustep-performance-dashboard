@@ -1609,6 +1609,70 @@ top_rows(GSPCallTree *tree)
 
 /* Late timer signals carry the ticks they missed, so the summary names them
    rather than claiming more CPU time than the samples could hold. */
+/* A request loop that keeps 240 KiB per request from one call site: the
+   growth between the ends of the first and last Request intervals is that
+   site's, per cycle; transient blocks do not count, and a block from before
+   the window freed inside it counts against its own site. */
+- (void) testGrowthPerCycleNamesTheCallSiteThatKeepsMemory
+{
+  TraceBuilder *b = named_builder();
+  uint64_t keep[] = { A_HELPER + 0x10, A_RUN + 0x10, A_MAIN + 0x10 };
+  uint64_t scratch[] = { A_COMPUTE + 0x10, A_RUN + 0x10, A_MAIN + 0x10 };
+  [b stack: 1 frames: keep count: 3];
+  [b stack: 2 frames: scratch count: 3];
+  [b string: 1 value: "Request"]; [b string: 2 value: "PointsOfInterest"];
+  [b allocAt: b.start + MS / 2 address: 0x900000 size: 8192 stack: 2];   /* freed in cycle 2 */
+  for (uint64_t k = 0; k < 5; k++)
+    {
+      uint64_t t0 = b.start + 10 * k * MS;
+      [b signpostAt: t0 + MS kind: GSP_SIGNPOST_BEGIN spid: k + 1 name: 1 category: 2 message: "/json"];
+      [b allocAt: t0 + 2 * MS address: 0x100000 + k * 0x40000 size: 240 * 1024 stack: 1];
+      [b allocAt: t0 + 3 * MS address: 0x800000 + k * 0x1000 size: 4096 stack: 2];
+      [b freeAt: t0 + 4 * MS address: 0x800000 + k * 0x1000];
+      if (k == 2)
+        [b freeAt: t0 + 5 * MS address: 0x900000];
+      [b signpostAt: t0 + 9 * MS kind: GSP_SIGNPOST_END spid: k + 1 name: 1 category: 2 message: "/json"];
+    }
+  /* Another route's request: no growth of its own; filtered by message. */
+  [b signpostAt: b.start + 50 * MS kind: GSP_SIGNPOST_BEGIN spid: 99 name: 1 category: 2 message: "/db"];
+  [b signpostAt: b.start + 51 * MS kind: GSP_SIGNPOST_END spid: 99 name: 1 category: 2 message: "/db"];
+  [b end: b.start + 60 * MS];
+  GSPTrace *t = [self traceFrom: b name: @"growth-per-cycle" instruments: nil];
+  GSPProcess *p = t.targetProcess;
+  XCTAssertEqualObjects([GSPGrowthAnalysis cycleNamesInProcess: p], @[@"Request"]);
+  NSArray *ends = [GSPGrowthAnalysis cycleEndsInProcess: p name: @"Request" message: @"/json"];
+  XCTAssertEqual(ends.count, (NSUInteger)5);
+  XCTAssertEqual([GSPGrowthAnalysis cycleEndsInProcess: p name: @"Request" message: nil].count, (NSUInteger)6);
+  XCTAssertEqual([GSPGrowthAnalysis cycleEndsInProcess: p name: @"Nope" message: nil].count, (NSUInteger)0);
+  GSPAllocationAnalysis *a = [[GSPAllocationAnalysis alloc] initWithProcess: p];
+  GSPGrowthAnalysis *g = [[GSPGrowthAnalysis alloc] initWithAllocations: a process: p
+    from: [ends[0] unsignedLongLongValue] to: [[ends lastObject] unsignedLongLongValue] cycles: ends.count - 1];
+  XCTAssertEqual(g.cycles, (NSUInteger)4);
+  XCTAssertEqual(g.keptBytes, (uint64_t)4 * 240 * 1024);
+  XCTAssertEqual(g.releasedBytes, (uint64_t)8192);
+  XCTAssertEqual(g.netBytes, (int64_t)4 * 240 * 1024 - 8192);
+  XCTAssertEqual(g.netCount, (int64_t)3);
+  XCTAssertEqual(g.sites.count, (NSUInteger)2);
+  GSPGrowthSite *top = g.sites.firstObject, *last = g.sites.lastObject;
+  XCTAssertEqualObjects(top.name, @"helper");
+  XCTAssertEqual(top.netBytes / (int64_t)g.cycles, (int64_t)240 * 1024);
+  XCTAssertEqual(top.netCount, (int64_t)4);
+  XCTAssertEqual(top.stack, (uint32_t)1);
+  XCTAssertEqualObjects(last.name, @"-[Worker compute]");
+  XCTAssertEqual(last.netBytes, (int64_t)-8192);
+  XCTAssertEqual(last.releasedCount, (uint64_t)1);
+  /* Skipping a warm-up interval moves the start to the end of the second. */
+  GSPGrowthAnalysis *skipped = [[GSPGrowthAnalysis alloc] initWithAllocations: a process: p
+    from: [ends[1] unsignedLongLongValue] to: [[ends lastObject] unsignedLongLongValue] cycles: ends.count - 2];
+  XCTAssertEqual(skipped.netBytes, (int64_t)3 * 240 * 1024 - 8192);
+  /* An empty or reversed window changes nothing. */
+  XCTAssertEqual([[GSPGrowthAnalysis alloc] initWithAllocations: a process: p
+    from: b.start + 30 * MS to: b.start + 30 * MS cycles: 0].sites.count, (NSUInteger)0);
+  XCTAssertEqualObjects(GSPFormatSignedBytes(240 * 1024), @"+240.00 KiB");
+  XCTAssertEqualObjects(GSPFormatSignedBytes(-8192), @"-8.00 KiB");
+  XCTAssertEqualObjects(GSPFormatSignedBytes(0), @"0 Bytes");
+}
+
 - (void) testCPUSampleSummaryNamesMissedTimerTicks
 {
   XCTAssertEqualObjects(GSPFormatCPUSampleSummary(0.131, 131, 131),

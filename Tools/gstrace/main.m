@@ -96,7 +96,7 @@ usage(void)
       @"\n"
       @"Analysis\n"
       @"  info <trace>                 (a run set lists its runs; reports show run 1, --run n another)\n"
-      @"  report <trace> <calltree|top|hangs|allocations|leaks|signposts|display|logs|zombies|threads|files|network>\n"
+      @"  report <trace> <calltree|top|hangs|allocations|growth|leaks|signposts|display|logs|zombies|threads|files|network>\n"
       @"    --run <n>  --pid <pid>  --thread <main|tid|name|all>  --kind <cpu|wall|wall-blocked|wall-running>\n"
       @"      Thread names: exact raw/displayed name, then unique raw-name prefix (case-insensitive).\n"
       @"    --range <start-end seconds>\n"
@@ -106,6 +106,8 @@ usage(void)
       @"    --group-by name|message|message-prefix:<sep>   signposts --rollup rows per interval message\n"
       @"    --weight bytes|count [--persistent]   calltree/top over allocation stacks instead of samples\n"
       @"    --within <interval name> [--message <m>]   calltree/top: only time inside those intervals, same thread\n"
+      @"    growth --cycle <interval name> [--message <m>] [--skip <n>]   net live bytes per call site from the\n"
+      @"         end of interval n+1 (default 1) to the end of the last, and per cycle; or growth --range a-b\n"
       @"    --symbol-summary   show unresolved display frames by module\n"
       @"    --hide-known   leave out leaks GNUstep is known to have (leaks report)\n"
       @"  export <trace> --format <json|chrome|speedscope|collapsed|csv> [--table <name>]\n"
@@ -670,7 +672,9 @@ typedef struct report_opts
   int pid;
   NSMutableSet *threads;
   NSMutableArray *threadSelectors;
-  NSString *sampleKind, *rollupSort, *groupBy, *weight, *within, *withinMessage;
+  NSString *sampleKind, *rollupSort, *groupBy, *weight, *within, *withinMessage, *cycle;
+  NSUInteger skip;
+  BOOL haveSkip;
   double rangeStart, rangeEnd;
   BOOL haveRange;
   GSPCallTreeOptions treeOptions;
@@ -1340,6 +1344,78 @@ report_hangs(GSPTrace *t, GSPProcess *p, report_opts *o)
   return 0;
 }
 
+/* growth: the change in live heap bytes per call site between two
+   moments.  With --cycle, the moments are interval ends: a request loop
+   that keeps memory shows the same call site growing by the same amount
+   every cycle, leak or not. */
+static int
+report_growth(GSPTrace *t, GSPProcess *p, report_opts *o)
+{
+  if (p.allocationEventCount == 0)
+    {
+      out(@"No allocations recorded (use the Allocations or Leaks template).\n");
+      return 0;
+    }
+  GSPTime from, to;
+  NSUInteger cycles = 0;
+  NSString *heading;
+  if (o->cycle)
+    {
+      NSArray *ends = [GSPGrowthAnalysis cycleEndsInProcess: p name: o->cycle message: o->withinMessage];
+      NSString *what = o->withinMessage
+        ? [NSString stringWithFormat: @"\"%@\" intervals with message \"%@\"", o->cycle, o->withinMessage]
+        : [NSString stringWithFormat: @"\"%@\" intervals", o->cycle];
+      if ([ends count] < o->skip + 2)
+        {
+          out([NSString stringWithFormat: @"%lu closed %@; growth per cycle needs at least %lu%@.\n",
+               (unsigned long)[ends count], what, (unsigned long)(o->skip + 2),
+               o->skip ? [NSString stringWithFormat: @" (%lu skipped, then two)", (unsigned long)o->skip] : @""]);
+          NSArray *names = [GSPGrowthAnalysis cycleNamesInProcess: p];
+          if ([names count])
+            out([NSString stringWithFormat: @"Repeated intervals in this trace: %@\n",
+                 [names componentsJoinedByString: @", "]]);
+          return 1;
+        }
+      from = [ends[o->skip] unsignedLongLongValue];
+      to = [[ends lastObject] unsignedLongLongValue];
+      cycles = [ends count] - o->skip - 1;
+      heading = [NSString stringWithFormat: @"Growth over %lu cycles of %@: from the end of interval %lu (%.4fs) to the end of interval %lu (%.4fs)\n",
+                 (unsigned long)cycles, what, (unsigned long)(o->skip + 1), [t relativeTime: from],
+                 (unsigned long)[ends count], [t relativeTime: to]];
+    }
+  else
+    {
+      range_for(t, o, &from, &to);
+      heading = [NSString stringWithFormat: @"Growth from %.4fs to %.4fs\n",
+                 [t relativeTime: from], [t relativeTime: to]];
+    }
+  GSPAllocationAnalysis *a = [[GSPAllocationAnalysis alloc] initWithProcess: p];
+  GSPGrowthAnalysis *g = [[GSPGrowthAnalysis alloc] initWithAllocations: a process: p
+                                                                  from: from to: to cycles: cycles];
+  out(heading);
+  out([NSString stringWithFormat: @"Net live heap: %@ (%+lld blocks): %@ kept, %@ released\n",
+       GSPFormatSignedBytes(g.netBytes), (long long)g.netCount,
+       [GSPAllocationAnalysis formatBytes: g.keptBytes], [GSPAllocationAnalysis formatBytes: g.releasedBytes]]);
+  if (cycles)
+    out([NSString stringWithFormat: @"Per cycle: %@\n", GSPFormatSignedBytes(g.netBytes / (int64_t)cycles)]);
+  out(@"\n");
+  if (![g.sites count])
+    {
+      out(@"No call site's live bytes changed.\n");
+      return 0;
+    }
+  out([NSString stringWithFormat: @"%12@ %12@ %10@  %@\n", @"Net", cycles ? @"Per cycle" : @"", @"Blocks", @"Call site"]);
+  NSUInteger limit = o->limit ? o->limit : 25;
+  for (GSPGrowthSite *site in g.sites)
+    {
+      if (limit-- == 0) { out(@"  ...\n"); break; }
+      out([NSString stringWithFormat: @"%12@ %12@ %+10lld  %@\n", GSPFormatSignedBytes(site.netBytes),
+           cycles ? GSPFormatSignedBytes(site.netBytes / (int64_t)cycles) : @"",
+           (long long)site.netCount, site.name]);
+    }
+  return 0;
+}
+
 static int
 report_allocations(GSPTrace *t, GSPProcess *p, report_opts *o)
 {
@@ -1812,6 +1888,15 @@ cmd_report(NSArray *args)
       else if ([a isEqual: @"--weight"]) o.weight = v;
       else if ([a isEqual: @"--within"]) o.within = v;
       else if ([a isEqual: @"--message"]) o.withinMessage = v;
+      else if ([a isEqual: @"--cycle"]) o.cycle = v;
+      else if ([a isEqual: @"--skip"])
+        {
+          NSScanner *sc = [NSScanner scannerWithString: v];
+          NSInteger k;
+          if (![sc scanInteger: &k] || ![sc isAtEnd] || k < 0)
+            { err(@"--skip is a count of intervals, 0 or more"); return 2; }
+          o.skip = (NSUInteger)k; o.haveSkip = YES;
+        }
       else if ([a isEqual: @"--pid"]) o.pid = [v intValue];
       else if ([a isEqual: @"--thread"])
         {
@@ -1859,8 +1944,14 @@ cmd_report(NSArray *args)
     { err(@"--weight weights allocation stacks; it cannot be combined with --kind"); return 2; }
   if (o.within && !([kind isEqual: @"calltree"] || [kind isEqual: @"top"]))
     { err(@"--within applies to calltree and top"); return 2; }
-  if (o.withinMessage && !o.within)
-    { err(@"--message needs --within <interval name>"); return 2; }
+  if ((o.cycle || o.haveSkip) && ![kind isEqual: @"growth"])
+    { err(@"--cycle and --skip apply to the growth report"); return 2; }
+  if (o.haveSkip && !o.cycle)
+    { err(@"--skip needs --cycle <interval name>"); return 2; }
+  if ([kind isEqual: @"growth"] && !o.cycle == !o.haveRange)
+    { err(@"growth needs --cycle <interval name> or --range <start-end seconds>, not both"); return 2; }
+  if (o.withinMessage && !o.within && !o.cycle)
+    { err(@"--message needs --within or --cycle <interval name>"); return 2; }
   if (o.persistent && ([kind isEqual: @"calltree"] || [kind isEqual: @"top"]) && !o.weight)
     { err(@"--persistent with calltree or top needs --weight bytes|count"); return 2; }
   if (o.rollupSort && ![@[@"total", @"p95", @"max", @"count"] containsObject: o.rollupSort])
@@ -1922,6 +2013,8 @@ cmd_report(NSArray *args)
     return report_hangs(t, p, &o);
   if ([kind isEqual: @"allocations"])
     return report_allocations(t, p, &o);
+  if ([kind isEqual: @"growth"])
+    return report_growth(t, p, &o);
   if ([kind isEqual: @"leaks"])
     return report_leaks(t, p, &o);
   if ([kind isEqual: @"signposts"])

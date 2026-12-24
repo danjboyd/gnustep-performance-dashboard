@@ -158,6 +158,8 @@ gstrace report trace.gstrace top                       # Top Functions
 gstrace report trace.gstrace calltree --invert --hide-system --min-percent 1
 gstrace report trace.gstrace hangs --lines             # with source lines
 gstrace report trace.gstrace allocations [--by-stack --persistent]
+# live-heap growth per call site, per request (Points of Interest intervals)
+gstrace report trace.gstrace growth --cycle Request [--message /list] [--skip 1]
 gstrace report trace.gstrace leaks [--by-stack] [--hide-known]
 gstrace report trace.gstrace signposts --rollup --exclusive
 gstrace report trace.gstrace threads                   # Linux wait/state summary

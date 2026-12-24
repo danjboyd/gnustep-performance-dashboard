@@ -15,7 +15,7 @@
   NSTableView *_table;
   NSTextField *_status, *_name, *_markTime, *_observation;
   NSTextField *_beforeStart, *_beforeEnd, *_afterStart, *_afterEnd;
-  NSPopUpButton *_choice, *_mode, *_beforeSignpost, *_afterSignpost, *_baselineRun;
+  NSPopUpButton *_choice, *_mode, *_cycle, *_beforeSignpost, *_afterSignpost, *_baselineRun;
   GSPTrace *(^_runLoader)(NSUInteger, NSError **);
   NSString *_currentRun;
   PDInspectorView *_inspector;
@@ -93,7 +93,14 @@ button(NSView *view, NSString *title, NSRect rect, id target, SEL action)
           button(v, @"Mark Now", NSMakeRect(760, height - 35, 130, 28), self, @selector(markNow:));
           _choice = [self popup: v frame: NSMakeRect(10, height - 70, 470, 26) titles: @[] action: @selector(refresh:)];
           _mode = [self popup: v frame: NSMakeRect(490, height - 70, 250, 26)
-            titles: @[@"Categories", @"Surviving Stacks", @"Surviving Allocations"] action: @selector(refresh:)];
+            titles: @[@"Categories", @"Surviving Stacks", @"Surviving Allocations", @"Growth per Cycle"]
+            action: @selector(refresh:)];
+          /* Growth per Cycle: net live bytes per call site from the end of
+             the first interval of a repeated signpost to the end of its
+             last, so a request loop that keeps memory names its call site. */
+          _cycle = [self popup: v frame: NSMakeRect(750, height - 70, 240, 26) titles: @[] action: @selector(refresh:)];
+          [_cycle setToolTip: @"The repeated signpost interval whose ends mark the cycles (Growth per Cycle)"];
+          [self fillCycles];
           field(v, @"Observe survival at (seconds)", NSMakeRect(10, height - 106, 210, 20), NO);
           _observation = field(v, [NSString stringWithFormat: @"%.9f", [trace relativeTime: process.endTime]],
             NSMakeRect(225, height - 108, 130, 24), YES);
@@ -221,7 +228,8 @@ button(NSView *view, NSString *title, NSRect rect, id target, SEL action)
       CGFloat minimum = ceil(title) + 16;
       if (i)
         {
-          NSString *sample = _generations ? (i == 2 ? @"123456789" : @"123.45 GiB")
+          NSString *sample = [self showsGrowth] ? (i == 2 ? @"+123456789" : @"+123.45 GiB")
+            : _generations ? (i == 2 ? @"123456789" : @"123.45 GiB")
             : (i == 4 ? @"+1000.0%" : ([GSPComparison kindIsTime: _choice.indexOfSelectedItem]
               ? @"-0.000000 s" : @"-123456789 B"));
           NSFont *dataFont = c.dataCell.font ?: [NSFont systemFontOfSize: [NSFont systemFontSize]];
@@ -297,8 +305,93 @@ button(NSView *view, NSString *title, NSRect rect, id target, SEL action)
   [_table reloadData];
 }
 
+- (BOOL) showsGrowth
+{
+  return _generations && _mode.indexOfSelectedItem == 3;
+}
+
+/* Repeated intervals, by name and then by name and message, most frequent
+   first; at most 40 choices. */
+- (void) fillCycles
+{
+  [_cycle removeAllItems];
+  NSCountedSet *byMessage = [NSCountedSet set];
+  NSCountedSet *byName = [NSCountedSet set];
+  for (GSPSignpost *post in _process.signposts)
+    {
+      if (post.isEvent || post.isOpen || !post.name) continue;
+      [byName addObject: post.name];
+      NSString *message = post.beginMessage.length ? post.beginMessage : post.endMessage;
+      if (message.length) [byMessage addObject: @[post.name, message]];
+    }
+  for (NSString *name in [GSPGrowthAnalysis cycleNamesInProcess: _process])
+    {
+      if (_cycle.numberOfItems >= 40) break;
+      [_cycle addItemWithTitle: [NSString stringWithFormat: @"Cycle: %@ (%lu)", name,
+        (unsigned long)[byName countForObject: name]]];
+      [_cycle.lastItem setRepresentedObject: @[name]];
+      NSMutableArray *messages = [NSMutableArray array];
+      for (NSArray *key in byMessage)
+        if ([key[0] isEqual: name] && [byMessage countForObject: key] >= 2
+            && [byMessage countForObject: key] < [byName countForObject: name])
+          [messages addObject: key];
+      [messages sortUsingComparator: ^NSComparisonResult(NSArray *a, NSArray *b) {
+        NSUInteger x = [byMessage countForObject: a], y = [byMessage countForObject: b];
+        if (x != y) return x > y ? NSOrderedAscending : NSOrderedDescending;
+        return [a[1] compare: b[1]];
+      }];
+      for (NSArray *key in messages)
+        {
+          if (_cycle.numberOfItems >= 40) break;
+          [_cycle addItemWithTitle: [NSString stringWithFormat: @"Cycle: %@ — %@ (%lu)", name, key[1],
+            (unsigned long)[byMessage countForObject: key]]];
+          [_cycle.lastItem setRepresentedObject: key];
+        }
+    }
+  if (!_cycle.numberOfItems)
+    [_cycle addItemWithTitle: @"No repeated signpost intervals"];
+}
+
+- (void) showGrowth
+{
+  [self columns: @[@"Call Site", @"Net Bytes", @"Net Count", @"Per Cycle"]];
+  NSArray *key = _cycle.selectedItem.representedObject;
+  if (!key)
+    {
+      [_status setStringValue: @"Growth per Cycle needs a signpost interval that repeats, such as one per request (record with Points of Interest)."];
+      return;
+    }
+  NSString *name = key[0], *message = key.count > 1 ? key[1] : nil;
+  NSArray *ends = [GSPGrowthAnalysis cycleEndsInProcess: _process name: name message: message];
+  if (ends.count < 2)
+    { [_status setStringValue: @"Growth per Cycle needs at least two closed intervals."]; return; }
+  GSPTime from = [ends[0] unsignedLongLongValue], to = [ends.lastObject unsignedLongLongValue];
+  GSPAllocationAnalysis *analysis = [[GSPAllocationAnalysis alloc] initWithProcess: _process];
+  GSPGrowthAnalysis *growth = [[GSPGrowthAnalysis alloc] initWithAllocations: analysis process: _process
+    from: from to: to cycles: ends.count - 1];
+  int64_t cycles = (int64_t)growth.cycles;
+  for (GSPGrowthSite *site in growth.sites)
+    [_rows addObject: @{ @"cells": @[site.name, GSPFormatSignedBytes(site.netBytes),
+        [NSString stringWithFormat: @"%+lld", (long long)site.netCount],
+        GSPFormatSignedBytes(site.netBytes / cycles)],
+      @"stack": @(site.stack),
+      @"detail": [NSString stringWithFormat: @"%@\nKept: %@ in %llu blocks allocated after %.6f s and alive at %.6f s.\nReleased: %@ in %llu older blocks freed in that time.\nPer cycle: %@ over %lld cycles.\nGrowth is memory still allocated, not necessarily leaked. It counts every thread's allocations between the interval ends, not only those inside the intervals. The stack shown is the site's largest kept block.",
+        site.name, [GSPAllocationAnalysis formatBytes: site.keptBytes], (unsigned long long)site.keptCount,
+        [_trace relativeTime: from], [_trace relativeTime: to],
+        [GSPAllocationAnalysis formatBytes: site.releasedBytes], (unsigned long long)site.releasedCount,
+        GSPFormatSignedBytes(site.netBytes / cycles), (long long)cycles] }];
+  [_status setStringValue: [NSString stringWithFormat: @"%lld cycles of %@%@, %.6f–%.6f s: net %@, %@ per cycle (%@ kept, %@ released).",
+    (long long)cycles, name, message ? [NSString stringWithFormat: @" — %@", message] : @"",
+    [_trace relativeTime: from], [_trace relativeTime: to], GSPFormatSignedBytes(growth.netBytes),
+    GSPFormatSignedBytes(growth.netBytes / cycles), [GSPAllocationAnalysis formatBytes: growth.keptBytes],
+    [GSPAllocationAnalysis formatBytes: growth.releasedBytes]]];
+}
+
 - (void) showGeneration
 {
+  BOOL growth = [self showsGrowth];
+  [_choice setEnabled: !growth]; [_observation setEnabled: !growth]; [_cycle setEnabled: growth];
+  if (growth) { [self showGrowth]; return; }
   [self columns: @[@"Category / Stack / Address", @"Surviving Bytes", @"Surviving Count", @"Allocated Bytes"]];
   NSUInteger index = _choice.indexOfSelectedItem;
   GSPTime start = index ? [_marks[index - 1][@"time"] unsignedLongLongValue] + 1 : _process.startTime;

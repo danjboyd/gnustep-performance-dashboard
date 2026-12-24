@@ -113,6 +113,47 @@ typedef struct GSPAllocationRecord
 @end
 
 /* ------------------------------------------------------------------ */
+/* Allocation growth                                                   */
+
+/* One call site's share of the live heap's change between two moments:
+   blocks it allocated after `from` that are still alive at `to` (kept),
+   less blocks it allocated at or before `from` that were freed by `to`
+   (released).  The call site is the responsible frame: the first frame
+   outside system libraries, or the leaf when every frame is a system one. */
+@interface GSPGrowthSite : NSObject
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic) uint32_t stack;   /* the stack of its largest kept block */
+@property (nonatomic) uint64_t keptBytes, keptCount, releasedBytes, releasedCount;
+@property (nonatomic, readonly) int64_t netBytes, netCount;
+@end
+
+/* Net live-heap growth per call site between two moments, and per cycle
+   when the moments are the ends of a repeated signpost interval (a request,
+   a frame, a job).  The window runs from the end of one interval to the end
+   of a later one; each interval that ends after the first, up to and
+   including the last, is one cycle. */
+@interface GSPGrowthAnalysis : NSObject
+- (instancetype) initWithAllocations: (GSPAllocationAnalysis *)allocations
+                             process: (GSPProcess *)process
+                                from: (GSPTime)from to: (GSPTime)to
+                              cycles: (NSUInteger)cycles;
+/* The sorted end times of the process's closed intervals named `name`
+   (with `message` as their begin or end message, when given).  */
++ (NSArray *) cycleEndsInProcess: (GSPProcess *)process name: (NSString *)name
+                         message: (NSString *)message;
+/* The interval names that occur at least twice, closed, most frequent first. */
++ (NSArray *) cycleNamesInProcess: (GSPProcess *)process;
+@property (nonatomic, readonly) GSPTime from, to;
+@property (nonatomic, readonly) NSUInteger cycles;
+@property (nonatomic, readonly) NSArray *sites;   /* netBytes descending */
+@property (nonatomic, readonly) int64_t netBytes, netCount;
+@property (nonatomic, readonly) uint64_t keptBytes, releasedBytes;
+@end
+
+/* "+240.00 KiB" or "-1.50 MiB" */
+NSString *GSPFormatSignedBytes(int64_t bytes);
+
+/* ------------------------------------------------------------------ */
 /* Leaks                                                               */
 
 /* A leak in a GNUstep library that has been reported upstream: not the
