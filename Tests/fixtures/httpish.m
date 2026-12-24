@@ -18,7 +18,12 @@
    to make one route slower for comparisons.  HTTPISH_SCRATCH_REPORT=1
    prints, for each worker that served /file, the scratch-file prefix it
    used ("scratch: http-worker-N r-N- <count>"), so a check can see that no
-   two workers write the same files.  */
+   two workers write the same files.  HTTPISH_GROWTH_KB=N makes every /json
+   request keep N KiB in a process-wide page cache that nothing evicts, all
+   from one call site (cache_list_page), the way an unpaged list route that
+   memoizes its rows grows a server by a fixed amount per request.  The
+   memory stays reachable, so it is growth, not a leak; the summary adds a
+   "growth: <bytes> kept by <n> /json requests" line.  */
 #import <Foundation/Foundation.h>
 #include <os/signpost.h>
 #include <arpa/inet.h>
@@ -43,6 +48,11 @@ static useconds_t queryMicroseconds = 2000;
 static NSString *scratch;
 static const char *routes[] = { "/json", "/db", "/file" };
 static atomic_ullong served[3], totalNS[3];
+static size_t growthBytes;              /* HTTPISH_GROWTH_KB, in bytes */
+static pthread_mutex_t pageCacheLock = PTHREAD_MUTEX_INITIALIZER;
+static void **pageCache;
+static size_t pageCacheCount, pageCacheCapacity;
+static atomic_ullong pageCacheBytes;
 
 /* Each worker reads back only what it wrote: a file shared between workers
    can be truncated by one worker's write while another reads it.  */
@@ -67,6 +77,37 @@ render_json(int seed)
     [rows addObject: @{ @"id": @(seed * 1000 + i), @"name": [NSString stringWithFormat: @"well-%d", i],
                         @"rate": @(i * 1.5), @"tags": @[ @"a", @"b", @(i % 7) ] }];
   return [NSJSONSerialization dataWithJSONObject: @{ @"rows": rows, @"seed": @(seed) } options: 0 error: NULL];
+}
+
+/* The growth under test: one allocation per /json request, kept for the
+   life of the process.  The cache's own index array grows too, but by
+   doubling, so its live bytes are a few percent of the pages'.  */
+__attribute__((noinline)) static void
+cache_list_page(int seed, NSData *body)
+{
+  char *page = malloc(growthBytes);
+  if (!page)
+    return;
+  size_t n = [body length] < growthBytes ? [body length] : growthBytes;
+  memcpy(page, [body bytes], n);
+  memset(page + n, seed & 0xff, growthBytes - n);
+  pthread_mutex_lock(&pageCacheLock);
+  if (pageCacheCount == pageCacheCapacity)
+    {
+      size_t capacity = pageCacheCapacity ? pageCacheCapacity * 2 : 64;
+      void **grown = realloc(pageCache, capacity * sizeof *grown);
+      if (!grown)
+        {
+          pthread_mutex_unlock(&pageCacheLock);
+          free(page);
+          return;
+        }
+      pageCache = grown;
+      pageCacheCapacity = capacity;
+    }
+  pageCache[pageCacheCount++] = page;
+  pthread_mutex_unlock(&pageCacheLock);
+  atomic_fetch_add(&pageCacheBytes, growthBytes);
 }
 
 __attribute__((noinline)) static NSData *
@@ -115,6 +156,8 @@ serve(int fd)
   @autoreleasepool
     {
       body = route == 1 ? query_database(seed) : route == 2 ? read_file(seed) : render_json(seed);
+      if (route == 0 && growthBytes)
+        cache_list_page(seed, body);
       char header[128];
       int h = snprintf(header, sizeof header, "HTTP/1.0 200 OK\r\nContent-Length: %lu\r\n\r\n",
                        (unsigned long)[body length]);
@@ -179,6 +222,8 @@ main(int argc, char **argv)
       signposts = getenv("HTTPISH_SIGNPOSTS") && atoi(getenv("HTTPISH_SIGNPOSTS"));
       if (getenv("HTTPISH_DB_US"))
         queryMicroseconds = (useconds_t)atoi(getenv("HTTPISH_DB_US"));
+      if (getenv("HTTPISH_GROWTH_KB"))
+        growthBytes = (size_t)strtoul(getenv("HTTPISH_GROWTH_KB"), NULL, 10) * 1024;
       requests = os_log_create("org.gnustep.httpish", OS_LOG_CATEGORY_POINTS_OF_INTEREST);
       database = [NSLock new];
       scratch = [NSTemporaryDirectory() stringByAppendingPathComponent:
@@ -233,6 +278,10 @@ main(int argc, char **argv)
           printf("%-6s %6llu requests, mean %.2f ms\n", routes[r], c,
                  c ? atomic_load(&totalNS[r]) / 1e6 / c : 0.0);
         }
+      if (growthBytes)
+        printf("growth: %llu bytes kept by %llu /json requests\n",
+               (unsigned long long)atomic_load(&pageCacheBytes),
+               (unsigned long long)atomic_load(&served[0]));
       if (getenv("HTTPISH_SCRATCH_REPORT") && atoi(getenv("HTTPISH_SCRATCH_REPORT")))
         for (int k = 0; k < workers; k++)
           if (atomic_load(&fileRequests[k]) > 0)

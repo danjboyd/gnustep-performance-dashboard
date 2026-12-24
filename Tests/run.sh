@@ -817,6 +817,35 @@ check "diff --paired on sets that are not from one bench is a usage error" "[ $?
 "$GSTRACE" diff "$OUT/bench-abba/before.gstrace" "$OUT/bench-alternate/after.gstrace" --paired >/dev/null 2>&1
 check "diff --paired on sets from two different benches is a usage error" "[ $? = 2 ]"
 
+# Per-request growth, as in a server soak where each request cycle kept
+# about 0.24 MB: every /json request keeps 240 KiB from one call site
+# (cache_list_page) in a cache nothing evicts.  The memory stays reachable,
+# so the leaks instrument would not see it; Allocations must show it as
+# persistent bytes, all charged to that function, one block per request.
+record httpish-growth --instrument allocations --instrument points-of-interest \
+  --env HTTPISH_SIGNPOSTS=1 --env HTTPISH_GROWTH_KB=240 --launch "$OUT/httpish" 1 3 4
+capture_ok httpish-growth
+"$GSTRACE" report "$OUT/httpish-growth.gstrace" top --weight bytes --persistent --limit 3 \
+  >"$OUT/httpish-growth-top.txt" 2>&1
+check "growth: cache_list_page is the top persistent call site, with at least 90% of live bytes" "python3 -c '
+import re, sys
+rows = [l.split() for l in open(sys.argv[1]) if re.match(r\"\s*[0-9.]+ \S+\s+[0-9.]+%\", l)]
+sys.exit(0 if rows and rows[0][5] == \"cache_list_page\" and float(rows[0][2].rstrip(\"%\")) >= 90 else 1)
+' '$OUT/httpish-growth-top.txt'"
+# The full table has a row per allocation (millions); keep the header and
+# the rows charged to cache_list_page.
+"$GSTRACE" export "$OUT/httpish-growth.gstrace" --format csv --table allocations 2>/dev/null \
+  | awk 'NR == 1 || /cache_list_page/' >"$OUT/httpish-growth-allocations.csv"
+check "growth: one live 240 KiB block per /json request, the bytes the fixture says it kept" "python3 -c '
+import csv, re, sys
+log = open(sys.argv[2]).read()
+kept, requests = map(int, re.search(r\"growth: (\d+) bytes kept by (\d+) /json requests\", log).groups())
+blocks = [r for r in csv.DictReader(open(sys.argv[1]))
+          if r[\"responsible\"] == \"cache_list_page\" and r[\"size\"] == \"245760\" and not r[\"free_time\"]]
+sys.exit(0 if requests > 0 and len(blocks) == requests and 245760 * len(blocks) == kept else 1)
+' '$OUT/httpish-growth-allocations.csv' '$OUT/httpish-growth.log'"
+rm -f "$OUT/httpish-growth-allocations.csv"
+
 # --within: restrict call trees to time inside matching intervals on the
 # same thread.  "Where do /db requests wait" is the shared NSLock under
 # query_database; /json requests never take that path.
