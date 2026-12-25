@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- In a narrow trace window, the call tree's option checkboxes wrap onto a
+  second row instead of running off the edge of the pane. "Hide Known
+  GNUstep Leaks" moves with them.
+
 - The Hangs list says "not recorded" for CPU Estimate when the recording
   had no CPU sampling, and for I/O Calls when it had no file or network
   activity. Before, these showed 0.00 µs and 0, which read as a hang that

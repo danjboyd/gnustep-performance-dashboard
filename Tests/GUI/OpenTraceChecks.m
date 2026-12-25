@@ -208,6 +208,35 @@ int main(int argc, const char **argv)
           check([bad count] == 0,
             [NSString stringWithFormat: @"call tree filter field clears the thread menu in a narrow pane (%@)",
               [bad count] ? [bad componentsJoinedByString: @"; "] : @"760, 555, 420 px"]);
+          /* The option checkboxes wrap instead of running off the pane, and
+             the table starts below the last row of them.  */
+          NSArray *options = @[ [detail valueForKey: @"_separate"], [detail valueForKey: @"_invert"],
+            [detail valueForKey: @"_hideSystem"], [detail valueForKey: @"_flatten"], [detail valueForKey: @"_top"] ];
+          NSView *scroll = [detail valueForKey: @"_scroll"];
+          [bad removeAllObjects];
+          for (int i = 0; i < 3; i++)
+            {
+              [detail.view setFrameSize: NSMakeSize(widths[i], NSHeight([detail.view frame]))];
+              CGFloat lowest = CGFLOAT_MAX;
+              for (NSUInteger j = 0; j < [options count]; j++)
+                {
+                  NSRect f = [options[j] frame];
+                  if ([options[j] isHidden] || NSMaxX(f) > widths[i] - 8 + 0.5)
+                    [bad addObject: [NSString stringWithFormat: @"width %.0f: %@ hidden %d, ends %.0f",
+                      widths[i], [options[j] title], [options[j] isHidden], NSMaxX(f)]];
+                  for (NSUInteger k = 0; k < j; k++)
+                    if (NSIntersectsRect(f, [options[k] frame]))
+                      [bad addObject: [NSString stringWithFormat: @"width %.0f: %@ overlaps %@",
+                        widths[i], [options[j] title], [options[k] title]]];
+                  lowest = MIN(lowest, NSMinY(f));
+                }
+              if (NSMaxY([scroll frame]) > lowest + 0.5)
+                [bad addObject: [NSString stringWithFormat: @"width %.0f: table top %.0f above options at %.0f",
+                  widths[i], NSMaxY([scroll frame]), lowest]];
+            }
+          check([bad count] == 0,
+            [NSString stringWithFormat: @"call tree options wrap inside a narrow pane (%@)",
+              [bad count] ? [bad componentsJoinedByString: @"; "] : @"760, 555, 420 px"]);
           [[named window] close];
         }
       /* Thread States lane: sleeping time coloured by wait kind, a legend,

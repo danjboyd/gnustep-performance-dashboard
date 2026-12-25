@@ -380,12 +380,32 @@ check_box(NSString *title, NSRect frame, id target, SEL action)
   /* after the call tree options, or alone in the Leaks list */
   BOOL leaks = [_instrument isEqual: GSPInstrumentLeaks]
     && (tree || [_currentMode isEqual: @"Leaks"]);
-  NSRect hf = [_hideKnown frame];
-  hf.origin.x = tree ? NSMaxX([_top frame]) + 14 : 8;
-  [_hideKnown setFrame: hf];
   [_hideKnown setHidden: !leaks];
   NSRect vb = [_view bounds];
-  CGFloat reserved = (tree || leaks) ? 58 : 34;   /* bar rows above the table */
+  /* The options flow left to right and wrap onto more rows when the pane
+     is too narrow for them, so none is cut off.  */
+  NSArray *options = [NSArray arrayWithObjects: _separate, _invert, _hideSystem, _flatten, _top,
+                       _hideKnown, nil];
+  CGFloat x = 8, rowY = NSHeight(vb) - 54, limit = NSWidth(vb) - 8, step = 22;
+  for (NSButton *b in options)
+    step = MAX(step, NSHeight([b frame]) + 2);
+  NSUInteger rows = 1;
+  for (NSButton *b in options)
+    {
+      if ([b isHidden])
+        continue;
+      NSRect f = [b frame];
+      if (x > 8 && x + f.size.width > limit)
+        {
+          x = 8;
+          rowY -= step;
+          rows++;
+        }
+      f.origin = NSMakePoint(x, rowY);
+      [b setFrame: f];
+      x += f.size.width + 14;
+    }
+  CGFloat reserved = (tree || leaks) ? 58 + step * (rows - 1) : 34;   /* bar rows above the table */
   [_scroll setFrame: NSMakeRect(0, 22, vb.size.width, vb.size.height - 22 - reserved)];
 }
 
@@ -405,7 +425,7 @@ check_box(NSString *title, NSRect frame, id target, SEL action)
 
 - (void) viewFrameChanged: (NSNotification *)note
 {
-  [self layoutSearch];
+  [self layoutBar];
 }
 
 - (void) modeChanged: (id)sender
