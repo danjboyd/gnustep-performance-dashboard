@@ -1493,18 +1493,19 @@ compare_raw_signposts(const void *a, const void *b)
       return nil;
     }
   GSPProcess *process = self;
-  if (_haveHeader && length >= GSP_FILE_HEADER_V1_SIZE)
-    {
-      const gsp_file_header *header = (const gsp_file_header *)bytes;
-      if (memcmp(header->magic, GSP_MAGIC, 8) == 0
-          && header->version == GSP_FORMAT_VERSION
-          && (header->start_ns != _start || header->pid != (uint32_t)_pid))
-        process = [[GSPProcess alloc] initWithPath: _streamPath];
-    }
-  /* Parsing raises NSMallocException when it runs out of memory; the
-     mapping is released either way.  */
+  /* Parsing, or the replacement process for a new epoch, raises
+     NSMallocException when it runs out of memory; the mapping is
+     released either way.  */
   @try
     {
+      if (_haveHeader && length >= GSP_FILE_HEADER_V1_SIZE)
+        {
+          const gsp_file_header *header = (const gsp_file_header *)bytes;
+          if (memcmp(header->magic, GSP_MAGIC, 8) == 0
+              && header->version == GSP_FORMAT_VERSION
+              && (header->start_ns != _start || header->pid != (uint32_t)_pid))
+            process = [[GSPProcess alloc] initWithPath: _streamPath];
+        }
       ok = [process parseBytes: bytes length: length error: error];
     }
   @finally
