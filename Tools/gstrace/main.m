@@ -3275,10 +3275,21 @@ main(int argc, const char **argv)
         return cmd_bench(args);
       if ([cmd isEqual: @"info"])
         return cmd_info(args);
-      if ([cmd isEqual: @"report"])
-        return cmd_report(args);
-      if ([cmd isEqual: @"export"])
-        return cmd_export(args);
+      /* An analysis that runs out of memory raises NSMallocException.  */
+      if ([cmd isEqual: @"report"] || [cmd isEqual: @"export"])
+        {
+          @try
+            {
+              return [cmd isEqual: @"report"] ? cmd_report(args) : cmd_export(args);
+            }
+          @catch (NSException *e)
+            {
+              if (![[e name] isEqual: NSMallocException])
+                @throw;
+              err([NSString stringWithFormat: @"out of memory: %@", [e reason]]);
+              return 1;
+            }
+        }
       if ([cmd isEqual: @"symbolicate"])
         return cmd_symbolicate(args);
       if ([cmd isEqual: @"list"])
