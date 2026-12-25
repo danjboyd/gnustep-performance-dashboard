@@ -42,10 +42,10 @@ libGSPerformance_HEADER_FILES = \
 
 libGSPerformance_HEADER_FILES_INSTALL_DIR = GSPerformance
 
-ADDITIONAL_OBJCFLAGS += -fobjc-arc -Wall -Wno-unused-function
-# GSPAnalysis.m raises NSMallocException from -initWithProcess:; without
-# this, ARC leaks the half-built object (and what it holds) on each throw.
-GSPAnalysis.m_FILE_FLAGS += -fobjc-arc-exceptions
+# -fobjc-arc-exceptions: an out-of-memory NSMallocException is caught and
+# recovered from, so each frame it unwinds through must release its strong
+# locals; without it ARC leaks them on every throw.
+ADDITIONAL_OBJCFLAGS += -fobjc-arc -fobjc-arc-exceptions -Wall -Wno-unused-function
 ADDITIONAL_INCLUDE_DIRS += -I../Runtime/include -I..
 libGSPerformance_LIBRARIES_DEPEND_UPON += -lgnustep-base -lobjc
 ifeq (,$(findstring mingw,$(GNUSTEP_HOST_OS))$(findstring windows,$(GNUSTEP_HOST_OS)))

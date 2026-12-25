@@ -39,9 +39,11 @@ endif
 PerformanceDashboard_MAIN_MODEL_FILE =
 PerformanceDashboard_APPLICATION_ICON = PerformanceDashboard.png
 
-ADDITIONAL_OBJCFLAGS += -fobjc-arc -Wall -Wno-deprecated-declarations -Wno-protocol
+# -fobjc-arc-exceptions: the Dashboard recovers from an out-of-memory
+# NSMallocException, so frames it unwinds through must release their locals.
+ADDITIONAL_OBJCFLAGS += -fobjc-arc -fobjc-arc-exceptions -Wall -Wno-deprecated-declarations -Wno-protocol
 # main.m keeps a real NSAutoreleasePool at the bottom (see the comment there).
-main.m_FILE_FILTER_OUT_FLAGS = -fobjc-arc
+main.m_FILE_FILTER_OUT_FLAGS = -fobjc-arc -fobjc-arc-exceptions
 ADDITIONAL_INCLUDE_DIRS += -I../Runtime/include -I..
 ADDITIONAL_LIB_DIRS += -L../GSPerformance/obj -L../Runtime/obj
 ADDITIONAL_GUI_LIBS += -lGSPerformance

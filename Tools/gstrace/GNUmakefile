@@ -6,7 +6,8 @@ ADDITIONAL_OBJCFLAGS += $(PD_PRODUCT_VERSION_CPPFLAGS)
 TOOL_NAME = gstrace
 gstrace_OBJC_FILES = main.m
 
-ADDITIONAL_OBJCFLAGS += -fobjc-arc -Wall
+# -fobjc-arc-exceptions: main catches an out-of-memory NSMallocException.
+ADDITIONAL_OBJCFLAGS += -fobjc-arc -fobjc-arc-exceptions -Wall
 ADDITIONAL_INCLUDE_DIRS += -I../../Runtime/include -I../..
 ADDITIONAL_LIB_DIRS += -L../../GSPerformance/obj
 ADDITIONAL_TOOL_LIBS += -lGSPerformance
