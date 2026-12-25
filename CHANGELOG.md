@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `gstrace record --template T --instrument I` now records the template's
+  instruments plus I. Before, --instrument silently replaced the
+  template's instruments, so `--template Allocations --instrument
+  time-profiler` recorded no allocations. --instrument without --template
+  still records only the instruments named, as template Custom.
+
 - Allocation Generations drops the Allocated Bytes column in Surviving
   Stacks and Surviving Allocations, where it was always empty. The space
   goes to the call-site names. Categories keeps the column.

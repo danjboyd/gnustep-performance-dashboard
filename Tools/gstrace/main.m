@@ -68,7 +68,9 @@ usage(void)
       @"    --thread-states          record Linux thread states (10 ms polls)\n"
       @"    --wall-threads blocked   opt-in blocked caller stacks/partial leaves (Linux launch)\n"
       @"    --template <name>        template (default \"Time Profiler\"; see `list templates`)\n"
-      @"    --instrument <id>        add an instrument (repeatable; replaces the template's)\n"
+      @"    --instrument <id>        add an instrument (repeatable); with --template, it\n"
+      @"                            records the template's instruments too, and without\n"
+      @"                            it, only the instruments named\n"
       @"    --output <path>          trace bundle to create (.gstrace)\n"
       @"    --time-limit <duration>  stop after e.g. 10s, 500ms, 2m\n"
 #if defined(__linux__)
@@ -585,6 +587,7 @@ parse_record_args(NSArray *args, GSPRecordingOptions **optsOut, NSString **templ
          the recorder finds the executable.  */
 #else
       templateName = @"System Time Profiler";
+      explicitTemplate = NO;   /* attach records with the system profiler only */
       if ([instruments count] == 0)
         [instruments addObject: GSPInstrumentSystemProfiler];
       opts.executablePath = [[NSFileManager defaultManager]
@@ -614,7 +617,9 @@ parse_record_args(NSArray *args, GSPRecordingOptions **optsOut, NSString **templ
 
   if ([instruments count] > 0 && !explicitTemplate && !opts.attachPID)
     templateName = @"Custom";
-  if ([instruments count] == 0)
+  /* --template with --instrument records the template's instruments and
+     the extra ones; --instrument alone records only the ones named.  */
+  if ([instruments count] == 0 || explicitTemplate)
     {
       GSPTemplate *t = [GSPTemplate templateNamed: templateName];
       if (t == nil)
@@ -624,7 +629,11 @@ parse_record_args(NSArray *args, GSPRecordingOptions **optsOut, NSString **templ
           return 2;
         }
       templateName = t.name;
-      [instruments addObjectsFromArray: t.instrumentIdentifiers];
+      NSMutableArray *merged = [NSMutableArray arrayWithArray: t.instrumentIdentifiers];
+      for (NSString *ident in instruments)
+        if (![merged containsObject: ident])
+          [merged addObject: ident];
+      [instruments setArray: merged];
     }
   for (NSString *ident in instruments)
     if ([GSPInstrument instrumentWithIdentifier: ident] == nil)

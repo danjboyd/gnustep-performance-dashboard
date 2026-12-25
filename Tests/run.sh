@@ -461,6 +461,16 @@ if [ "$(uname -m)" = x86_64 ]; then
   "$GSTRACE" report "$OUT/alloc-tail.gstrace" allocations --by-line >"$OUT/alloc-tail.txt" 2>/dev/null
   check "allocation whose call ends its function names that function, not the next" \
     "grep -q ' pd_tail_alloc ' '$OUT/alloc-tail.txt' && ! grep -q ' pd_after_tail ' '$OUT/alloc-tail.txt'"
+  # --template with --instrument records both; --instrument alone only its own.
+  record merge-tpl --template Allocations --instrument time-profiler --launch "$OUT/alloc-tail"
+  check "--template Allocations --instrument time-profiler records both" \
+    "'$GSTRACE' info '$OUT/merge-tpl.gstrace' 2>/dev/null | grep -q '^Template: *Allocations\$' && '$GSTRACE' info '$OUT/merge-tpl.gstrace' 2>/dev/null | grep -iq '^instruments: allocations, points-of-interest, time-profiler\$' && '$GSTRACE' report '$OUT/merge-tpl.gstrace' allocations --by-line 2>/dev/null | grep -q ' pd_tail_alloc '"
+  record merge-dup --template Allocations --instrument allocations --launch "$OUT/alloc-tail"
+  check "--instrument naming a template instrument records it once" \
+    "'$GSTRACE' info '$OUT/merge-dup.gstrace' 2>/dev/null | grep -iq '^instruments: allocations, points-of-interest\$'"
+  record merge-custom --instrument points-of-interest --launch "$OUT/alloc-tail"
+  check "--instrument without --template records only the instruments named" \
+    "'$GSTRACE' info '$OUT/merge-custom.gstrace' 2>/dev/null | grep -q '^Template: *Custom\$' && '$GSTRACE' info '$OUT/merge-custom.gstrace' 2>/dev/null | grep -iq '^instruments: points-of-interest\$'"
 fi
 # record --repeat: a run set (run 1 is the bundle, runs/2..n, RunSet.plist)
 # and the run-set diff gate.
