@@ -300,7 +300,10 @@ termination_signal(int sig)
                             [error localizedDescription] ?: path);
         }];
     }
-  @catch (NSException *exception)
+  /* __unsafe_unretained: this catch rethrows, and with -fobjc-arc-exceptions
+     a strong catch variable frees the exception before the next handler
+     sees it (see GSPerformanceTests testRethrownExceptionSurvives).  */
+  @catch (__unsafe_unretained NSException *exception)
     {
 #if PD_ENABLE_SIGNPOSTS
       os_signpost_interval_end(_openTraceLog, interval, "OpenTrace", "%s", "error");

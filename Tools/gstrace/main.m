@@ -2361,20 +2361,25 @@ cmd_export(NSArray *args)
       return 1;
     }
   export_partial_path = path;
-  BOOL ok;
+  BOOL ok = NO, wrote = NO;
   @try
     {
       ok = write(f, &error);
+      wrote = YES;
     }
-  @catch (NSException *e)
+  @finally
     {
       /* An analysis ran out of memory (or worse): leave no partial file,
-         then let main report it.  */
-      fclose(f);
-      export_partial_path = NULL;
-      export_unlink(path);
-      free(path);
-      @throw;
+         and let the exception go on to main, which reports it.  Not
+         @catch and @throw: under -fobjc-arc-exceptions the rethrown
+         object is released with the catch variable.  */
+      if (!wrote)
+        {
+          fclose(f);
+          export_partial_path = NULL;
+          export_unlink(path);
+          free(path);
+        }
     }
   if (fclose(f) != 0 && ok)
     {
@@ -3299,7 +3304,10 @@ main(int argc, const char **argv)
               if ([cmd isEqual: @"diff"]) return cmd_diff(args);
               return cmd_bench(args);
             }
-          @catch (NSException *e)
+          /* __unsafe_unretained: this catch rethrows, and with -fobjc-arc-exceptions
+             a strong catch variable frees the exception before the next handler
+             sees it (see GSPerformanceTests testRethrownExceptionSurvives).  */
+          @catch (__unsafe_unretained NSException *e)
             {
               if (![[e name] isEqual: NSMallocException])
                 @throw;

@@ -300,6 +300,31 @@ static unsigned dropped_analyses;
 - (void) dealloc { dropped_analyses++; }
 @end
 
+/* An exception that records when it is deallocated, for the rethrow test.  */
+static int rethrow_probe_deallocated;
+@interface RethrowProbe : NSException
+@end
+@implementation RethrowProbe
+- (void) dealloc { rethrow_probe_deallocated++; }
+@end
+
+/* The pattern the Dashboard and gstrace use: catch, and rethrow what is
+   not ours.  Strong, this catch variable frees the exception under
+   -fobjc-arc-exceptions before the outer handler gets it.  */
+static void
+rethrow_probe(void)
+{
+  @try
+    {
+      @throw [RethrowProbe exceptionWithName: @"RethrowProbe" reason: @"probe" userInfo: nil];
+    }
+  @catch (__unsafe_unretained NSException *e)
+    {
+      if (![[e name] isEqual: NSMallocException])
+        @throw;
+    }
+}
+
 @interface GSPerformanceTests : XCTestCase
 @end
 
@@ -1916,6 +1941,28 @@ limited_map_calloc(size_t count, size_t size)
 /* When the address map can't get memory, the analysis raises instead of
    leaving blocks untracked: an untracked block never sees its free, so
    survival, peak and growth would be silently wrong.  */
+- (void) testRethrownExceptionSurvives
+{
+  rethrow_probe_deallocated = 0;
+  NSString *reason = nil;
+  int deallocatedInHandler = -1;
+  @autoreleasepool
+    {
+      @try
+        {
+          rethrow_probe();
+        }
+      @catch (NSException *e)
+        {
+          deallocatedInHandler = rethrow_probe_deallocated;
+          reason = [[e reason] copy];
+        }
+    }
+  XCTAssertEqual(deallocatedInHandler, 0, @"the outer handler got a freed exception");
+  XCTAssertEqualObjects(reason, @"probe");
+  XCTAssertEqual(rethrow_probe_deallocated, 1, @"the exception is released once, after its handler");
+}
+
 - (void) testAllocationAnalysisRaisesWhenItsAddressMapCannotGrow
 {
   TraceBuilder *b = named_builder();

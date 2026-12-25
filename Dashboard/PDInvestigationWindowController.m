@@ -307,7 +307,10 @@ button(NSView *view, NSString *title, NSRect rect, id target, SEL action)
     {
       if (_generations) [self showGeneration]; else [self compare];
     }
-  @catch (NSException *e)
+  /* __unsafe_unretained: this catch rethrows, and with -fobjc-arc-exceptions
+     a strong catch variable frees the exception before the next handler
+     sees it (see GSPerformanceTests testRethrownExceptionSurvives).  */
+  @catch (__unsafe_unretained NSException *e)
     {
       if (![[e name] isEqual: NSMallocException])
         @throw;

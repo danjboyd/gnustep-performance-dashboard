@@ -901,7 +901,10 @@ run_title(GSPRunSetRun *run)
       d = [GSPExporter exportTrace: _trace process: _renderer.process format: format
                              table: table error: &error];
     }
-  @catch (NSException *e)
+  /* __unsafe_unretained: this catch rethrows, and with -fobjc-arc-exceptions
+     a strong catch variable frees the exception before the next handler
+     sees it (see GSPerformanceTests testRethrownExceptionSurvives).  */
+  @catch (__unsafe_unretained NSException *e)
     {
       /* An analysis ran out of memory: report it as a failed export.  */
       if (![[e name] isEqual: NSMallocException])
