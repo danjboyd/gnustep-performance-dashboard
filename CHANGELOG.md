@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- In a very small detail pane, the call tree options stop wrapping before
+  they cover the table.
+
 - If memory runs out while analyzing allocations, the analysis now fails
   with an out-of-memory error. Before, it could leave a block untracked
   and report wrong survival, peak and growth figures without saying so.

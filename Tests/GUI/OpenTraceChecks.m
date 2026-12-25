@@ -243,6 +243,19 @@ int main(int argc, const char **argv)
           check([bad count] == 0,
             [NSString stringWithFormat: @"call tree options wrap inside a narrow pane (%@)",
               [bad count] ? [bad componentsJoinedByString: @"; "] : @"760, 555, 420 px"]);
+          /* A narrow pane at the 160 px minimum height: the options can't
+             all wrap, so they stop wrapping while the table keeps a
+             non-negative height below them.  */
+          NSSize keep = [detail.view frame].size;
+          [detail.view setFrameSize: NSMakeSize(200, 160)];
+          CGFloat lowestOption = CGFLOAT_MAX;
+          for (NSButton *o in options)
+            if (![o isHidden]) lowestOption = MIN(lowestOption, NSMinY([o frame]));
+          NSRect sf = [scroll frame];
+          check(NSHeight(sf) >= 0 && NSMaxY(sf) <= lowestOption + 0.5,
+            [NSString stringWithFormat: @"200 x 160 detail pane: table height %.0f >= 0, top %.0f below the options at %.0f",
+              NSHeight(sf), NSMaxY(sf), lowestOption]);
+          [detail.view setFrameSize: keep];
           [[named window] close];
         }
       /* Thread States lane: sleeping time coloured by wait kind, a legend,

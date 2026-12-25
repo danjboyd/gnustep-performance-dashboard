@@ -397,19 +397,21 @@ check_box(NSString *title, NSRect frame, id target, SEL action)
   [_hideKnown setHidden: !leaks];
   NSRect vb = [_view bounds];
   /* The options flow left to right and wrap onto more rows when the pane
-     is too narrow for them, so none is cut off.  */
+     is too narrow for them, so none is cut off, but only while the table
+     keeps 40 px; past that the last row runs off the right edge.  */
   NSArray *options = [NSArray arrayWithObjects: _separate, _invert, _hideSystem, _flatten, _top,
                        _hideKnown, nil];
   CGFloat x = 8, rowY = NSHeight(vb) - 54, limit = NSWidth(vb) - 8, step = 22;
   for (NSButton *b in options)
     step = MAX(step, NSHeight([b frame]) + 2);
-  NSUInteger rows = 1;
+  CGFloat spare = NSHeight(vb) - 22 - 58 - 40;
+  NSUInteger rows = 1, maxRows = spare > step ? 1 + (NSUInteger)floor(spare / step) : 1;
   for (NSButton *b in options)
     {
       if ([b isHidden])
         continue;
       NSRect f = [b frame];
-      if (x > 8 && x + f.size.width > limit)
+      if (x > 8 && x + f.size.width > limit && rows < maxRows)
         {
           x = 8;
           rowY -= step;
@@ -420,7 +422,7 @@ check_box(NSString *title, NSRect frame, id target, SEL action)
       x += f.size.width + 14;
     }
   CGFloat reserved = (tree || leaks) ? 58 + step * (rows - 1) : 34;   /* bar rows above the table */
-  [_scroll setFrame: NSMakeRect(0, 22, vb.size.width, vb.size.height - 22 - reserved)];
+  [_scroll setFrame: NSMakeRect(0, 22, vb.size.width, MAX(0, vb.size.height - 22 - reserved))];
 }
 
 /* The filter field keeps the right edge of the first row. In a narrow pane
