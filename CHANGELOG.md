@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- In a narrow trace window (a 1024-pixel screen, say), the call tree's
+  Filter symbols field no longer covers the thread menu. It now starts
+  after the menu and gets narrower, and it hides when there is no room
+  for it.
+
 - A trace with tens of millions of allocation events opens faster and with
   less memory. The reader merges each thread's already sorted runs of
   events in one pass, instead of merge-sorting every event. On a 2.1 GB

@@ -169,6 +169,9 @@ check_box(NSString *title, NSRect frame, id target, SEL action)
   [_search setAutoresizingMask: NSViewMinXMargin | NSViewMinYMargin];
   [[_search cell] setPlaceholderString: @"Filter symbols"];
   [_view addSubview: _search];
+  [_view setPostsFrameChangedNotifications: YES];
+  [[NSNotificationCenter defaultCenter] addObserver: self selector: @selector(viewFrameChanged:)
+                                               name: NSViewFrameDidChangeNotification object: _view];
 
   _status = [[NSTextField alloc] initWithFrame: NSMakeRect(6, 2, w - 12, 18)];
   [_status setEditable: NO];
@@ -373,7 +376,7 @@ check_box(NSString *title, NSRect frame, id target, SEL action)
   for (NSButton *b in [NSArray arrayWithObjects: _separate, _invert, _hideSystem, _flatten, _top, nil])
     [b setHidden: !tree];
   [_separate setHidden: !(tree && cpu)];
-  [_search setHidden: !tree];
+  [self layoutSearch];
   /* after the call tree options, or alone in the Leaks list */
   BOOL leaks = [_instrument isEqual: GSPInstrumentLeaks]
     && (tree || [_currentMode isEqual: @"Leaks"]);
@@ -384,6 +387,25 @@ check_box(NSString *title, NSRect frame, id target, SEL action)
   NSRect vb = [_view bounds];
   CGFloat reserved = (tree || leaks) ? 58 : 34;   /* bar rows above the table */
   [_scroll setFrame: NSMakeRect(0, 22, vb.size.width, vb.size.height - 22 - reserved)];
+}
+
+/* The filter field keeps the right edge of the first row. In a narrow pane
+   it starts after the popups and shrinks, and below a usable width it hides. */
+- (void) layoutSearch
+{
+  static const CGFloat gap = 8, margin = 6, fullWidth = 220, minWidth = 140;
+  NSView *left = [_threads isHidden] ? (NSView *)_mode : (NSView *)_threads;
+  NSRect f = [_search frame];
+  CGFloat right = NSWidth([_view bounds]) - margin;
+  f.origin.x = MAX(right - fullWidth, NSMaxX([left frame]) + gap);
+  f.size.width = right - f.origin.x;
+  [_search setFrame: f];
+  [_search setHidden: ![self isCallTreeMode] || f.size.width < minWidth];
+}
+
+- (void) viewFrameChanged: (NSNotification *)note
+{
+  [self layoutSearch];
 }
 
 - (void) modeChanged: (id)sender

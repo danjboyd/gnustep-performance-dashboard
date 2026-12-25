@@ -6,6 +6,7 @@
 #import "Dashboard/PDAppController.h"
 #import "Dashboard/PDTraceWindowController.h"
 #import "Dashboard/PDInvestigationWindowController.h"
+#import "Dashboard/PDDetailController.h"
 #import "Dashboard/PDTrackRenderer.h"
 #import "Dashboard/PDTimelineView.h"
 #import "Dashboard/PDTheme.h"
@@ -185,6 +186,28 @@ int main(int argc, const char **argv)
           check(named != nil && workers == want && unnamed == 0,
             [NSString stringWithFormat: @"renamed threads appear by name in the thread menu (%@)",
               [titles componentsJoinedByString: @", "]]);
+          /* The call tree's filter field keeps clear of the thread menu in
+             a narrow pane, shrinking first and hiding when too narrow. */
+          PDDetailController *detail = [named valueForKey: @"_detail"];
+          NSView *search = [detail valueForKey: @"_search"];
+          CGFloat widths[] = {760, 555, 420};
+          NSMutableArray *bad = [NSMutableArray array];
+          for (int i = 0; i < 3; i++)
+            {
+              [detail.view setFrameSize: NSMakeSize(widths[i], NSHeight([detail.view frame]))];
+              NSRect sf = [search frame];
+              BOOL clear = NSMinX(sf) >= NSMaxX([menu frame]) + 8
+                && fabs(NSMaxX(sf) - (widths[i] - 6)) < 0.5;
+              BOOL ok = i == 0 ? (clear && ![search isHidden] && NSWidth(sf) == 220)
+                : i == 1 ? (clear && ![search isHidden] && NSWidth(sf) < 220)
+                : [search isHidden];
+              if (!ok)
+                [bad addObject: [NSString stringWithFormat: @"width %.0f: field x %.0f, %.0f wide, hidden %d; menu ends %.0f",
+                  widths[i], NSMinX(sf), NSWidth(sf), [search isHidden], NSMaxX([menu frame])]];
+            }
+          check([bad count] == 0,
+            [NSString stringWithFormat: @"call tree filter field clears the thread menu in a narrow pane (%@)",
+              [bad count] ? [bad componentsJoinedByString: @"; "] : @"760, 555, 420 px"]);
           [[named window] close];
         }
       /* Thread States lane: sleeping time coloured by wait kind, a legend,
