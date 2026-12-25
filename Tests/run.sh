@@ -135,6 +135,9 @@ if python3 "$ROOT/Tests/updater-relaunch-checks.py" >"$OUT/updater-relaunch.log"
   pass "updater startup argv and replacement relaunch"
 else
   fail "updater startup argv and replacement relaunch (see updater-relaunch.log)"
+  # The check output is often all that survives a run, so show the cause.
+  echo "  --- last 60 lines of updater-relaunch.log ---"
+  tail -n 60 "$OUT/updater-relaunch.log" | sed 's/^/  | /'
 fi
 
 echo "== Release regression log acceptance"

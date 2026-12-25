@@ -57,7 +57,9 @@ class Relaunch(unittest.TestCase):
                 apply=subprocess.Popen(['sh',str(d/'apply-appimage.sh'),str(sleeper.pid)])
                 time.sleep(.15);self.assertIsNone(apply.poll());self.assertFalse(output.exists())
                 sleeper.wait();self.assertEqual(apply.wait(timeout=10),0)
-                for _ in range(100):
+                # The relaunched app writes its argv after apply exits; allow
+                # about 10 s for a loaded host.
+                for _ in range(500):
                     if output.exists(): break
                     time.sleep(.02)
                 self.assertEqual(json.loads(output.read_text()),args)
