@@ -19,6 +19,12 @@
   line, and Export shows Export Failed. `gstrace report`, `export`, `diff`
   and `bench` print "out of memory" and exit 1.
 
+- Opening a trace that runs out of memory while it is read now reports the
+  error instead of crashing: `gstrace info` and `gstrace symbolicate`
+  print "out of memory" and exit 1, and the Dashboard shows Cannot Open
+  Trace. A trace that is already open and runs out of memory while it
+  reloads is not covered yet.
+
 - In a very small detail pane, the call tree options stop wrapping before
   they cover the table.
 
