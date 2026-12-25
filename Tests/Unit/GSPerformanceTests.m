@@ -1854,6 +1854,54 @@ top_rows(GSPCallTree *tree)
   XCTAssertEqual(none.sites.count, (NSUInteger)0);
 }
 
+/* The address map's allocator, replaceable by tests (GSPAnalysis.m).  */
+extern void *(*GSPAllocationAddressMapCalloc)(size_t count, size_t size);
+static unsigned map_calloc_allowed;
+static void *
+limited_map_calloc(size_t count, size_t size)
+{
+  if (map_calloc_allowed == 0)
+    return NULL;
+  map_calloc_allowed--;
+  return calloc(count, size);
+}
+
+/* When the address map can't get memory, the analysis raises instead of
+   leaving blocks untracked: an untracked block never sees its free, so
+   survival, peak and growth would be silently wrong.  */
+- (void) testAllocationAnalysisRaisesWhenItsAddressMapCannotGrow
+{
+  TraceBuilder *b = named_builder();
+  uint64_t frames[] = { A_HELPER + 0x10, A_MAIN + 0x10 };
+  [b stack: 1 frames: frames count: 2];
+  for (uint64_t k = 0; k < 5000; k++)
+    [b allocAt: b.start + k * 1000 address: 0x100000 + k * 64 size: 32 stack: 1];
+  [b end: b.start + 6 * MS];
+  GSPProcess *p = [self traceFrom: b name: @"addr-map-oom" instruments: nil].targetProcess;
+  void *(*saved)(size_t, size_t) = GSPAllocationAddressMapCalloc;
+  GSPAllocationAddressMapCalloc = limited_map_calloc;
+  NSString *initial = nil, *grow = nil;
+  @try
+    {
+      map_calloc_allowed = 0;   /* the first 4096-slot table */
+      @try { (void)[[GSPAllocationAnalysis alloc] initWithProcess: p]; }
+      @catch (NSException *e) { initial = [e name]; }
+      map_calloc_allowed = 1;   /* the first table, then no growth: full at 4095 */
+      @try { (void)[[GSPAllocationAnalysis alloc] initWithProcess: p]; }
+      @catch (NSException *e) { grow = [e name]; }
+    }
+  @finally
+    {
+      GSPAllocationAddressMapCalloc = saved;
+    }
+  XCTAssertEqualObjects(initial, NSMallocException);
+  XCTAssertEqualObjects(grow, NSMallocException);
+  /* With memory, every block is tracked: 5000 live at the end.  */
+  GSPAllocationAnalysis *a = [[GSPAllocationAnalysis alloc] initWithProcess: p];
+  XCTAssertEqual(a.recordCount, (NSUInteger)5000);
+  XCTAssertEqual(a.peakLiveBytes, (uint64_t)5000 * 32);
+}
+
 - (void) testCPUSampleSummaryNamesMissedTimerTicks
 {
   XCTAssertEqualObjects(GSPFormatCPUSampleSummary(0.131, 131, 131),

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- If memory runs out while analyzing allocations, the analysis now fails
+  with an out-of-memory error. Before, it could leave a block untracked
+  and report wrong survival, peak and growth figures without saying so.
+
 - `gstrace report growth --within <interval>` shows what the intervals'
   own work keeps, over the same window as --cycle: blocks allocated inside
   each interval, on its begin thread, still live at the window end

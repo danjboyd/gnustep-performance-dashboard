@@ -393,11 +393,15 @@ slot_for(const addr_map *m, uint64_t address)
   return &m->slots[i];
 }
 
+/* The address map's allocator.  A test may replace it to make the map's
+   allocations fail; nothing else should.  */
+void *(*GSPAllocationAddressMapCalloc)(size_t count, size_t size) = calloc;
+
 static BOOL
 addr_map_grow(addr_map *m)
 {
   uint64_t cap = (m->mask + 1) * 2;
-  addr_slot *slots = calloc(cap, sizeof(addr_slot));
+  addr_slot *slots = GSPAllocationAddressMapCalloc(cap, sizeof(addr_slot));
   if (slots == NULL)
     return NO;
   for (uint64_t i = 0; i <= m->mask; i++)
@@ -456,7 +460,6 @@ addr_map_erase(addr_map *m, addr_slot *sl)
   BOOL compactable = process.finishedCleanly && ne <= UINT32_MAX;
   const GSPTagEvent *tags = process.tagEvents;
   NSUInteger nt = process.tagEventCount;
-  addr_map map = { calloc(4096, sizeof(addr_slot)), 4095, 0 };
   uint64_t live = 0;
   NSUInteger ti = 0;
 
@@ -464,6 +467,15 @@ addr_map_erase(addr_map *m, addr_slot *sl)
   for (NSUInteger i = 0; i < ne; i++)
     if (!ev[i].isFree) _cap++;
   _records = malloc(_cap * sizeof(GSPAllocationRecord));
+  addr_map map = { GSPAllocationAddressMapCalloc(4096, sizeof(addr_slot)), 4095, 0 };
+  /* Out of memory, raise as -records does: an untracked block would never
+     see its free, and survival, peak and growth would be silently wrong.  */
+  if (_records == NULL || map.slots == NULL)
+    {
+      free(map.slots);
+      [NSException raise: NSMallocException
+                  format: @"Cannot allocate the allocation analysis for %lu events", (unsigned long)ne];
+    }
 
   /* Category numbers for malloc sizes and for class name IDs, so each
      name is formatted and looked up once, not once per event (a GUI app's
@@ -472,6 +484,11 @@ addr_map_erase(addr_map *m, addr_slot *sl)
   struct { uint64_t key; uint32_t category; uint32_t used; }
     *bySize = calloc(CATEGORY_CACHE, sizeof(*bySize)),
     *byClass = calloc(CATEGORY_CACHE, sizeof(*byClass));
+  if (bySize == NULL || byClass == NULL)
+    {
+      free(bySize); free(byClass); free(map.slots);
+      [NSException raise: NSMallocException format: @"Cannot allocate the allocation analysis caches"];
+    }
 
   for (NSUInteger i = 0; i <= ne; i++)
     {
@@ -557,16 +574,20 @@ addr_map_erase(addr_map *m, addr_slot *sl)
               if (addr_map_grow(&map))
                 sl = slot_for(&map, e->address);
               else if (map.used + 1 > map.mask)
-                sl = NULL;      /* out of memory and full: leave it untracked */
+                {
+                  /* Out of memory and full: the block can't be tracked.  */
+                  uint64_t tracked = map.used;
+                  free(bySize); free(byClass); free(map.slots);
+                  [NSException raise: NSMallocException
+                              format: @"Cannot grow the allocation analysis's address map past %llu live blocks",
+                                      (unsigned long long)tracked];
+                }
             }
-          if (sl)
-            {
-              if (!sl->used)
-                map.used++;
-              sl->used = 1;
-              sl->address = e->address;
-              sl->record = (uint32_t)_count;
-            }
+          if (!sl->used)
+            map.used++;
+          sl->used = 1;
+          sl->address = e->address;
+          sl->record = (uint32_t)_count;
           _count++;
           live += e->size;
           if (live > _peak)
