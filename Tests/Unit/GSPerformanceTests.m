@@ -291,6 +291,15 @@ top_rows(GSPCallTree *tree)
   return [rows sortedArrayUsingSelector: @selector(compare:)];
 }
 
+/* Counts deallocations, to see that a raising -initWithProcess: does not
+   leave its half-built object behind.  */
+static unsigned dropped_analyses;
+@interface CountingAllocationAnalysis : GSPAllocationAnalysis
+@end
+@implementation CountingAllocationAnalysis
+- (void) dealloc { dropped_analyses++; }
+@end
+
 @interface GSPerformanceTests : XCTestCase
 @end
 
@@ -1927,6 +1936,17 @@ limited_map_calloc(size_t count, size_t size)
       map_calloc_allowed = 1;   /* the first table, then no growth: full at 4095 */
       @try { (void)[[GSPAllocationAnalysis alloc] initWithProcess: p]; }
       @catch (NSException *e) { grow = [e name]; }
+      /* Each failed attempt is released, not leaked with its records.  */
+      dropped_analyses = 0;
+      for (int k = 0; k < 2; k++)
+        {
+          map_calloc_allowed = (unsigned)k;
+          @autoreleasepool
+            {
+              @try { (void)[[CountingAllocationAnalysis alloc] initWithProcess: p]; }
+              @catch (NSException *e) { }
+            }
+        }
     }
   @finally
     {
@@ -1934,6 +1954,7 @@ limited_map_calloc(size_t count, size_t size)
     }
   XCTAssertEqualObjects(initial, NSMallocException);
   XCTAssertEqualObjects(grow, NSMallocException);
+  XCTAssertEqual(dropped_analyses, 2u);
   /* With memory, every block is tracked: 5000 live at the end.  */
   GSPAllocationAnalysis *a = [[GSPAllocationAnalysis alloc] initWithProcess: p];
   XCTAssertEqual(a.recordCount, (NSUInteger)5000);

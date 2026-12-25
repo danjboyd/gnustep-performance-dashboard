@@ -446,6 +446,18 @@ addr_map_erase(addr_map *m, addr_slot *sl)
     }
 }
 
+/* Before -initWithProcess: raises: the records go now, whether or not the
+   half-built object is ever deallocated (this file is compiled with
+   -fobjc-arc-exceptions so that it is, but the free must not depend on
+   it).  -dealloc stays safe on what is left.  */
+- (void) dropRecords
+{
+  free(_records);
+  _records = NULL;
+  _count = 0;
+  _cap = 0;
+}
+
 - (instancetype) initWithProcess: (GSPProcess *)process
 {
   if ((self = [super init]) == nil)
@@ -473,6 +485,7 @@ addr_map_erase(addr_map *m, addr_slot *sl)
   if (_records == NULL || map.slots == NULL)
     {
       free(map.slots);
+      [self dropRecords];
       [NSException raise: NSMallocException
                   format: @"Cannot allocate the allocation analysis for %lu events", (unsigned long)ne];
     }
@@ -487,6 +500,7 @@ addr_map_erase(addr_map *m, addr_slot *sl)
   if (bySize == NULL || byClass == NULL)
     {
       free(bySize); free(byClass); free(map.slots);
+      [self dropRecords];
       [NSException raise: NSMallocException format: @"Cannot allocate the allocation analysis caches"];
     }
 
@@ -578,6 +592,7 @@ addr_map_erase(addr_map *m, addr_slot *sl)
                   /* Out of memory and full: the block can't be tracked.  */
                   uint64_t tracked = map.used;
                   free(bySize); free(byClass); free(map.slots);
+                  [self dropRecords];
                   [NSException raise: NSMallocException
                               format: @"Cannot grow the allocation analysis's address map past %llu live blocks",
                                       (unsigned long long)tracked];
