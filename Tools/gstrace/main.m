@@ -3292,14 +3292,16 @@ main(int argc, const char **argv)
         }
       if ([cmd isEqual: @"record"])
         return cmd_record(args);
-      if ([cmd isEqual: @"info"])
-        return cmd_info(args);
-      /* An analysis that runs out of memory raises NSMallocException.  */
-      if ([cmd isEqual: @"report"] || [cmd isEqual: @"export"] || [cmd isEqual: @"diff"]
-          || [cmd isEqual: @"bench"])
+      /* Reading a trace or running an analysis raises NSMallocException
+         when it runs out of memory.  */
+      if ([cmd isEqual: @"info"] || [cmd isEqual: @"report"] || [cmd isEqual: @"export"]
+          || [cmd isEqual: @"diff"] || [cmd isEqual: @"bench"]
+          || [cmd isEqual: @"symbolicate"])
         {
           @try
             {
+              if ([cmd isEqual: @"info"]) return cmd_info(args);
+              if ([cmd isEqual: @"symbolicate"]) return cmd_symbolicate(args);
               if ([cmd isEqual: @"report"]) return cmd_report(args);
               if ([cmd isEqual: @"export"]) return cmd_export(args);
               if ([cmd isEqual: @"diff"]) return cmd_diff(args);
@@ -3318,8 +3320,6 @@ main(int argc, const char **argv)
               return 1;
             }
         }
-      if ([cmd isEqual: @"symbolicate"])
-        return cmd_symbolicate(args);
       if ([cmd isEqual: @"list"])
         return cmd_list(args);
       if ([cmd isEqual: @"env"])

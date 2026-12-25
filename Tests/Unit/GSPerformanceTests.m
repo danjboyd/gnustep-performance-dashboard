@@ -1949,6 +1949,65 @@ rethrow_probe(void)
   XCTAssertEqual(rethrow_probe_deallocated, 1, @"the exception is released once, after its handler");
 }
 
+/* The trace reader's realloc, replaceable by tests (GSPTrace.m).  */
+extern void *(*GSPTraceGrowRealloc)(void *ptr, size_t size);
+static size_t grow_realloc_limit;
+static void *
+limited_grow_realloc(void *ptr, size_t size)
+{
+  return size > grow_realloc_limit ? NULL : realloc(ptr, size);
+}
+
+/* Whether this process still maps a file whose path contains needle.  */
+static BOOL
+maps_path_containing(NSString *needle)
+{
+  NSString *maps = [NSString stringWithContentsOfFile: @"/proc/self/maps"
+                                             encoding: NSUTF8StringEncoding error: NULL];
+  return maps != nil && [maps rangeOfString: needle].location != NSNotFound;
+}
+
+/* When an event array can't grow, reading the trace raises
+   NSMallocException: no NULL write, no double free, and the event stream
+   is unmapped.  With memory, the same bundle reads in full.  */
+- (void) testTraceReadRaisesWhenAnEventArrayCannotGrow
+{
+  TraceBuilder *b = named_builder();
+  uint64_t frames[] = { A_HELPER + 0x10, A_MAIN + 0x10 };
+  [b stack: 1 frames: frames count: 2];
+  for (uint64_t k = 0; k < 5000; k++)
+    [b allocAt: b.start + k * 1000 address: 0x100000 + k * 64 size: 32 stack: 1];
+  [b end: b.start + 6 * MS];
+  NSString *path = [b writeBundleNamed: @"grow-oom" instruments: nil];
+  [_bundles addObject: path];
+  void *(*saved)(void *, size_t) = GSPTraceGrowRealloc;
+  GSPTraceGrowRealloc = limited_grow_realloc;
+  NSString *first = nil, *later = nil;
+  @try
+    {
+      grow_realloc_limit = 0;   /* the very first growth */
+      @try { (void)[GSPTrace traceWithPath: path error: NULL]; }
+      @catch (NSException *e) { first = [e name]; }
+      /* The first allocation table (1024 events) fits; its growth fails.  */
+      grow_realloc_limit = 1024 * sizeof(GSPAllocationEvent);
+      @autoreleasepool
+        {
+          @try { (void)[GSPTrace traceWithPath: path error: NULL]; }
+          @catch (NSException *e) { later = [e name]; }
+        }
+    }
+  @finally
+    {
+      GSPTraceGrowRealloc = saved;
+    }
+  XCTAssertEqualObjects(first, NSMallocException);
+  XCTAssertEqualObjects(later, NSMallocException);
+  XCTAssertFalse(maps_path_containing(path), @"the event stream is still mapped");
+  GSPTrace *t = [GSPTrace traceWithPath: path error: NULL];
+  GSPAllocationAnalysis *a = [[GSPAllocationAnalysis alloc] initWithProcess: t.targetProcess];
+  XCTAssertEqual(a.recordCount, (NSUInteger)5000);
+}
+
 /* The address map's allocator, replaceable by tests (GSPAnalysis.m).  */
 extern void *(*GSPAllocationAddressMapCalloc)(size_t count, size_t size);
 static unsigned map_calloc_allowed;

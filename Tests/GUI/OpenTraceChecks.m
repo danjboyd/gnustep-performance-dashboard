@@ -23,6 +23,11 @@
 static unsigned checks, begins, ends, alerts;
 static os_signpost_id_t nextID, activeID;
 static const char *lastOutcome;
+static NSString *lastAlertMessage;
+
+/* The trace reader's realloc, replaceable by tests (GSPTrace.m).  */
+extern void *(*GSPTraceGrowRealloc)(void *ptr, size_t size);
+static void *failGrow(void *ptr, size_t size) { return NULL; }
 
 static void check(BOOL condition, NSString *name)
 {
@@ -58,6 +63,10 @@ NSInteger NSRunAlertPanel(NSString *title, NSString *message, NSString *def,
                          NSString *alt, NSString *other, ...)
 {
   check(activeID == 0 && begins == ends, @"error interval ends before the alert");
+  va_list ap;
+  va_start(ap, other);
+  lastAlertMessage = [[NSString alloc] initWithFormat: message arguments: ap];
+  va_end(ap);
   alerts++; return NSOKButton;
 }
 
@@ -169,6 +178,21 @@ int main(int argc, const char **argv)
       method_setImplementation(read, originalRead);
       check(closedCompleted && !closed.isLoading,
         @"closed loading window does not publish the worker's completed model");
+      /* A trace that runs out of memory while it is read is reported in
+         the Cannot Open Trace alert; the app keeps running.  */
+      {
+        void *(*savedGrow)(void *, size_t) = GSPTraceGrowRealloc;
+        unsigned alertsBefore = alerts;
+        GSPTraceGrowRealloc = failGrow;
+        check([controller openTraceAtPath: sample],
+          @"out-of-memory trace request accepted for asynchronous reading");
+        waitForEnds(4);
+        GSPTraceGrowRealloc = savedGrow;
+        check(alerts == alertsBefore + 1 && strcmp(lastOutcome, "error") == 0
+          && [lastAlertMessage hasPrefix: @"Not enough memory to read the trace"],
+          [NSString stringWithFormat: @"trace read out of memory: one error alert saying so (%@)",
+                    lastAlertMessage]);
+      }
       /* Investigation -refresh: catches out-of-memory exceptions and
          rethrows the rest; a rethrown one reaches the outer handler intact
          (with -fobjc-arc-exceptions, as the Dashboard is built).  */

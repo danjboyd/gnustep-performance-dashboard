@@ -98,12 +98,35 @@ typedef struct pending_ref
   uint32_t table;    /* 0 alloc, 1 refcount, 2 zombie, 3 leak */
 } pending_ref;
 
+/* The trace reader's realloc, replaceable so a test can make it fail.  */
+void *(*GSPTraceGrowRealloc)(void *ptr, size_t size) = realloc;
+
+/* Grows an event array by doubling.  If realloc fails, the array and its
+   capacity are left as they were (it is still freed once, in -dealloc)
+   and NSMallocException is raised, as the analyses do.  */
+static void
+gsp_grow(void **ptr, NSUInteger *cap, size_t elementSize, const char *what)
+{
+  NSUInteger newCap = *cap ? *cap * 2 : 1024;
+  void *grown = newCap > SIZE_MAX / elementSize
+    ? NULL : GSPTraceGrowRealloc(*ptr, newCap * elementSize);
+  if (grown == NULL)
+    [NSException raise: NSMallocException
+                format: @"Not enough memory to read the trace (%s table of %lu entries)",
+                        what, (unsigned long)newCap];
+  *ptr = grown;
+  *cap = newCap;
+}
+
 #define GROW(ptr, count, cap, type)                                   \
   do {                                                                \
     if ((count) == (cap))                                             \
       {                                                               \
-        (cap) = (cap) ? (cap) * 2 : 1024;                             \
-        (ptr) = (type *)realloc((ptr), (cap) * sizeof(type));         \
+        void *grow_ptr_ = (ptr);                                      \
+        NSUInteger grow_cap_ = (cap);                                 \
+        gsp_grow(&grow_ptr_, &grow_cap_, sizeof(type), #type);        \
+        (ptr) = (type *)grow_ptr_;                                    \
+        (cap) = grow_cap_;                                            \
       }                                                               \
   } while (0)
 
@@ -484,7 +507,12 @@ same_known_function(GSPSymbol *a, GSPSymbol *b)
       uint32_t ncap = _agentStackCap ? _agentStackCap : 1024;
       while (ncap <= agentID)
         ncap *= 2;
-      _agentStacks = realloc(_agentStacks, ncap * sizeof(uint32_t));
+      uint32_t *grown = GSPTraceGrowRealloc(_agentStacks, ncap * sizeof(uint32_t));
+      if (grown == NULL)
+        [NSException raise: NSMallocException
+                    format: @"Not enough memory to read the trace (stack map of %u entries)",
+                            ncap];
+      _agentStacks = grown;
       memset(_agentStacks + _agentStackCap, 0,
              (ncap - _agentStackCap) * sizeof(uint32_t));
       _agentStackCap = ncap;
@@ -1473,11 +1501,19 @@ compare_raw_signposts(const void *a, const void *b)
           && (header->start_ns != _start || header->pid != (uint32_t)_pid))
         process = [[GSPProcess alloc] initWithPath: _streamPath];
     }
-  ok = [process parseBytes: bytes length: length error: error];
+  /* Parsing raises NSMallocException when it runs out of memory; the
+     mapping is released either way.  */
+  @try
+    {
+      ok = [process parseBytes: bytes length: length error: error];
+    }
+  @finally
+    {
 #if !defined(_WIN32)
-  if (map != NULL)
-    munmap(map, length);
+      if (map != NULL)
+        munmap(map, length);
 #endif
+    }
   return ok ? process : nil;
 }
 

@@ -109,6 +109,16 @@ else
   fail "unit tests"
 fi
 
+echo "== Reading a trace out of memory"
+# The preload makes the trace reader's array growth fail past 64 KiB, so
+# some arrays already hold events when the failure comes.
+cc -shared -fPIC "$ROOT/Tests/fixtures/fail-trace-grow.c" -o "$OUT/fail-trace-grow.so" \
+  -L"$ROOT/GSPerformance/obj" -lGSPerformance -Wl,-rpath,"$ROOT/GSPerformance/obj" || exit 1
+GSP_FAIL_GROW_ABOVE=65536 LD_PRELOAD="$OUT/fail-trace-grow.so" "$GSTRACE" info \
+  "$ROOT/Tests/data/sample.gstrace" >"$OUT/oom-info.log" 2>&1
+check "info out of memory while reading the trace: exit 1 with the out-of-memory message" \
+  "[ $? = 1 ] && grep -q '^gstrace: out of memory: Not enough memory to read the trace ' '$OUT/oom-info.log'"
+
 echo "== Startup diagnostics and safe trace overwrite"
 if [ "$(uname -s)" = Linux ]; then
   if python3 "$ROOT/Tests/start-failure-checks.py" >"$OUT/start-failures.log" 2>&1; then
