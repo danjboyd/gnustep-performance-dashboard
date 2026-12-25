@@ -234,6 +234,12 @@ int main(int argc, const char **argv)
                 [bad addObject: [NSString stringWithFormat: @"width %.0f: table top %.0f above options at %.0f",
                   widths[i], NSMaxY([scroll frame]), lowest]];
             }
+          NSTextField *status = [detail valueForKey: @"_status"];
+          check([[status stringValue] length] > 0
+            && [[status toolTip] isEqual: [status stringValue]]
+            && [[status cell] lineBreakMode] == NSLineBreakByTruncatingTail,
+            [NSString stringWithFormat: @"detail status line ends in an ellipsis and has its full text as tooltip (%@)",
+              [status stringValue]]);
           check([bad count] == 0,
             [NSString stringWithFormat: @"call tree options wrap inside a narrow pane (%@)",
               [bad count] ? [bad componentsJoinedByString: @"; "] : @"760, 555, 420 px"]);

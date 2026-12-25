@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A long status line under a detail table now ends in an ellipsis instead
+  of being cut off mid-word, and its tooltip shows the whole line.
+
 - In a narrow trace window, the call tree's option checkboxes wrap onto a
   second row instead of running off the edge of the pane. "Hide Known
   GNUstep Leaks" moves with them.

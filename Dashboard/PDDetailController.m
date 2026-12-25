@@ -52,6 +52,19 @@
 }
 @end
 
+/* The one-line status under the table: a long line ends in an ellipsis
+   instead of being cut mid-word, and its tooltip has the whole text.  */
+@interface PDStatusField : NSTextField
+@end
+
+@implementation PDStatusField
+- (void) setStringValue: (NSString *)value
+{
+  [super setStringValue: value];
+  [self setToolTip: [value length] ? value : nil];
+}
+@end
+
 @interface PDDetailController () <NSOutlineViewDataSource, NSOutlineViewDelegate>
 @end
 
@@ -173,7 +186,8 @@ check_box(NSString *title, NSRect frame, id target, SEL action)
   [[NSNotificationCenter defaultCenter] addObserver: self selector: @selector(viewFrameChanged:)
                                                name: NSViewFrameDidChangeNotification object: _view];
 
-  _status = [[NSTextField alloc] initWithFrame: NSMakeRect(6, 2, w - 12, 18)];
+  _status = [[PDStatusField alloc] initWithFrame: NSMakeRect(6, 2, w - 12, 18)];
+  [[_status cell] setLineBreakMode: NSLineBreakByTruncatingTail];
   [_status setEditable: NO];
   [_status setBezeled: NO];
   [_status setDrawsBackground: NO];
