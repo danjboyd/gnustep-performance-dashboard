@@ -468,6 +468,16 @@ if [ "$(uname -m)" = x86_64 ]; then
   record merge-dup --template Allocations --instrument allocations --launch "$OUT/alloc-tail"
   check "--instrument naming a template instrument records it once" \
     "'$GSTRACE' info '$OUT/merge-dup.gstrace' 2>/dev/null | grep -iq '^instruments: allocations, points-of-interest\$'"
+  # Out of memory in the allocation analysis: export reports it and leaves
+  # no partial file.  The preload makes the address map's calloc fail.
+  cc -shared -fPIC "$ROOT/Tests/fixtures/fail-address-map.c" -o "$OUT/fail-address-map.so" \
+    -L"$ROOT/GSPerformance/obj" -lGSPerformance -Wl,-rpath,"$ROOT/GSPerformance/obj" || exit 1
+  mkdir -p "$OUT/oom-export"
+  rm -f "$OUT/oom-export/"* "$OUT/oom-export/".[!.]* 2>/dev/null
+  LD_PRELOAD="$OUT/fail-address-map.so" "$GSTRACE" export "$OUT/alloc-tail.gstrace" --format csv \
+    --table allocations --output "$OUT/oom-export/allocations.csv" >"$OUT/oom-export.log" 2>&1
+  check "export out of memory: exit 1, says so, and leaves no file or partial file" \
+    "[ $? = 1 ] && grep -q '^gstrace: out of memory: ' '$OUT/oom-export.log' && [ -z \"\$(ls -A '$OUT/oom-export')\" ]"
   record merge-custom --instrument points-of-interest --launch "$OUT/alloc-tail"
   check "--instrument without --template records only the instruments named" \
     "'$GSTRACE' info '$OUT/merge-custom.gstrace' 2>/dev/null | grep -q '^Template: *Custom\$' && '$GSTRACE' info '$OUT/merge-custom.gstrace' 2>/dev/null | grep -iq '^instruments: points-of-interest\$'"

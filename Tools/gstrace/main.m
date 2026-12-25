@@ -2361,7 +2361,21 @@ cmd_export(NSArray *args)
       return 1;
     }
   export_partial_path = path;
-  BOOL ok = write(f, &error);
+  BOOL ok;
+  @try
+    {
+      ok = write(f, &error);
+    }
+  @catch (NSException *e)
+    {
+      /* An analysis ran out of memory (or worse): leave no partial file,
+         then let main report it.  */
+      fclose(f);
+      export_partial_path = NULL;
+      export_unlink(path);
+      free(path);
+      @throw;
+    }
   if (fclose(f) != 0 && ok)
     {
       ok = NO;
