@@ -2,17 +2,30 @@
 
 ## Unreleased
 
+- File exports remove temporary output if writing or finalizing the file
+  fails, including out-of-memory exceptions during close-error or rename
+  handling. Failed exports do not replace the destination.
+
+- Exception cleanup now releases temporary objects in the framework,
+  Dashboard and gstrace during recovery. Rethrown exceptions are kept alive
+  through the affected handlers on the tested GNUstep toolchain.
+  Executable code size increases by about 11% for the framework and
+  Dashboard and 18% for gstrace; this is code size, not download size.
+  On the measured workload, execution time and peak memory use were
+  unchanged within measurement noise.
+
 - Out of memory in an allocation analysis after a trace is open now shows
   an error. Allocation Generations and Comparison say so in their status
-  line, and Export shows Export Failed. `gstrace diff` and `bench` print
-  "out of memory" and exit 1.
+  line, and Export shows Export Failed. `gstrace report`, `export`, `diff`
+  and `bench` print "out of memory" and exit 1.
 
 - In a very small detail pane, the call tree options stop wrapping before
   they cover the table.
 
 - If memory runs out while analyzing allocations, the analysis now fails
-  with an out-of-memory error, and frees what it had allocated. Before, it could leave a block untracked
-  and report wrong survival, peak and growth figures without saying so.
+  with an out-of-memory error, and frees what it had allocated. Before, it
+  could leave a block untracked and report wrong survival, peak and growth
+  figures without saying so.
 
 - `gstrace report growth --within <interval>` shows what the intervals'
   own work keeps, over the same window as --cycle, which runs from just
@@ -66,9 +79,9 @@
   less memory. The reader merges each thread's already sorted runs of
   events in one pass, instead of merge-sorting every event. On a 2.1 GB
   server trace (37.9 million allocation events), the Dashboard went from
-  about 10 s to 6.8 s to open it, and its peak memory dropped by about
-  300 MB (4.82 to 4.53 GB); `gstrace info` went from 8.7 s to 5.5 s. The
-  sorted order is unchanged.
+  about 10 s (9.9 to 12.4 s over three runs) to 6.8 s to open it, and its
+  peak memory dropped by about 300 MB (4.82 to 4.53 GB); `gstrace info`
+  went from 8.7 s to 5.5 s. The sorted order is unchanged.
 
 - Growth per cycle: `gstrace report <trace> growth --cycle <interval>`
   and a Growth per Cycle mode in Allocation Generations show how much each
@@ -101,7 +114,9 @@
 - A separate debug file (from a `.build-id` directory, a debug link or
   `GSP_DEBUG_ROOTS`) is now mapped rather than read into memory, as the
   image itself already was. A debug file of 2 GiB or more used to cost its
-  full size in memory while symbols were loaded.
+  full size in memory while symbols were loaded. In a synthetic test
+  using a matching debug file extended sparsely to 2.2 GB, peak memory
+  growth fell from about 2.1 GB to less than 512 MiB.
 
 - In a trace window, dragging the divider down no longer squeezes the detail
   pane until its controls are clipped (Adwaita) or hidden (Sombre): the pane
