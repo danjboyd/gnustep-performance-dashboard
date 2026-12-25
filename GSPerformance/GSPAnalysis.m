@@ -973,8 +973,11 @@ growth_sites_sorted(NSDictionary *byName)
   return self;
 }
 
-/* One thread's measured intervals, merged where they overlap.  */
-typedef struct growth_window { GSPTime start, end; uint64_t kept; } growth_window;
+/* One thread's measured intervals, sorted by start.  They are not merged:
+   with --kept-at interval a block must outlive its own interval, not a
+   later one that overlaps it.  maxEnd is the latest end up to and
+   including this entry, which bounds the backward search.  */
+typedef struct growth_window { GSPTime start, end, maxEnd; uint64_t kept; } growth_window;
 
 static int
 compare_growth_window(const void *a, const void *b)
@@ -1010,7 +1013,7 @@ compare_growth_window(const void *a, const void *b)
         continue;
       if (post.beginTime < from || post.endTime > to || post.endTime <= post.beginTime)
         continue;
-      growth_window w = { post.beginTime, post.endTime, 0 };
+      growth_window w = { post.beginTime, post.endTime, 0, 0 };
       NSMutableData *d = byThread[@(post.tid)];
       if (!d) { d = [NSMutableData data]; byThread[@(post.tid)] = d; }
       [d appendBytes: &w length: sizeof(w)];
@@ -1020,12 +1023,10 @@ compare_growth_window(const void *a, const void *b)
   for (NSMutableData *d in [byThread allValues])
     {
       growth_window *w = d.mutableBytes;
-      NSUInteger n = d.length / sizeof(*w), m = 0;
+      NSUInteger n = d.length / sizeof(*w);
       qsort(w, n, sizeof(*w), compare_growth_window);
       for (NSUInteger i = 0; i < n; i++)
-        if (m && w[i].start < w[m - 1].end) w[m - 1].end = MAX(w[m - 1].end, w[i].end);
-        else w[m++] = w[i];
-      [d setLength: m * sizeof(*w)];
+        w[i].maxEnd = i ? MAX(w[i - 1].maxEnd, w[i].end) : w[i].end;
     }
   /* Intervals that end in the window's last second, or its last two.  */
   NSUInteger late = 0;
@@ -1060,8 +1061,14 @@ compare_growth_window(const void *a, const void *b)
               NSUInteger mid = lo + (hi - lo) / 2;
               if (w[mid].start <= r->allocTime) lo = mid + 1; else hi = mid;
             }
-          if (lo && r->allocTime < w[lo - 1].end)
-            in = &w[lo - 1];
+          /* The latest-begun interval still open at the allocation owns it
+             (the innermost, when they nest).  */
+          for (NSUInteger k = lo; k > 0 && w[k - 1].maxEnd > r->allocTime; k--)
+            if (r->allocTime < w[k - 1].end)
+              {
+                in = &w[k - 1];
+                break;
+              }
         }
       BOOL aliveAtTo = r->freeTime == 0 || r->freeTime > to;
       if (aliveAtTo)

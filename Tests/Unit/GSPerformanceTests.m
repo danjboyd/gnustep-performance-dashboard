@@ -1854,6 +1854,44 @@ top_rows(GSPCallTree *tree)
   XCTAssertEqual(none.sites.count, (NSUInteger)0);
 }
 
+/* Overlapping intervals on one thread: A [10, 30) and B [20, 40) ms, after
+   a baseline interval that ends at 5 ms.  A block allocated in A must
+   outlive A, not B, and each interval that keeps a block counts once.  */
+- (void) testGrowthWithinJudgesOverlappingIntervalsByTheirOwnEnds
+{
+  TraceBuilder *b = named_builder();
+  uint64_t keep[] = { A_HELPER + 0x10, A_MAIN + 0x10 };
+  [b stack: 1 frames: keep count: 2];
+  [b string: 1 value: "Request"]; [b string: 2 value: "PointsOfInterest"];
+  [b signpostAt: b.start + MS kind: GSP_SIGNPOST_BEGIN spid: 1 name: 1 category: 2 message: NULL];
+  [b signpostAt: b.start + 5 * MS kind: GSP_SIGNPOST_END spid: 1 name: 1 category: 2 message: NULL];
+  [b signpostAt: b.start + 10 * MS kind: GSP_SIGNPOST_BEGIN spid: 2 name: 1 category: 2 message: NULL];
+  [b allocAt: b.start + 15 * MS address: 0x10000 size: 64 stack: 1];    /* in A, freed after A ends */
+  [b allocAt: b.start + 16 * MS address: 0x20000 size: 128 stack: 1];   /* in A, kept */
+  [b signpostAt: b.start + 20 * MS kind: GSP_SIGNPOST_BEGIN spid: 3 name: 1 category: 2 message: NULL];
+  [b signpostAt: b.start + 30 * MS kind: GSP_SIGNPOST_END spid: 2 name: 1 category: 2 message: NULL];
+  [b freeAt: b.start + 35 * MS address: 0x10000];
+  [b allocAt: b.start + 35 * MS address: 0x30000 size: 256 stack: 1];   /* in B only, kept */
+  [b signpostAt: b.start + 40 * MS kind: GSP_SIGNPOST_END spid: 3 name: 1 category: 2 message: NULL];
+  [b end: b.start + 50 * MS];
+  GSPProcess *p = [self traceFrom: b name: @"growth-within-overlap" instruments: nil].targetProcess;
+  GSPAllocationAnalysis *a = [[GSPAllocationAnalysis alloc] initWithProcess: p];
+  GSPGrowthAnalysis *end = [[GSPGrowthAnalysis alloc] initWithAllocations: a process: p
+    withinInterval: @"Request" message: nil skip: 0 keptAtIntervalEnd: NO];
+  /* A keeps 128 B and B keeps 256 B: two intervals kept something.  */
+  XCTAssertEqual(end.cycles, (NSUInteger)2);
+  XCTAssertEqual(end.keptBytes, (uint64_t)128 + 256);
+  XCTAssertEqual(end.keepingIntervals, (NSUInteger)2);
+  GSPGrowthAnalysis *own = [[GSPGrowthAnalysis alloc] initWithAllocations: a process: p
+    withinInterval: @"Request" message: nil skip: 0 keptAtIntervalEnd: YES];
+  XCTAssertEqual(own.cycles, (NSUInteger)2);
+  /* The 64 B block outlives A (ends 30) though B (ends 40) outlives it.  */
+  XCTAssertEqual(own.keptBytes, (uint64_t)64 + 128 + 256);
+  XCTAssertEqual(own.keepingIntervals, (NSUInteger)2);
+  /* The window starts at the baseline interval's end, as in --cycle.  */
+  XCTAssertEqual(end.from, b.start + 5 * MS);
+}
+
 /* The address map's allocator, replaceable by tests (GSPAnalysis.m).  */
 extern void *(*GSPAllocationAddressMapCalloc)(size_t count, size_t size);
 static unsigned map_calloc_allowed;

@@ -149,9 +149,13 @@ typedef struct GSPAllocationRecord
    -cycleEndsInProcess: gives --cycle: from the end of interval skip+1 to
    the end of the last.  A measured interval is a closed one named `name`
    (with `message`, when given) that begins at or after the window start.
-   A block counts when it was allocated inside a measured interval, on that
-   interval's begin thread, and is still live at the window end, or with
-   keptAtIntervalEnd, at the end of its own interval.  Blocks that the
+   The window is (from, to], as in --cycle: a block allocated exactly at
+   the window start belongs to the baseline, even if an interval begins
+   there.  Inside it, a block counts when it was allocated on a measured
+   interval's begin thread with begin <= allocTime < end, and is still
+   live at the window end, or with keptAtIntervalEnd, at the end of its own
+   interval: the latest-begun one still open at the allocation, when
+   intervals overlap.  keepingIntervals counts each interval once.  Blocks that the
    intervals' work allocates on other threads count as outside.  Frees of
    blocks allocated before the window are not the intervals' growth; they
    go in releasedBytes, so keptBytes + outsideBytes - releasedBytes equals
