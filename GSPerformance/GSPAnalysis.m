@@ -225,8 +225,14 @@ base_symbol(NSString *name)
           && (e->time >= hang.startTime || e->duration >= hang.startTime - e->time))
         [io addIndex: i];
     }
+  /* A recording without CPU sampling, or without file and network
+     activity, has nothing to estimate from: say so instead of zero.  */
+  BOOL cpuRecorded = NO;
+  for (NSUInteger i = 0; i < _process.sampleCount && !cpuRecorded; i++)
+    cpuRecorded = gsp_sample_is_cpu(_process.samples[i].kind);
   return @{ @"stacks": stacks, @"wallSamples": @(wallCount), @"ioIndices": io,
-    @"cpuSeconds": @(cpuWeight * (_process.sampleIntervalMicroseconds ?: 1000) / 1e6) };
+    @"cpuSeconds": @(cpuWeight * (_process.sampleIntervalMicroseconds ?: 1000) / 1e6),
+    @"cpuRecorded": @(cpuRecorded), @"ioRecorded": @(_process.ioEventCount > 0) };
 }
 
 - (GSPCallTree *) wallTreeForHang: (GSPHang *)hang options: (NSUInteger)options

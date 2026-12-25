@@ -671,7 +671,7 @@ col(NSString *ident, NSString *title, CGFloat width)
   GSPHangAnalysis *h = _renderer.hangAnalysis;
   [self setColumns: [NSArray arrayWithObjects: col(@"start", @"Start", 110),
     col(@"duration", @"Duration", 95), col(@"severity", @"Type", 100),
-    col(@"cpu", @"CPU Estimate", 110), col(@"io", @"I/O Calls", 75),
+    col(@"cpu", @"CPU Estimate", 110), col(@"io", @"I/O Calls", 100),
     col(@"stack", @"Main Thread Was In", 300), nil] outline: nil];
   for (GSPHang *hang in h.hangs)
     {
@@ -694,11 +694,24 @@ col(NSString *ident, NSString *title, CGFloat width)
         hang.severityName, GSPFormatDuration(hang.duration), (unsigned long)hang.sampleCount];
       NSDictionary *evidence = [h evidenceForHang: hang];
       NSIndexSet *indices = evidence[@"ioIndices"];
-      [r set: @"cpu" text: GSPFormatDuration([evidence[@"cpuSeconds"] doubleValue]) sort: evidence[@"cpuSeconds"]];
-      [r set: @"io" text: @(indices.count).stringValue sort: @(indices.count)];
+      NSArray *recorded = _renderer.trace.instrumentIdentifiers;
+      BOOL cpuRecorded = [evidence[@"cpuRecorded"] boolValue]
+        || [recorded containsObject: GSPInstrumentTimeProfiler]
+        || [recorded containsObject: GSPInstrumentSystemProfiler];
+      BOOL ioRecorded = [evidence[@"ioRecorded"] boolValue]
+        || [recorded containsObject: GSPInstrumentFileActivity]
+        || [recorded containsObject: GSPInstrumentNetwork];
+      NSString *cpuText = cpuRecorded ? GSPFormatDuration([evidence[@"cpuSeconds"] doubleValue]) : @"not recorded";
+      NSString *ioText = ioRecorded ? @(indices.count).stringValue : @"not recorded";
+      [r set: @"cpu" text: cpuText sort: cpuRecorded ? evidence[@"cpuSeconds"] : @(-1)];
+      [r set: @"io" text: ioText sort: ioRecorded ? @(indices.count) : @(-1)];
       NSMutableString *detail = [NSMutableString stringWithFormat:
-        @"Estimated main-thread CPU: %@.\n%lu overlapping main-thread I/O calls.\nDouble-click for all wall-sampled stacks.\n\n%@\n\nMissing CPU samples do not prove blocking. I/O overlap is correlation, not causation.\n",
-        GSPFormatDuration([evidence[@"cpuSeconds"] doubleValue]), (unsigned long)indices.count, r.detail];
+        @"%@\n%@\nDouble-click for all wall-sampled stacks.\n\n%@\n\nMissing CPU samples do not prove blocking. I/O overlap is correlation, not causation.\n",
+        cpuRecorded ? [NSString stringWithFormat: @"Estimated main-thread CPU: %@.", cpuText]
+          : @"Main-thread CPU: not recorded (record with Time Profiler to estimate it).",
+        ioRecorded ? [NSString stringWithFormat: @"%lu overlapping main-thread I/O calls.", (unsigned long)indices.count]
+          : @"Main-thread I/O: not recorded (record with File Activity to see it).",
+        r.detail];
       [indices enumerateIndexesUsingBlock: ^(NSUInteger index, BOOL *stop) {
         const GSPIOEvent *event = &p.ioEvents[index];
         [detail appendFormat: @"%@ %@ — %@\n", [GSPIOAnalysis operationName: event->op],

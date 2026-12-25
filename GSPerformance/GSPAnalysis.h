@@ -40,6 +40,8 @@ typedef NS_ENUM(NSInteger, GSPHangSeverity)
 - (BOOL) isIdleStack: (uint32_t)stack;
 /* Evidence only: wall sample counts by stack, estimated main-thread CPU
    seconds, and indices of main-thread I/O overlapping the interval.
+   cpuRecorded and ioRecorded are NO when the recording has no CPU samples
+   or no I/O events at all, so a zero there means "not recorded".
    Wall samples are not scheduler states or proof of lock ownership. */
 - (NSDictionary *) evidenceForHang: (GSPHang *)hang;
 - (GSPCallTree *) wallTreeForHang: (GSPHang *)hang options: (NSUInteger)options;

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The Hangs list says "not recorded" for CPU Estimate when the recording
+  had no CPU sampling, and for I/O Calls when it had no file or network
+  activity. Before, these showed 0.00 µs and 0, which read as a hang that
+  used no CPU and made no I/O. The Hangs template records CPU but not I/O,
+  so its I/O Calls column now says "not recorded" instead of 0.
+
 - Allocation views on a large trace are ready sooner. The address map behind
   every allocation analysis now holds only the blocks that are still alive,
   and grows as needed. Before, it was sized for every event in the trace

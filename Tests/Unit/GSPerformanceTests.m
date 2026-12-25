@@ -878,6 +878,25 @@ top_rows(GSPCallTree *tree)
   XCTAssertEqualWithAccuracy([e[@"cpuSeconds"] doubleValue], .007, .000001);
   XCTAssertEqual([e[@"ioIndices"] count], (NSUInteger)1);
   XCTAssertEqual([a wallTreeForHang: h options: 0].totalWeight, (uint64_t)2);
+  XCTAssertTrue([e[@"cpuRecorded"] boolValue]);
+  XCTAssertTrue([e[@"ioRecorded"] boolValue]);
+}
+
+- (void) testHangEvidenceSaysWhenCPUAndIOWereNotRecorded
+{
+  /* Hangs alone: wall samples only, no CPU samples and no I/O events.  */
+  TraceBuilder *b = named_builder();
+  uint64_t frames[] = { A_HELPER + 0x10, A_MAIN + 0x10 };
+  [b sampleAt: b.start + 10 * MS tid: 4242 kind: GSP_SAMPLE_WALL weight: 1 frames: frames count: 2];
+  [b sampleAt: b.start + 20 * MS tid: 4242 kind: GSP_SAMPLE_WALL weight: 1 frames: frames count: 2];
+  [b end: b.start + 30 * MS];
+  GSPTrace *t = [self traceFrom: b name: @"hang-evidence-unrecorded" instruments: nil];
+  GSPHangAnalysis *a = [[GSPHangAnalysis alloc] initWithProcess: t.targetProcess thresholdSeconds: .25];
+  GSPHang *h = [GSPHang new]; h.startTime = b.start + 10 * MS; h.endTime = b.start + 20 * MS;
+  NSDictionary *e = [a evidenceForHang: h];
+  XCTAssertEqual([e[@"wallSamples"] unsignedIntegerValue], (NSUInteger)2);
+  XCTAssertFalse([e[@"cpuRecorded"] boolValue]);
+  XCTAssertFalse([e[@"ioRecorded"] boolValue]);
 }
 
 #if !defined(_WIN32)
