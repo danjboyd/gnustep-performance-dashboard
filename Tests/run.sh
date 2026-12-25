@@ -478,6 +478,10 @@ if [ "$(uname -m)" = x86_64 ]; then
     --table allocations --output "$OUT/oom-export/allocations.csv" >"$OUT/oom-export.log" 2>&1
   check "export out of memory: exit 1, says so, and leaves no file or partial file" \
     "[ $? = 1 ] && grep -q '^gstrace: out of memory: ' '$OUT/oom-export.log' && [ -z \"\$(ls -A '$OUT/oom-export')\" ]"
+  LD_PRELOAD="$OUT/fail-address-map.so" "$GSTRACE" diff "$OUT/alloc-tail.gstrace" "$OUT/alloc-tail.gstrace" \
+    --kind allocations >"$OUT/oom-diff.log" 2>&1
+  check "diff --kind allocations out of memory: exit 1 with the out-of-memory message" \
+    "[ $? = 1 ] && grep -q '^gstrace: out of memory: ' '$OUT/oom-diff.log'"
   record merge-custom --instrument points-of-interest --launch "$OUT/alloc-tail"
   check "--instrument without --template records only the instruments named" \
     "'$GSTRACE' info '$OUT/merge-custom.gstrace' 2>/dev/null | grep -q '^Template: *Custom\$' && '$GSTRACE' info '$OUT/merge-custom.gstrace' 2>/dev/null | grep -iq '^instruments: points-of-interest\$'"

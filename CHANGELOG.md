@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Out of memory in an allocation analysis after a trace is open now shows
+  an error. Allocation Generations and Comparison say so in their status
+  line, and Export shows Export Failed. `gstrace diff` and `bench` print
+  "out of memory" and exit 1.
+
 - In a very small detail pane, the call tree options stop wrapping before
   they cover the table.
 

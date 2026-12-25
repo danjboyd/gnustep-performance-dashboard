@@ -301,7 +301,19 @@ button(NSView *view, NSString *title, NSRect rect, id target, SEL action)
 - (void) refresh: (id)sender
 {
   [_rows removeAllObjects]; [_inspector clear]; [_table reloadData];
-  if (_generations) [self showGeneration]; else [self compare];
+  /* An analysis that runs out of memory raises; say so here instead of
+     taking the app down.  */
+  @try
+    {
+      if (_generations) [self showGeneration]; else [self compare];
+    }
+  @catch (NSException *e)
+    {
+      if (![[e name] isEqual: NSMallocException])
+        @throw;
+      [_rows removeAllObjects];
+      [_status setStringValue: [NSString stringWithFormat: @"Out of memory: %@", [e reason]]];
+    }
   [_table reloadData];
 }
 

@@ -895,8 +895,20 @@ run_title(GSPRunSetRun *run)
       table = [[GSPExporter csvTables] objectAtIndex: (NSUInteger)(idx - 4)];
     }
   NSError *error = nil;
-  NSData *d = [GSPExporter exportTrace: _trace process: _renderer.process format: format
-                                 table: table error: &error];
+  NSData *d = nil;
+  @try
+    {
+      d = [GSPExporter exportTrace: _trace process: _renderer.process format: format
+                             table: table error: &error];
+    }
+  @catch (NSException *e)
+    {
+      /* An analysis ran out of memory: report it as a failed export.  */
+      if (![[e name] isEqual: NSMallocException])
+        @throw;
+      error = [NSError errorWithDomain: NSPOSIXErrorDomain code: ENOMEM
+        userInfo: @{NSLocalizedDescriptionKey: [NSString stringWithFormat: @"Out of memory: %@", [e reason]]}];
+    }
   if (d == nil || ![d writeToFile: [panel filename] atomically: YES])
     NSRunAlertPanel(@"Export Failed", @"%@", @"OK", nil, nil,
                     error ? [error localizedDescription] : @"Cannot write the file.");

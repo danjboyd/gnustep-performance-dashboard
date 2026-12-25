@@ -3286,16 +3286,18 @@ main(int argc, const char **argv)
         }
       if ([cmd isEqual: @"record"])
         return cmd_record(args);
-      if ([cmd isEqual: @"bench"])
-        return cmd_bench(args);
       if ([cmd isEqual: @"info"])
         return cmd_info(args);
       /* An analysis that runs out of memory raises NSMallocException.  */
-      if ([cmd isEqual: @"report"] || [cmd isEqual: @"export"])
+      if ([cmd isEqual: @"report"] || [cmd isEqual: @"export"] || [cmd isEqual: @"diff"]
+          || [cmd isEqual: @"bench"])
         {
           @try
             {
-              return [cmd isEqual: @"report"] ? cmd_report(args) : cmd_export(args);
+              if ([cmd isEqual: @"report"]) return cmd_report(args);
+              if ([cmd isEqual: @"export"]) return cmd_export(args);
+              if ([cmd isEqual: @"diff"]) return cmd_diff(args);
+              return cmd_bench(args);
             }
           @catch (NSException *e)
             {
@@ -3311,8 +3313,6 @@ main(int argc, const char **argv)
         return cmd_list(args);
       if ([cmd isEqual: @"env"])
         return cmd_env(args);
-      if ([cmd isEqual: @"diff"])
-        return cmd_diff(args);
       if ([cmd isEqual: @"install-helper"])
         return cmd_install_helper(args);
       if ([cmd isEqual: @"uninstall-helper"])
