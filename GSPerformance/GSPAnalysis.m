@@ -360,15 +360,80 @@ allocation_record(const GSPAllocationRecord *records, const compact_allocation *
   return [idx unsignedIntValue];
 }
 
-/* open-addressing map: address -> open record index */
-static addr_slot *
-slot_for(addr_slot *slots, uint64_t mask, uint64_t address)
+/* Open-addressing map from the address of each live block to its record.
+   It holds only live blocks: a free deletes its entry (backward shift, so
+   no tombstones), and the table doubles when half full.  A server's live
+   set is small next to its event count, so the table stays in cache
+   instead of spanning gigabytes.  */
+typedef struct addr_map
 {
-  uint64_t h = address * 0x9E3779B97F4A7C15ull;
-  uint64_t i = (h >> 17) & mask;
-  while (slots[i].used && slots[i].address != address)
-    i = (i + 1) & mask;
-  return &slots[i];
+  addr_slot *slots;
+  uint64_t mask;
+  uint64_t used;
+} addr_map;
+
+static inline uint64_t
+addr_home(uint64_t address, uint64_t mask)
+{
+  return ((address * 0x9E3779B97F4A7C15ull) >> 17) & mask;
+}
+
+static addr_slot *
+slot_for(const addr_map *m, uint64_t address)
+{
+  uint64_t i = addr_home(address, m->mask);
+  while (m->slots[i].used && m->slots[i].address != address)
+    i = (i + 1) & m->mask;
+  return &m->slots[i];
+}
+
+static BOOL
+addr_map_grow(addr_map *m)
+{
+  uint64_t cap = (m->mask + 1) * 2;
+  addr_slot *slots = calloc(cap, sizeof(addr_slot));
+  if (slots == NULL)
+    return NO;
+  for (uint64_t i = 0; i <= m->mask; i++)
+    if (m->slots[i].used)
+      {
+        uint64_t j = addr_home(m->slots[i].address, cap - 1);
+        while (slots[j].used)
+          j = (j + 1) & (cap - 1);
+        slots[j] = m->slots[i];
+      }
+  free(m->slots);
+  m->slots = slots;
+  m->mask = cap - 1;
+  return YES;
+}
+
+/* Delete an occupied slot, moving later entries of its probe run back so
+   every remaining entry stays reachable from its home slot.  */
+static void
+addr_map_erase(addr_map *m, addr_slot *sl)
+{
+  uint64_t i = (uint64_t)(sl - m->slots), j = i;
+  for (;;)
+    {
+      m->slots[i].used = 0;
+      for (;;)
+        {
+          j = (j + 1) & m->mask;
+          if (!m->slots[j].used)
+            {
+              m->used--;
+              return;
+            }
+          uint64_t k = addr_home(m->slots[j].address, m->mask);
+          /* Leave j alone if its home lies cyclically in (i, j].  */
+          if (i <= j ? (i < k && k <= j) : (i < k || k <= j))
+            continue;
+          break;
+        }
+      m->slots[i] = m->slots[j];
+      i = j;
+    }
 }
 
 - (instancetype) initWithProcess: (GSPProcess *)process
@@ -385,12 +450,7 @@ slot_for(addr_slot *slots, uint64_t mask, uint64_t address)
   BOOL compactable = process.finishedCleanly && ne <= UINT32_MAX;
   const GSPTagEvent *tags = process.tagEvents;
   NSUInteger nt = process.tagEventCount;
-  uint64_t cap = 1024;
-  while (cap < ne * 2 + 16)
-    cap *= 2;
-  /* Deleted entries are marked used with record UINT32_MAX (tombstone). */
-  addr_slot *slots = calloc(cap, sizeof(addr_slot));
-  uint64_t mask = cap - 1;
+  addr_map map = { calloc(4096, sizeof(addr_slot)), 4095, 0 };
   uint64_t live = 0;
   NSUInteger ti = 0;
 
@@ -418,10 +478,10 @@ slot_for(addr_slot *slots, uint64_t mask, uint64_t address)
           /* The tag names the object; libobjc2 allocates it with a
              refcount word in front, so the block may start 8 bytes
              earlier.  */
-          addr_slot *sl = slot_for(slots, mask, tags[ti].address);
-          if (!(sl->used && sl->record != UINT32_MAX))
-            sl = slot_for(slots, mask, tags[ti].address - sizeof(intptr_t));
-          if (sl->used && sl->record != UINT32_MAX)
+          addr_slot *sl = slot_for(&map, tags[ti].address);
+          if (!sl->used)
+            sl = slot_for(&map, tags[ti].address - sizeof(intptr_t));
+          if (sl->used)
             {
               uint32_t id = tags[ti].className;
               uint64_t h = id & (CATEGORY_CACHE - 1);
@@ -449,13 +509,13 @@ slot_for(addr_slot *slots, uint64_t mask, uint64_t address)
       uint64_t closing = e->isFree ? e->address : e->oldAddress;
       if (closing)
         {
-          addr_slot *sl = slot_for(slots, mask, closing);
-          if (sl->used && sl->record != UINT32_MAX)
+          addr_slot *sl = slot_for(&map, closing);
+          if (sl->used)
             {
               GSPAllocationRecord *r = &_records[sl->record];
               r->freeTime = e->time;
               live -= r->size;
-              sl->record = UINT32_MAX;
+              addr_map_erase(&map, sl);
             }
         }
       if (!e->isFree)
@@ -479,16 +539,28 @@ slot_for(addr_slot *slots, uint64_t mask, uint64_t address)
               bySize[h].used = 1;
             }
           r->reserved = compactable ? (uint32_t)i : 0;
-          addr_slot *sl = slot_for(slots, mask, e->address);
-          if (sl->used && sl->record != UINT32_MAX)
+          addr_slot *sl = slot_for(&map, e->address);
+          if (sl->used)
             {
               /* allocated again without a recorded free: close the old one */
               _records[sl->record].freeTime = e->time;
               live -= _records[sl->record].size;
             }
-          sl->used = 1;
-          sl->address = e->address;
-          sl->record = (uint32_t)_count;
+          else if ((map.used + 1) * 2 > map.mask + 1)
+            {
+              if (addr_map_grow(&map))
+                sl = slot_for(&map, e->address);
+              else if (map.used + 1 > map.mask)
+                sl = NULL;      /* out of memory and full: leave it untracked */
+            }
+          if (sl)
+            {
+              if (!sl->used)
+                map.used++;
+              sl->used = 1;
+              sl->address = e->address;
+              sl->record = (uint32_t)_count;
+            }
           _count++;
           live += e->size;
           if (live > _peak)
@@ -497,7 +569,7 @@ slot_for(addr_slot *slots, uint64_t mask, uint64_t address)
     }
   free(bySize);
   free(byClass);
-  free(slots);
+  free(map.slots);
   if (compactable && _count)
     {
       _compact = malloc(_count * sizeof(compact_allocation));

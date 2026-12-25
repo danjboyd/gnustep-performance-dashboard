@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Allocation views on a large trace are ready sooner. The address map behind
+  every allocation analysis now holds only the blocks that are still alive,
+  and grows as needed. Before, it was sized for every event in the trace
+  and kept freed entries, which made it about 2 GB for a server trace. On
+  a 2.7 GB trace with 47.9 million allocation events, building the analysis
+  went from 2.1–2.6 s to 0.9–1.0 s once the trace was in memory. The
+  results are unchanged.
+
 - In a narrow trace window (a 1024-pixel screen, say), the call tree's
   Filter symbols field no longer covers the thread menu. It now starts
   after the menu and gets narrower, and it hides when there is no room

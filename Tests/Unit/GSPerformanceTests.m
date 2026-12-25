@@ -410,6 +410,56 @@ top_rows(GSPCallTree *tree)
     XCTAssertTrue(events[j - 1].time <= events[j].time);
 }
 
+- (void) testAllocationAnalysisMatchesItsLiveBlocksThroughGrowthAndDeletes
+{
+  /* Enough live blocks to grow the address map several times, freed in a
+     scrambled order so deletions shift probe runs, including across the
+     end of the table, and addresses reused after their free.  */
+  TraceBuilder *b = named_builder();
+  enum { POOL = 30000 };
+  uint64_t *addr = calloc(POOL, sizeof(uint64_t));
+  NSInteger *open = calloc(POOL, sizeof(NSInteger));   /* record index or -1 */
+  NSMutableArray *expectFree = [NSMutableArray array]; /* per record */
+  NSMutableArray *sizes = [NSMutableArray array];
+  uint64_t live = 0, peak = 0, t = b.start, seed = 12345;
+  for (NSUInteger k = 0; k < POOL; k++) { addr[k] = 0x10000000ull + k * 48; open[k] = -1; }
+  for (NSUInteger step = 0; step < 200000; step++)
+    {
+      seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+      NSUInteger k = (NSUInteger)((seed >> 33) % POOL);
+      t += 1000;
+      if (open[k] < 0)
+        {
+          uint64_t size = 16 + ((seed >> 20) & 255);
+          [b allocAt: t address: addr[k] size: size stack: 0];
+          open[k] = (NSInteger)[sizes count];
+          [sizes addObject: @(size)];
+          [expectFree addObject: @0];
+          live += size; if (live > peak) peak = live;
+        }
+      else if (((seed >> 12) & 3) != 0 || step > 150000)
+        {
+          [b freeAt: t address: addr[k]];
+          expectFree[open[k]] = @(t);
+          live -= [sizes[open[k]] unsignedLongLongValue];
+          open[k] = -1;
+        }
+    }
+  [b end: t + MS];
+  GSPTrace *trace = [self traceFrom: b name: @"allocation-map-deletes" instruments: nil];
+  GSPAllocationAnalysis *a = [[GSPAllocationAnalysis alloc] initWithProcess: trace.targetProcess];
+  XCTAssertEqual(a.recordCount, [sizes count]);
+  XCTAssertEqual(a.peakLiveBytes, peak);
+  NSUInteger wrong = 0;
+  for (NSUInteger r = 0; r < a.recordCount && r < [sizes count]; r++)
+    if (a.records[r].freeTime != [expectFree[r] unsignedLongLongValue]
+        || a.records[r].size != [sizes[r] unsignedLongLongValue])
+      wrong++;
+  XCTAssertEqual(wrong, (NSUInteger)0);
+  free(addr);
+  free(open);
+}
+
 - (void) testAllocationStacksResolveBeforeAndAfterTheirDefinitions
 {
   TraceBuilder *b = named_builder();
