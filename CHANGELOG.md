@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Allocation Generations drops the Allocated Bytes column in Surviving
+  Stacks and Surviving Allocations, where it was always empty. The space
+  goes to the call-site names. Categories keeps the column.
+
 - A long status line under a detail table now ends in an ellipsis instead
   of being cut off mid-word, and its tooltip shows the whole line.
 

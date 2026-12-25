@@ -159,11 +159,14 @@ int main(int argc, char **argv)
       check([[generation valueForKey: @"marks"] count] == 1, @"generation mark saved");
       NSTableView *table = [generation valueForKey: @"table"];
       check(table.numberOfRows == 3, @"generation category summary");
+      check(table.tableColumns.count == 4, @"generation categories keep their Allocated Bytes column");
       check([[[generation valueForKey: @"rows"][0] objectForKey: @"cells"][1] isEqual: @"64 Bytes"], @"survival measured after free");
       capture(generation, output, @"generations.png");
       checkLayout(generation, output, @"generations-layout");
       [[generation valueForKey: @"mode"] selectItemAtIndex: 1]; [generation refresh: nil];
       check(table.numberOfRows == 1, @"surviving stack counts leaf allocations once");
+      check(table.tableColumns.count == 3 && [table tableColumnWithIdentifier: @3] == nil,
+        @"surviving stacks have no empty Allocated Bytes column");
       [table selectRowIndexes: [NSIndexSet indexSetWithIndex: 0] byExtendingSelection: NO];
       capture(generation, output, @"generation-stacks.png");
       setText(generation, @"markTime", @"0.01"); [generation mark: nil];

@@ -392,7 +392,10 @@ button(NSView *view, NSString *title, NSRect rect, id target, SEL action)
   BOOL growth = [self showsGrowth];
   [_choice setEnabled: !growth]; [_observation setEnabled: !growth]; [_cycle setEnabled: growth];
   if (growth) { [self showGrowth]; return; }
-  [self columns: @[@"Category / Stack / Address", @"Surviving Bytes", @"Surviving Count", @"Allocated Bytes"]];
+  /* Only Categories has an allocated total; the stack and allocation
+     lists would show an empty column.  */
+  NSArray *columns = @[@"Category / Stack / Address", @"Surviving Bytes", @"Surviving Count"];
+  [self columns: _mode.indexOfSelectedItem == 0 ? [columns arrayByAddingObject: @"Allocated Bytes"] : columns];
   NSUInteger index = _choice.indexOfSelectedItem;
   GSPTime start = index ? [_marks[index - 1][@"time"] unsignedLongLongValue] + 1 : _process.startTime;
   GSPTime end = index < _marks.count ? [_marks[index][@"time"] unsignedLongLongValue] : _process.endTime;
@@ -412,7 +415,7 @@ button(NSView *view, NSString *title, NSRect rect, id target, SEL action)
         persistentOnly: YES options: GSPCallTreeInvert];
       for (GSPCallTreeNode *node in tree.root.children)
         [_rows addObject: @{ @"cells": @[node.name, [GSPAllocationAnalysis formatBytes: node.totalWeight],
-          @(node.sampleCount).stringValue, @""], @"stack": @(node.heaviestStack),
+          @(node.sampleCount).stringValue], @"stack": @(node.heaviestStack),
           @"detail": @"Surviving allocations grouped by leaf function. The inspector shows a representative allocation stack." }];
     }
   else
@@ -423,7 +426,7 @@ button(NSView *view, NSString *title, NSRect rect, id target, SEL action)
         if (_rows.count >= 50000) { *stop = YES; return; }
         const GSPAllocationRecord *r = &analysis.records[i];
         [_rows addObject: @{ @"cells": @[[NSString stringWithFormat: @"0x%llx %@", (unsigned long long)r->address, analysis.categoryNames[r->category]],
-          [GSPAllocationAnalysis formatBytes: r->size], @"1", @""], @"stack": @(r->stack),
+          [GSPAllocationAnalysis formatBytes: r->size], @"1"], @"stack": @(r->stack),
           @"detail": [NSString stringWithFormat: @"Allocated at %.6f s. Alive at %.6f s. %@",
             [_trace relativeTime: r->allocTime], [_trace relativeTime: observed],
             r->freeTime ? [NSString stringWithFormat: @"Freed at %.6f s.", [_trace relativeTime: r->freeTime]] : @"Not freed in this recording."] }];
