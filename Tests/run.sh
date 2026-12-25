@@ -482,6 +482,19 @@ if [ "$(uname -m)" = x86_64 ]; then
     --kind allocations >"$OUT/oom-diff.log" 2>&1
   check "diff --kind allocations out of memory: exit 1 with the out-of-memory message" \
     "[ $? = 1 ] && grep -q '^gstrace: out of memory: ' '$OUT/oom-diff.log'"
+  # Failures after the export is written: moving it into place fails, or
+  # raises; either way no file or partial file is left.
+  cc -shared -fPIC -fexceptions "$ROOT/Tests/fixtures/raise-in-hook.c" -o "$OUT/raise-in-hook.so" || exit 1
+  for mode in fail raise; do
+    rm -rf "$OUT/rename-$mode"; mkdir -p "$OUT/rename-$mode"
+    GSP_RENAME=$mode LD_PRELOAD="$OUT/raise-in-hook.so" "$GSTRACE" export "$OUT/alloc-tail.gstrace" \
+      --format csv --table allocations --output "$OUT/rename-$mode/allocations.csv" >"$OUT/rename-$mode.log" 2>&1
+    echo $? >"$OUT/rename-$mode.rc"
+  done
+  check "export whose move into place fails: exit 1, names the cause, leaves no file or partial file" \
+    "[ \$(cat '$OUT/rename-fail.rc') = 1 ] && grep -q '^gstrace: cannot write .*Invalid cross-device link' '$OUT/rename-fail.log' && [ -z \"\$(ls -A '$OUT/rename-fail')\" ]"
+  check "export that runs out of memory while moving into place: exit 1, says so, leaves no file or partial file" \
+    "[ \$(cat '$OUT/rename-raise.rc') = 1 ] && grep -q '^gstrace: out of memory: raised by the test in rename' '$OUT/rename-raise.log' && [ -z \"\$(ls -A '$OUT/rename-raise')\" ]"
   record merge-custom --instrument points-of-interest --launch "$OUT/alloc-tail"
   check "--instrument without --template records only the instruments named" \
     "'$GSTRACE' info '$OUT/merge-custom.gstrace' 2>/dev/null | grep -q '^Template: *Custom\$' && '$GSTRACE' info '$OUT/merge-custom.gstrace' 2>/dev/null | grep -iq '^instruments: points-of-interest\$'"

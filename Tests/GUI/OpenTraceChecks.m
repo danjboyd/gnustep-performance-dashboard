@@ -65,6 +65,11 @@ static NSInteger cancelPanel(id self, SEL cmd, id directory, id file, id types)
 { return NSCancelButton; }
 static id throwDuringOpen(id self, SEL cmd, id path, id completion)
 { [NSException raise: @"OpenTraceCheck" format: @"reader exception"]; return nil; }
+@interface PDInvestigationWindowController (OpenTraceChecks)
+- (void) refresh: (id)sender;
+@end
+static void throwDuringRefresh(id self, SEL cmd)
+{ [NSException raise: @"OpenTraceCheck" format: @"refresh exception"]; }
 
 static IMP originalRead;
 static NSCondition *readGate;
@@ -164,6 +169,31 @@ int main(int argc, const char **argv)
       method_setImplementation(read, originalRead);
       check(closedCompleted && !closed.isLoading,
         @"closed loading window does not publish the worker's completed model");
+      /* Investigation -refresh: catches out-of-memory exceptions and
+         rethrows the rest; a rethrown one reaches the outer handler intact
+         (with -fobjc-arc-exceptions, as the Dashboard is built).  */
+      {
+        GSPTrace *t = [GSPTrace traceWithPath: sample error: NULL];
+        PDInvestigationWindowController *inv = [[PDInvestigationWindowController alloc]
+          initWithTrace: t process: t.targetProcess generations: YES start: 0 end: 0];
+        Method show = class_getInstanceMethod([PDInvestigationWindowController class],
+          @selector(showGeneration));
+        IMP originalShow = method_setImplementation(show, (IMP)throwDuringRefresh);
+        NSString *reason = nil;
+        @autoreleasepool
+          {
+            @try { [inv refresh: nil]; }
+            @catch (NSException *exception)
+              {
+                if ([exception.name isEqual: @"OpenTraceCheck"])
+                  reason = [exception.reason copy];
+              }
+            @finally { method_setImplementation(show, originalShow); }
+          }
+        check(inv != nil && [reason isEqual: @"refresh exception"],
+          @"Investigation refresh rethrows an exception that is not out of memory, intact");
+        [inv close];
+      }
       /* Threads renamed after they started (-[NSThread setName:]) show
          under their new names in the thread menu (v0.1.11 rename records). */
       const char *renamed = getenv("PD_OPEN_TRACE_RENAMED");

@@ -10,7 +10,8 @@ private_tmp=$(mktemp -d /tmp/pd-open-trace.XXXXXX)
 export TMP="$private_tmp" DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
 # The app links the Trellis welcome window (TRELLIS_ROOT, as for make).
 TRELLIS_ROOT=${TRELLIS_ROOT:-$ROOT/out/gnustep-trellis}
-clang $(gnustep-config --objc-flags) -fobjc-arc -fblocks -Wno-protocol \
+# -fobjc-arc-exceptions as in Dashboard/GNUmakefile, so the catch paths match.
+clang $(gnustep-config --objc-flags) -fobjc-arc -fobjc-arc-exceptions -fblocks -Wno-protocol \
   -Wno-deprecated-declarations -DPD_ENABLE_SIGNPOSTS=1 -I. -IRuntime/include \
   -I"$TRELLIS_ROOT/Source/Engine" -I"$TRELLIS_ROOT/Source/View" \
   -Ithird_party/gnustep-packager-updater/objc/GPUpdaterCore/Headers \

@@ -309,8 +309,9 @@ static int rethrow_probe_deallocated;
 @end
 
 /* The pattern the Dashboard and gstrace use: catch, and rethrow what is
-   not ours.  Strong, this catch variable frees the exception under
-   -fobjc-arc-exceptions before the outer handler gets it.  */
+   not ours.  With a strong catch variable, clang 19 with libobjc2 2.3 and
+   gnustep-base 1.31 (-fobjc-arc-exceptions) was seen to free the exception
+   before the outer handler got it; __unsafe_unretained avoids that.  */
 static void
 rethrow_probe(void)
 {
@@ -1926,21 +1927,6 @@ rethrow_probe(void)
   XCTAssertEqual(end.from, b.start + 5 * MS);
 }
 
-/* The address map's allocator, replaceable by tests (GSPAnalysis.m).  */
-extern void *(*GSPAllocationAddressMapCalloc)(size_t count, size_t size);
-static unsigned map_calloc_allowed;
-static void *
-limited_map_calloc(size_t count, size_t size)
-{
-  if (map_calloc_allowed == 0)
-    return NULL;
-  map_calloc_allowed--;
-  return calloc(count, size);
-}
-
-/* When the address map can't get memory, the analysis raises instead of
-   leaving blocks untracked: an untracked block never sees its free, so
-   survival, peak and growth would be silently wrong.  */
 - (void) testRethrownExceptionSurvives
 {
   rethrow_probe_deallocated = 0;
@@ -1963,6 +1949,21 @@ limited_map_calloc(size_t count, size_t size)
   XCTAssertEqual(rethrow_probe_deallocated, 1, @"the exception is released once, after its handler");
 }
 
+/* The address map's allocator, replaceable by tests (GSPAnalysis.m).  */
+extern void *(*GSPAllocationAddressMapCalloc)(size_t count, size_t size);
+static unsigned map_calloc_allowed;
+static void *
+limited_map_calloc(size_t count, size_t size)
+{
+  if (map_calloc_allowed == 0)
+    return NULL;
+  map_calloc_allowed--;
+  return calloc(count, size);
+}
+
+/* When the address map can't get memory, the analysis raises instead of
+   leaving blocks untracked: an untracked block never sees its free, so
+   survival, peak and growth would be silently wrong.  */
 - (void) testAllocationAnalysisRaisesWhenItsAddressMapCannotGrow
 {
   TraceBuilder *b = named_builder();

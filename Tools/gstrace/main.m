@@ -2361,48 +2361,49 @@ cmd_export(NSArray *args)
       return 1;
     }
   export_partial_path = path;
-  BOOL ok = NO, wrote = NO;
+  BOOL ok = NO, closed = NO, committed = NO;
   @try
     {
       ok = write(f, &error);
-      wrote = YES;
+      int closeFailed = fclose(f);
+      int closeErrno = errno;
+      closed = YES;
+      if (closeFailed != 0 && ok)
+        {
+          ok = NO;
+          error = [NSError errorWithDomain: @"gstrace" code: 1 userInfo:
+            @{NSLocalizedDescriptionKey: [NSString stringWithFormat: @"cannot write %@: %s", output, strerror(closeErrno)]}];
+        }
+      if (ok)
+        {
+          NSString *moveFailure = commit_export_partial(path, output);
+          if (moveFailure == nil)
+            committed = YES;
+          else
+            {
+              ok = NO;
+              error = [NSError errorWithDomain: @"gstrace" code: 1 userInfo:
+                @{NSLocalizedDescriptionKey: [NSString stringWithFormat: @"cannot write %@: %@", output, moveFailure]}];
+            }
+        }
     }
   @finally
     {
-      /* An analysis ran out of memory (or worse): leave no partial file,
-         and let the exception go on to main, which reports it.  Not
-         @catch and @throw: under -fobjc-arc-exceptions the rethrown
-         object is released with the catch variable.  */
-      if (!wrote)
-        {
-          fclose(f);
-          export_partial_path = NULL;
-          export_unlink(path);
-          free(path);
-        }
+      /* Runs on every way out, including an exception (out of memory in an
+         analysis, or while building an error), which then goes on to main.
+         No Objective-C allocation here: it may be what just failed.  */
+      if (!closed)
+        fclose(f);
+      export_partial_path = NULL;
+      if (!committed)
+        export_unlink(path);
+      free(path);
     }
-  if (fclose(f) != 0 && ok)
-    {
-      ok = NO;
-      error = [NSError errorWithDomain: @"gstrace" code: 1 userInfo:
-        @{NSLocalizedDescriptionKey: [NSString stringWithFormat: @"cannot write %@: %s", output, strerror(errno)]}];
-    }
-  NSString *moveFailure = ok ? commit_export_partial(path, output) : nil;
-  if (moveFailure != nil)
-    {
-      ok = NO;
-      error = [NSError errorWithDomain: @"gstrace" code: 1 userInfo:
-        @{NSLocalizedDescriptionKey: [NSString stringWithFormat: @"cannot write %@: %@", output, moveFailure]}];
-    }
-  export_partial_path = NULL;
   if (!ok)
     {
-      export_unlink(path);
-      free(path);
       err([error localizedDescription]);
       return 1;
     }
-  free(path);
   return 0;
 }
 
@@ -3304,9 +3305,11 @@ main(int argc, const char **argv)
               if ([cmd isEqual: @"diff"]) return cmd_diff(args);
               return cmd_bench(args);
             }
-          /* __unsafe_unretained: this catch rethrows, and with -fobjc-arc-exceptions
-             a strong catch variable frees the exception before the next handler
-             sees it (see GSPerformanceTests testRethrownExceptionSurvives).  */
+          /* __unsafe_unretained works around an observed failure, not an ARC rule:
+             with clang 19, libobjc2 2.3 and gnustep-base 1.31, a strong catch
+             variable that is rethrown frees an NSObject-derived exception before
+             the next handler gets it (GSPerformanceTests
+             testRethrownExceptionSurvives).  */
           @catch (__unsafe_unretained NSException *e)
             {
               if (![[e name] isEqual: NSMallocException])

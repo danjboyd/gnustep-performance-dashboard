@@ -300,9 +300,11 @@ termination_signal(int sig)
                             [error localizedDescription] ?: path);
         }];
     }
-  /* __unsafe_unretained: this catch rethrows, and with -fobjc-arc-exceptions
-     a strong catch variable frees the exception before the next handler
-     sees it (see GSPerformanceTests testRethrownExceptionSurvives).  */
+  /* __unsafe_unretained works around an observed failure, not an ARC rule:
+     with clang 19, libobjc2 2.3 and gnustep-base 1.31, a strong catch
+     variable that is rethrown frees an NSObject-derived exception before
+     the next handler gets it (GSPerformanceTests
+     testRethrownExceptionSurvives).  */
   @catch (__unsafe_unretained NSException *exception)
     {
 #if PD_ENABLE_SIGNPOSTS
