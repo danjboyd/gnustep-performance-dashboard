@@ -1772,6 +1772,88 @@ top_rows(GSPCallTree *tree)
   XCTAssertEqualObjects(GSPFormatSignedBytes(0), @"0 Bytes");
 }
 
+/* growth --within: what the requests' own work keeps.  Five Request
+   intervals on the main thread; the window runs from the end of the first
+   to the end of the last, so four are measured.  Each request keeps 1 KiB
+   (helper).  Request 2 also hands 2 KiB to a writer that frees it after the
+   request ends.  Request 3 fans 4 KiB out to a worker thread.  Between
+   requests, 512 bytes are kept, and a block from before the window is
+   freed inside it.  */
+- (void) testGrowthWithinCountsWhatTheIntervalsKeep
+{
+  TraceBuilder *b = named_builder();
+  [b thread: 4243 name: "worker" main: NO at: b.start];
+  uint64_t keep[] = { A_HELPER + 0x10, A_RUN + 0x10, A_MAIN + 0x10 };
+  uint64_t scratch[] = { A_COMPUTE + 0x10, A_RUN + 0x10, A_MAIN + 0x10 };
+  [b stack: 1 frames: keep count: 3];
+  [b stack: 2 frames: scratch count: 3];
+  [b string: 1 value: "Request"]; [b string: 2 value: "PointsOfInterest"];
+  [b allocAt: b.start + MS / 2 address: 0x900000 size: 8192 stack: 2];
+  for (uint64_t k = 0; k < 5; k++)
+    {
+      uint64_t t0 = b.start + 10 * k * MS;
+      [b signpostAt: t0 + MS kind: GSP_SIGNPOST_BEGIN spid: k + 1 name: 1 category: 2 message: "/json"];
+      [b allocAt: t0 + 2 * MS address: 0x100000 + k * 0x1000 size: 1024 stack: 1];
+      if (k == 2)
+        [b allocAt: t0 + 3 * MS address: 0x200000 size: 2048 stack: 2];
+      if (k == 3)
+        [b allocAt: t0 + 3 * MS address: 0x300000 size: 4096 stack: 1 tid: 4243];
+      [b signpostAt: t0 + 9 * MS kind: GSP_SIGNPOST_END spid: k + 1 name: 1 category: 2 message: "/json"];
+    }
+  [b freeAt: b.start + 32 * MS address: 0x200000];   /* after request 2 ends at 29 ms */
+  [b allocAt: b.start + 20 * MS + MS / 2 address: 0x400000 size: 512 stack: 2];   /* between requests */
+  [b freeAt: b.start + 35 * MS address: 0x900000];
+  [b end: b.start + 60 * MS];
+  GSPTrace *t = [self traceFrom: b name: @"growth-within" instruments: nil];
+  GSPProcess *p = t.targetProcess;
+  GSPAllocationAnalysis *a = [[GSPAllocationAnalysis alloc] initWithProcess: p];
+
+  /* 1, 3, 4: live at the window end, on the begin thread, inside a request. */
+  GSPGrowthAnalysis *w = [[GSPGrowthAnalysis alloc] initWithAllocations: a process: p
+    withinInterval: @"Request" message: @"/json" skip: 0 keptAtIntervalEnd: NO];
+  XCTAssertEqual(w.cycles, (NSUInteger)4);
+  XCTAssertEqual(w.from, b.start + 9 * MS);
+  XCTAssertEqual(w.to, b.start + 49 * MS);
+  XCTAssertEqual(w.keptBytes, (uint64_t)4 * 1024);
+  XCTAssertEqual(w.netCount, (int64_t)4);
+  XCTAssertEqual(w.sites.count, (NSUInteger)1);
+  XCTAssertEqualObjects([w.sites.firstObject name], @"helper");
+  XCTAssertEqual(w.keepingIntervals, (NSUInteger)4);
+  /* 7: the worker's 4 KiB is the request's doing but not its thread's, so
+     it counts as outside, with the 512 bytes kept between requests.  */
+  XCTAssertEqual(w.outsideBytes, (uint64_t)4096 + 512);
+  XCTAssertEqual(w.releasedBytes, (uint64_t)8192);
+  /* Every measured interval ends in the window's last second.  */
+  XCTAssertEqual(w.tailIntervals, (NSUInteger)4);
+
+  /* 6: kept + outside - releases is the --cycle net over the same window. */
+  NSArray *ends = [GSPGrowthAnalysis cycleEndsInProcess: p name: @"Request" message: @"/json"];
+  GSPGrowthAnalysis *cycle = [[GSPGrowthAnalysis alloc] initWithAllocations: a process: p
+    from: [ends[0] unsignedLongLongValue] to: [[ends lastObject] unsignedLongLongValue] cycles: ends.count - 1];
+  XCTAssertEqual(cycle.netBytes, (int64_t)4 * 1024 + 4096 + 512 - 8192);
+  XCTAssertEqual(w.cycleNetBytes, cycle.netBytes);
+  XCTAssertEqual((int64_t)w.keptBytes + (int64_t)w.outsideBytes - (int64_t)w.releasedBytes, cycle.netBytes);
+
+  /* 2: at its own interval's end, request 2's handed-off 2 KiB still counts. */
+  GSPGrowthAnalysis *own = [[GSPGrowthAnalysis alloc] initWithAllocations: a process: p
+    withinInterval: @"Request" message: @"/json" skip: 0 keptAtIntervalEnd: YES];
+  XCTAssertEqual(own.keptBytes, (uint64_t)4 * 1024 + 2048);
+  XCTAssertEqual(own.sites.count, (NSUInteger)2);
+
+  /* 5: --skip 1 starts the window at the end of the second request. */
+  GSPGrowthAnalysis *skipped = [[GSPGrowthAnalysis alloc] initWithAllocations: a process: p
+    withinInterval: @"Request" message: @"/json" skip: 1 keptAtIntervalEnd: NO];
+  XCTAssertEqual(skipped.cycles, (NSUInteger)3);
+  XCTAssertEqual(skipped.keptBytes, (uint64_t)3 * 1024);
+  XCTAssertEqual(skipped.tailIntervals, (NSUInteger)3);
+
+  /* Too few intervals measure nothing.  */
+  GSPGrowthAnalysis *none = [[GSPGrowthAnalysis alloc] initWithAllocations: a process: p
+    withinInterval: @"Request" message: @"/json" skip: 4 keptAtIntervalEnd: NO];
+  XCTAssertEqual(none.cycles, (NSUInteger)0);
+  XCTAssertEqual(none.sites.count, (NSUInteger)0);
+}
+
 - (void) testCPUSampleSummaryNamesMissedTimerTicks
 {
   XCTAssertEqualObjects(GSPFormatCPUSampleSummary(0.131, 131, 131),

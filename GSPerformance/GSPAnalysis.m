@@ -873,17 +873,12 @@ GSPFormatSignedBytes(int64_t bytes)
   return repeated;
 }
 
-- (instancetype) initWithAllocations: (GSPAllocationAnalysis *)allocations
-                             process: (GSPProcess *)process
-                                from: (GSPTime)from to: (GSPTime)to
-                              cycles: (NSUInteger)cycles
+/* A call site per stack, named by its first non-system frame; stacks that
+   share that name share the site.  */
+static GSPGrowthSite *(^growth_site_finder(GSPProcess *process, NSMutableDictionary *byName))(uint32_t)
 {
-  if (!(self = [super init]))
-    return nil;
-  _from = from; _to = to; _cycles = cycles;
   NSMutableDictionary *byStack = [NSMutableDictionary dictionary];  /* stack -> site */
-  NSMutableDictionary *byName = [NSMutableDictionary dictionary];   /* name -> site */
-  GSPGrowthSite *(^siteFor)(uint32_t) = ^GSPGrowthSite *(uint32_t stack) {
+  return ^GSPGrowthSite *(uint32_t stack) {
     NSNumber *key = [NSNumber numberWithUnsignedInt: stack];
     GSPGrowthSite *site = byStack[key];
     if (site)
@@ -905,6 +900,32 @@ GSPFormatSignedBytes(int64_t bytes)
     byStack[key] = site;
     return site;
   };
+}
+
+static NSArray *
+growth_sites_sorted(NSDictionary *byName)
+{
+  NSMutableArray *sites = [NSMutableArray array];
+  for (GSPGrowthSite *site in [byName allValues])
+    if (site.netBytes != 0 || site.netCount != 0)
+      [sites addObject: site];
+  [sites sortUsingComparator: ^NSComparisonResult(GSPGrowthSite *a, GSPGrowthSite *b) {
+    if (a.netBytes != b.netBytes) return a.netBytes > b.netBytes ? NSOrderedAscending : NSOrderedDescending;
+    return [a.name compare: b.name];
+  }];
+  return sites;
+}
+
+- (instancetype) initWithAllocations: (GSPAllocationAnalysis *)allocations
+                             process: (GSPProcess *)process
+                                from: (GSPTime)from to: (GSPTime)to
+                              cycles: (NSUInteger)cycles
+{
+  if (!(self = [super init]))
+    return nil;
+  _from = from; _to = to; _cycles = cycles;
+  NSMutableDictionary *byName = [NSMutableDictionary dictionary];   /* name -> site */
+  GSPGrowthSite *(^siteFor)(uint32_t) = growth_site_finder(process, byName);
   const GSPAllocationRecord *records = allocations.records;
   NSUInteger count = allocations.recordCount;
   if (to > from)
@@ -926,15 +947,128 @@ GSPFormatSignedBytes(int64_t bytes)
           }
       }
   _netBytes = (int64_t)_keptBytes - (int64_t)_releasedBytes;
-  NSMutableArray *sites = [NSMutableArray array];
-  for (GSPGrowthSite *site in [byName allValues])
-    if (site.netBytes != 0 || site.netCount != 0)
-      [sites addObject: site];
-  [sites sortUsingComparator: ^NSComparisonResult(GSPGrowthSite *a, GSPGrowthSite *b) {
-    if (a.netBytes != b.netBytes) return a.netBytes > b.netBytes ? NSOrderedAscending : NSOrderedDescending;
-    return [a.name compare: b.name];
-  }];
-  _sites = sites;
+  _cycleNetBytes = _netBytes;
+  _sites = growth_sites_sorted(byName);
+  return self;
+}
+
+/* One thread's measured intervals, merged where they overlap.  */
+typedef struct growth_window { GSPTime start, end; uint64_t kept; } growth_window;
+
+static int
+compare_growth_window(const void *a, const void *b)
+{
+  GSPTime x = ((const growth_window *)a)->start, y = ((const growth_window *)b)->start;
+  return x < y ? -1 : x > y;
+}
+
+- (instancetype) initWithAllocations: (GSPAllocationAnalysis *)allocations
+                             process: (GSPProcess *)process
+                      withinInterval: (NSString *)name message: (NSString *)message
+                                skip: (NSUInteger)skip
+                   keptAtIntervalEnd: (BOOL)keptAtIntervalEnd
+{
+  if (!(self = [super init]))
+    return nil;
+  NSArray *ends = [GSPGrowthAnalysis cycleEndsInProcess: process name: name message: message];
+  if ([ends count] < skip + 2)
+    {
+      _sites = @[];
+      return self;
+    }
+  GSPTime from = [ends[skip] unsignedLongLongValue], to = [[ends lastObject] unsignedLongLongValue];
+  _from = from; _to = to;
+  NSMutableDictionary *byThread = [NSMutableDictionary dictionary];   /* tid -> growth_window[] */
+  NSMutableArray *measuredEnds = [NSMutableArray array];
+  for (GSPSignpost *post in process.signposts)
+    {
+      if (post.isEvent || post.isOpen || ![post.name isEqual: name])
+        continue;
+      NSString *text = post.beginMessage.length ? post.beginMessage : post.endMessage;
+      if (message && ![(text ?: @"") isEqual: message])
+        continue;
+      if (post.beginTime < from || post.endTime > to || post.endTime <= post.beginTime)
+        continue;
+      growth_window w = { post.beginTime, post.endTime, 0 };
+      NSMutableData *d = byThread[@(post.tid)];
+      if (!d) { d = [NSMutableData data]; byThread[@(post.tid)] = d; }
+      [d appendBytes: &w length: sizeof(w)];
+      [measuredEnds addObject: @(post.endTime)];
+    }
+  _cycles = [measuredEnds count];
+  for (NSMutableData *d in [byThread allValues])
+    {
+      growth_window *w = d.mutableBytes;
+      NSUInteger n = d.length / sizeof(*w), m = 0;
+      qsort(w, n, sizeof(*w), compare_growth_window);
+      for (NSUInteger i = 0; i < n; i++)
+        if (m && w[i].start < w[m - 1].end) w[m - 1].end = MAX(w[m - 1].end, w[i].end);
+        else w[m++] = w[i];
+      [d setLength: m * sizeof(*w)];
+    }
+  /* Intervals that end in the window's last second, or its last two.  */
+  NSUInteger late = 0;
+  for (NSNumber *end in measuredEnds)
+    if ([end unsignedLongLongValue] + 1000000000ull > to)
+      late++;
+  _tailIntervals = MAX(late, MIN((NSUInteger)2, _cycles));
+
+  NSMutableDictionary *byName = [NSMutableDictionary dictionary];
+  GSPGrowthSite *(^siteFor)(uint32_t) = growth_site_finder(process, byName);
+  const GSPAllocationRecord *records = allocations.records;
+  NSUInteger count = allocations.recordCount;
+  uint64_t windowKept = 0;
+  for (NSUInteger i = 0; i < count; i++)
+    {
+      const GSPAllocationRecord *r = &records[i];
+      if (r->allocTime <= from && r->freeTime > from && r->freeTime <= to)
+        {
+          _releasedBytes += r->size;
+          continue;
+        }
+      if (r->allocTime <= from || r->allocTime > to)
+        continue;
+      growth_window *in = NULL;
+      NSMutableData *d = byThread[@(r->tid)];
+      if (d)
+        {
+          growth_window *w = d.mutableBytes;
+          NSUInteger lo = 0, hi = d.length / sizeof(*w);
+          while (lo < hi)
+            {
+              NSUInteger mid = lo + (hi - lo) / 2;
+              if (w[mid].start <= r->allocTime) lo = mid + 1; else hi = mid;
+            }
+          if (lo && r->allocTime < w[lo - 1].end)
+            in = &w[lo - 1];
+        }
+      BOOL aliveAtTo = r->freeTime == 0 || r->freeTime > to;
+      if (aliveAtTo)
+        windowKept += r->size;
+      if (in)
+        {
+          BOOL kept = keptAtIntervalEnd ? (r->freeTime == 0 || r->freeTime > in->end) : aliveAtTo;
+          if (kept)
+            {
+              [siteFor(r->stack) keep: r];
+              _keptBytes += r->size;
+              _netCount++;
+              in->kept += r->size;
+            }
+        }
+      else if (aliveAtTo)
+        _outsideBytes += r->size;
+    }
+  for (NSData *d in [byThread allValues])
+    {
+      const growth_window *w = d.bytes;
+      for (NSUInteger k = 0; k < d.length / sizeof(*w); k++)
+        if (w[k].kept)
+          _keepingIntervals++;
+    }
+  _netBytes = (int64_t)_keptBytes;
+  _cycleNetBytes = (int64_t)windowKept - (int64_t)_releasedBytes;
+  _sites = growth_sites_sorted(byName);
   return self;
 }
 

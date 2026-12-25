@@ -179,8 +179,13 @@
 
 - (void) allocAt: (uint64_t)t address: (uint64_t)a size: (uint64_t)size stack: (uint32_t)stack
 {
+  [self allocAt: t address: a size: size stack: stack tid: (uint32_t)_pid];
+}
+
+- (void) allocAt: (uint64_t)t address: (uint64_t)a size: (uint64_t)size stack: (uint32_t)stack tid: (uint32_t)tid
+{
   gsp_alloc_payload p = { a, size, stack, 0, 0 };
-  [self record: GSP_REC_ALLOC aux: 0 time: t tid: (uint32_t)_pid
+  [self record: GSP_REC_ALLOC aux: 0 time: t tid: tid
              a: &p alen: sizeof(p) b: NULL blen: 0];
 }
 

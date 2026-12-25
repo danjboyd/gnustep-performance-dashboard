@@ -863,6 +863,21 @@ text = open(sys.argv[1]).read()
 row = re.search(r\"^\s*\+\S+ \S+\s+\+([0-9.]+) KiB\s+\+\d+\s+(\S+)\s*$\", text, re.M)
 sys.exit(0 if row and row.group(2) == \"cache_list_page\" and 200 <= float(row.group(1)) <= 245 else 1)
 ' '$OUT/httpish-growth-cycles.txt'"
+# growth --within: the same window, only what the requests themselves keep.
+# The reconciliation line's --cycle net is the --cycle report's net.
+"$GSTRACE" report "$OUT/httpish-growth.gstrace" growth --within Request --message /json --limit 3 \
+  >"$OUT/httpish-growth-within.txt" 2>&1
+check "growth --within Request --message /json: cache_list_page keeps about 240 KiB per request; net ties to --cycle" "python3 -c '
+import re, sys
+text, cycles = open(sys.argv[1]).read(), open(sys.argv[2]).read()
+row = re.search(r\"^\s*\S+ \S+\s+([0-9.]+) KiB\s+\d+\s+(\S+)\s*$\", text, re.M)
+net = re.search(r\"--cycle net: (\S+ \S+)\", text)
+cycle_net = re.search(r\"^Net live heap: (\S+ \S+) \", cycles, re.M)
+sys.exit(0 if row and row.group(2) == \"cache_list_page\" and 200 <= float(row.group(1)) <= 245
+         and net and cycle_net and net.group(1) == cycle_net.group(1) else 1)
+' '$OUT/httpish-growth-within.txt' '$OUT/httpish-growth-cycles.txt'"
+"$GSTRACE" report "$OUT/httpish-growth.gstrace" growth --within Request --kept-at end --cycle Request >/dev/null 2>&1
+check "growth with both --within and --cycle is a usage error" "[ $? = 2 ]"
 
 # --within: restrict call trees to time inside matching intervals on the
 # same thread.  "Where do /db requests wait" is the shared NSLock under

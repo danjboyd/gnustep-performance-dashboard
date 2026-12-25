@@ -145,6 +145,31 @@ typedef struct GSPAllocationRecord
                          message: (NSString *)message;
 /* The interval names that occur at least twice, closed, most frequent first. */
 + (NSArray *) cycleNamesInProcess: (GSPProcess *)process;
+/* Growth kept by the work inside the intervals.  The window is the one
+   -cycleEndsInProcess: gives --cycle: from the end of interval skip+1 to
+   the end of the last.  A measured interval is a closed one named `name`
+   (with `message`, when given) that begins at or after the window start.
+   A block counts when it was allocated inside a measured interval, on that
+   interval's begin thread, and is still live at the window end, or with
+   keptAtIntervalEnd, at the end of its own interval.  Blocks that the
+   intervals' work allocates on other threads count as outside.  Frees of
+   blocks allocated before the window are not the intervals' growth; they
+   go in releasedBytes, so keptBytes + outsideBytes - releasedBytes equals
+   the --cycle net (window-end mode).  `cycles` is the number of measured
+   intervals; it is 0 when there are fewer than skip + 2 closed intervals. */
+- (instancetype) initWithAllocations: (GSPAllocationAnalysis *)allocations
+                             process: (GSPProcess *)process
+                      withinInterval: (NSString *)name message: (NSString *)message
+                                skip: (NSUInteger)skip
+                   keptAtIntervalEnd: (BOOL)keptAtIntervalEnd;
+/* --within only: the bytes kept in the window outside the measured
+   intervals (other threads included), how many intervals kept anything,
+   and how many ended in the window's last second or are its last two,
+   whichever is more: they may be over-counted, since a block they hand off
+   may not have been freed yet.  cycleNetBytes is the --cycle net.  */
+@property (nonatomic, readonly) uint64_t outsideBytes;
+@property (nonatomic, readonly) NSUInteger keepingIntervals, tailIntervals;
+@property (nonatomic, readonly) int64_t cycleNetBytes;
 @property (nonatomic, readonly) GSPTime from, to;
 @property (nonatomic, readonly) NSUInteger cycles;
 @property (nonatomic, readonly) NSArray *sites;   /* netBytes descending */

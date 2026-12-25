@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `gstrace report growth --within <interval>` shows what the intervals'
+  own work keeps, over the same window as --cycle: blocks allocated inside
+  each interval, on its begin thread, still live at the window end
+  (`--kept-at interval`: at the end of their own interval). It also prints
+  how many intervals are near the end of the window and may be
+  over-counted, and a line that ties the result to the --cycle net.
+
 - `gstrace record --template T --instrument I` now records the template's
   instruments plus I. Before, --instrument silently replaced the
   template's instruments, so `--template Allocations --instrument

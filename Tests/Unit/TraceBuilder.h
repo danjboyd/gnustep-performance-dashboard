@@ -27,6 +27,7 @@
 - (void) allocatorFallbackStream;   /* GSP_STREAM_ALLOCATOR_FALLBACK */
 - (void) leafCallerStream;          /* GSP_STREAM_LR_CALLER */
 - (void) allocAt: (uint64_t)t address: (uint64_t)a size: (uint64_t)size stack: (uint32_t)stack;
+- (void) allocAt: (uint64_t)t address: (uint64_t)a size: (uint64_t)size stack: (uint32_t)stack tid: (uint32_t)tid;
 - (void) freeAt: (uint64_t)t address: (uint64_t)a;
 - (void) tagAt: (uint64_t)t address: (uint64_t)a classString: (uint32_t)sid;
 - (void) signpostAt: (uint64_t)t kind: (uint32_t)kind spid: (uint64_t)spid
