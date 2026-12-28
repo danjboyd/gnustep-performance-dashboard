@@ -2259,6 +2259,394 @@ probing_grow_realloc(void *ptr, size_t size)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* A read that fails part way poisons the model (v0.1.19 R2)           */
+
+/* The table each growth is for (GSPTrace.m).  */
+extern const char *GSPTraceGrowingTable;
+static const char *fail_table;   /* growth of this table fails */
+static unsigned fail_table_hits;
+static void *
+table_failing_realloc(void *ptr, size_t size)
+{
+  if (fail_table != NULL && GSPTraceGrowingTable != NULL
+      && strcmp(GSPTraceGrowingTable, fail_table) == 0)
+    {
+      fail_table_hits++;
+      return NULL;
+    }
+  return realloc(ptr, size);
+}
+
+static NSString *
+raised_name(void (^block)(void))
+{
+  @try { block(); }
+  @catch (NSException *e) { return [e name]; }
+  return nil;
+}
+
+static NSString *
+frames_text(GSPStackTable *stacks, uint32_t stack)
+{
+  NSUInteger n = 0;
+  const uint64_t *f = [stacks framesForStack: stack count: &n];
+  NSMutableString *s = [NSMutableString string];
+  for (NSUInteger i = 0; i < n; i++)
+    [s appendFormat: @"%llx,", (unsigned long long)f[i]];
+  return s;
+}
+
+/* Everything a reader of the process sees, in order, stacks as frames.  */
+static NSString *
+canonical_process(GSPProcess *p)
+{
+  NSMutableString *s = [NSMutableString string];
+  GSPStackTable *st = p.stacks;
+  [s appendFormat: @"pid %d end %llu clean %d\n", p.pid,
+     (unsigned long long)p.endTime, p.finishedCleanly];
+  const GSPAllocationEvent *a = p.allocationEvents;
+  for (NSUInteger i = 0; i < p.allocationEventCount; i++)
+    [s appendFormat: @"A %llu %llx %llu %llx %u %d [%@]\n", (unsigned long long)a[i].time,
+       (unsigned long long)a[i].address, (unsigned long long)a[i].size,
+       (unsigned long long)a[i].oldAddress, a[i].tid, a[i].isFree,
+       frames_text(st, a[i].stack)];
+  const GSPTagEvent *g = p.tagEvents;
+  for (NSUInteger i = 0; i < p.tagEventCount; i++)
+    [s appendFormat: @"T %llu %llx %@\n", (unsigned long long)g[i].time,
+       (unsigned long long)g[i].address, [p stringForID: g[i].className]];
+  const GSPSample *sm = p.samples;
+  for (NSUInteger i = 0; i < p.sampleCount; i++)
+    {
+      GSPSampleMetadata md = [p metadataForSample: &sm[i]];
+      [s appendFormat: @"S %llu %u %u %u [%@] %llu %u %u %d\n",
+         (unsigned long long)sm[i].time, sm[i].tid, sm[i].kind, sm[i].weight,
+         frames_text(st, sm[i].stack), (unsigned long long)md.durationNS, md.flags,
+         md.waitKind, md.syscallNumber];
+    }
+  const GSPThreadStateEvent *ts = p.threadStates;
+  for (NSUInteger i = 0; i < p.threadStateCount; i++)
+    [s appendFormat: @"R %llu %llu %u %u %c\n", (unsigned long long)ts[i].time,
+       (unsigned long long)ts[i].firstTime, ts[i].tid, ts[i].polls, (char)ts[i].state];
+  for (GSPSignpost *sp in p.signposts)
+    [s appendFormat: @"P %@ %llu %llu %llu %d\n", sp.name,
+       (unsigned long long)sp.signpostID, (unsigned long long)sp.beginTime,
+       (unsigned long long)sp.endTime, sp.isOpen];
+  for (GSPThreadInfo *t in [p sortedThreads])
+    [s appendFormat: @"H %u %@\n", t.tid, t.name];
+  return s;
+}
+
+/* What the analyses make of it.  */
+static NSArray *
+canonical_analyses(GSPTrace *t, GSPProcess *p)
+{
+  GSPAllocationAnalysis *a = [[GSPAllocationAnalysis alloc] initWithProcess: p];
+  NSMutableString *s = [NSMutableString string];
+  for (NSUInteger i = 0; i < a.recordCount; i++)
+    [s appendFormat: @"%llu %llu %llx %llu [%@]\n",
+       (unsigned long long)a.records[i].allocTime, (unsigned long long)a.records[i].freeTime,
+       (unsigned long long)a.records[i].address, (unsigned long long)a.records[i].size,
+       frames_text(p.stacks, a.records[i].stack)];
+  return @[ s, GSPBlockedTimeByWait(t, p) ?: @{} ];
+}
+
+static const uint64_t R2_A[] = { 0x1000, 0x2000, 0x3000 };
+static const uint64_t R2_B[] = { 0x1100, 0x2000, 0x3000 };
+static const uint64_t R2_C[] = { 0x1200, 0x2100, 0x3000 };
+
+/* The published part of a live stream: two stacks, 1000 allocations,
+   exactly 1024 CPU samples (their table is full), tags, a signpost and
+   thread states.  */
+static void
+r2_prefix(TraceBuilder *b, uint32_t tid)
+{
+  uint64_t t = b.start;
+  [b string: 7 value: "Widget"];
+  [b string: 8 value: "load"];
+  [b string: 9 value: "app"];
+  [b stack: 1 frames: R2_A count: 3];
+  [b stack: 2 frames: R2_B count: 3];
+  for (uint64_t k = 0; k < 1000; k++)
+    [b allocAt: t + 1000 + k * 10 address: 0x100000 + k * 64 size: 16 + (k % 5) * 16
+         stack: 1 + (uint32_t)(k % 2) tid: tid];
+  for (uint64_t k = 0; k < 1024; k++)
+    [b sampleAt: t + 2000 + k * 10 tid: tid kind: GSP_SAMPLE_CPU weight: 1
+         frames: (k % 3) ? R2_A : R2_B count: 3];
+  for (uint64_t k = 0; k < 10; k++)
+    [b tagAt: t + 1005 + k * 10 address: 0x100000 + k * 64 classString: 7];
+  [b signpostAt: t + 1000 kind: GSP_SIGNPOST_BEGIN spid: 1 name: 8 category: 9 message: ""];
+  [b signpostAt: t + 9000 kind: GSP_SIGNPOST_END spid: 1 name: 8 category: 9 message: ""];
+  [b stateAt: t + 3000 first: t + 2900 tid: tid state: 'R' polls: 2];
+}
+
+enum { R2_MORE_ALLOCS = 1, R2_PENDING = 2, R2_BLOCKED = 4, R2_END = 8, R2_FEW_ALLOCS = 16 };
+
+/* What arrives after the trace was published.  */
+static void
+r2_rest(TraceBuilder *b, uint32_t tid, unsigned what)
+{
+  uint64_t t = b.start + 20 * MS;
+  if (what & R2_MORE_ALLOCS)   /* past the 1024 the table holds */
+    for (uint64_t k = 0; k < 100; k++)
+      [b allocAt: t + k * 10 address: 0x200000 + k * 64 size: 32 stack: 2 tid: tid];
+  if (what & R2_FEW_ALLOCS)
+    for (uint64_t k = 0; k < 10; k++)
+      [b allocAt: t + k * 10 address: 0x300000 + k * 64 size: 48 stack: 1 tid: tid];
+  if (what & R2_PENDING)       /* allocations before their stack record */
+    {
+      for (uint64_t k = 0; k < 5; k++)
+        [b allocAt: t + 2000 + k * 10 address: 0x400000 + k * 64 size: 64 stack: 9 tid: tid];
+      [b stack: 9 frames: R2_C count: 3];
+    }
+  if (what & R2_BLOCKED)
+    {
+      [b blockedAt: t + 3000 tid: tid payload: (gsp_blocked_payload){ 30000000, 1,
+        GSP_BLOCKED_FULL, GSP_WAIT_ACCEPT, -1 }];
+      [b blockedAt: t + 3100 tid: tid payload: (gsp_blocked_payload){ 20000000, 2,
+        GSP_BLOCKED_FULL, GSP_WAIT_RECV, -1 }];
+    }
+  [b stateAt: t + 4000 first: t + 3900 tid: tid state: 'S' polls: 3];
+  if (what & R2_END)
+    [b end: t + 5000];
+}
+
+/* Writes the bundle twice: a reference with every stream whole, and a
+   live one whose streams hold only their published part. Returns the
+   live bundle; *whole gets each stream's full bytes by file name.  */
+- (NSString *) r2Bundle: (NSString *)name builders: (NSArray *)builders
+                 splits: (NSArray *)splits reference: (NSString **)reference
+                  whole: (NSDictionary **)whole
+{
+  NSMutableDictionary *full = [NSMutableDictionary dictionary];
+  NSString *paths[2];
+  for (int copy = 0; copy < 2; copy++)
+    {
+      NSString *dir = nil;
+      for (NSUInteger i = 0; i < [builders count]; i++)
+        {
+          TraceBuilder *b = builders[i];
+          if (i == 0)
+            dir = [b writeBundleNamed: copy ? [name stringByAppendingString: @"-ref"] : name
+                          instruments: nil];
+          NSString *file = [NSString stringWithFormat: @"events-%d.bin", 4242 + (int)i];
+          NSData *bytes = b.data;
+          full[file] = bytes;
+          NSData *written = copy ? bytes
+            : [bytes subdataWithRange: NSMakeRange(0, [splits[i] unsignedIntegerValue])];
+          [written writeToFile: [dir stringByAppendingPathComponent: file] atomically: NO];
+        }
+      paths[copy] = dir;
+      [_bundles addObject: dir];
+    }
+  *reference = paths[1];
+  *whole = full;
+  return paths[0];
+}
+
+/* Opens a live trace from its published part, appends the rest, and
+   reloads with growth of `table` failing. Checks the failed model is
+   poisoned and not read again, that its mapping and both models are
+   freed, and that a reopen with memory back matches a fresh read of the
+   whole stream. `failing` is the index of the process that must fail.  */
+- (void) checkPoisonedReload: (NSString *)name table: (const char *)table
+                        what: (NSArray *)whats failing: (NSUInteger)failing
+{
+  NSMutableArray *builders = [NSMutableArray array], *splits = [NSMutableArray array];
+  for (NSUInteger i = 0; i < [whats count]; i++)
+    {
+      uint32_t pid = 4242 + (uint32_t)i;
+      TraceBuilder *b = [[TraceBuilder alloc] initWithPID: (int)pid];
+      [b thread: pid name: "main" main: YES at: b.start];
+      r2_prefix(b, pid);
+      [splits addObject: @([b.data length])];
+      r2_rest(b, pid, [whats[i] unsignedIntValue]);
+      [builders addObject: b];
+    }
+  NSString *reference = nil;
+  NSDictionary *whole = nil;
+  NSString *path = [self r2Bundle: name builders: builders splits: splits
+                        reference: &reference whole: &whole];
+
+  GSPTrace *ref = [GSPTrace traceWithPath: reference error: NULL];
+  XCTAssertNotNil(ref, @"%@", name);
+  NSMutableArray *refProcess = [NSMutableArray array], *refAnalyses = [NSMutableArray array];
+  for (NSUInteger i = 0; i < [whats count]; i++)
+    {
+      GSPProcess *rp = [ref processWithPID: 4242 + (int)i];
+      [refProcess addObject: canonical_process(rp)];
+      [refAnalyses addObject: canonical_analyses(ref, rp)];
+    }
+
+  __weak GSPTrace *weakTrace = nil;
+  __weak GSPProcess *weakFailed = nil;
+  @autoreleasepool
+    {
+      GSPTrace *t = [GSPTrace traceWithPath: path error: NULL];
+      XCTAssertNotNil(t, @"%@", name);
+      GSPProcess *failed = [t processWithPID: 4242 + (int)failing];
+      NSMutableArray *before = [NSMutableArray array];
+      for (NSUInteger i = 0; i < [whats count]; i++)
+        {
+          GSPProcess *q = [t processWithPID: 4242 + (int)i];
+          XCTAssertEqual(q.allocationEventCount, (NSUInteger)1000, @"%@", name);
+          XCTAssertEqual(q.sampleCount, (NSUInteger)1024, @"%@", name);
+          XCTAssertFalse(q.finishedCleanly, @"%@", name);
+          [before addObject: @(q.allocationEventCount)];
+        }
+      for (NSString *file in whole)
+        [whole[file] writeToFile: [path stringByAppendingPathComponent: file] atomically: NO];
+
+      void *(*saved)(void *, size_t) = GSPTraceGrowRealloc;
+      fail_table = table;
+      fail_table_hits = 0;
+      GSPTraceGrowRealloc = table_failing_realloc;
+      NSString *raised = nil;
+      @try
+        {
+          raised = raised_name(^{ (void)[t reload: NULL]; });
+        }
+      @finally
+        {
+          GSPTraceGrowRealloc = saved;
+          fail_table = NULL;
+        }
+      XCTAssertEqualObjects(raised, NSMallocException, @"%@", name);
+      XCTAssertTrue(fail_table_hits > 0, @"%@: %s never grew", name, table);
+
+      /* The failed model is not valid, does not claim a clean finish,
+         and its changed flag says so.  */
+      XCTAssertTrue(t.poisoned, @"%@", name);
+      XCTAssertTrue(t.changedOnLastReload, @"%@", name);
+      XCTAssertTrue(failed.poisoned, @"%@", name);
+      XCTAssertFalse(failed.finishedCleanly, @"%@", name);
+      XCTAssertTrue([t processWithPID: 4242 + (int)failing] == failed, @"%@", name);
+      XCTAssertEqualObjects(raised_name(^{ (void)failed.allocationEvents; }),
+                            GSPTracePoisonedException, @"%@", name);
+      XCTAssertEqualObjects(raised_name(^{ (void)failed.sampleCount; }),
+                            GSPTracePoisonedException, @"%@", name);
+      XCTAssertEqualObjects(raised_name(^{ (void)failed.signposts; }),
+                            GSPTracePoisonedException, @"%@", name);
+      XCTAssertEqualObjects(raised_name(^{
+        (void)[[GSPAllocationAnalysis alloc] initWithProcess: failed]; }),
+                            GSPTracePoisonedException, @"%@", name);
+      /* Processes read before the failure keep what they read, valid.  */
+      for (NSUInteger i = 0; i < failing; i++)
+        {
+          GSPProcess *q = [t processWithPID: 4242 + (int)i];
+          XCTAssertFalse(q.poisoned, @"%@", name);
+          XCTAssertTrue(q.allocationEventCount > [before[i] unsignedIntegerValue],
+                        @"%@: process %lu was not read on", name, (unsigned long)i);
+        }
+
+      /* Not read on from where it stopped, even with memory back.  */
+      NSError *error = nil;
+      XCTAssertFalse([t reload: &error], @"%@", name);
+      XCTAssertEqual([error code], (NSInteger)6, @"%@", name);
+      XCTAssertTrue(t.poisoned, @"%@", name);
+      XCTAssertTrue(failed.poisoned, @"%@", name);
+      XCTAssertFalse(failed.finishedCleanly, @"%@", name);
+      XCTAssertFalse(maps_path_containing(path), @"%@: the stream is still mapped", name);
+      weakTrace = t;
+      weakFailed = failed;
+    }
+  XCTAssertNil(weakTrace, @"%@: the failed trace was not freed", name);
+  XCTAssertNil(weakFailed, @"%@: the failed process was not freed", name);
+
+  /* Reopened, a distinct model equal to a fresh read of the whole stream.  */
+  GSPTrace *fresh = [GSPTrace traceWithPath: path error: NULL];
+  XCTAssertNotNil(fresh, @"%@", name);
+  XCTAssertFalse(fresh.poisoned, @"%@", name);
+  for (NSUInteger i = 0; i < [whats count]; i++)
+    {
+      GSPProcess *fp = [fresh processWithPID: 4242 + (int)i];
+      XCTAssertFalse(fp.poisoned, @"%@", name);
+      XCTAssertEqualObjects(canonical_process(fp), refProcess[i], @"%@ process %lu",
+                            name, (unsigned long)i);
+      XCTAssertEqualObjects(canonical_analyses(fresh, fp), refAnalyses[i],
+                            @"%@ process %lu", name, (unsigned long)i);
+    }
+}
+
+/* Record handling: the allocation table can't grow past 1024.  */
+- (void) testPoisonedReloadWhenAnEventTableCannotGrow
+{
+  [self checkPoisonedReload: @"r2-records" table: "GSPAllocationEvent"
+                       what: @[ @(R2_MORE_ALLOCS) ] failing: 0];
+}
+
+/* Allocations that arrive before their stack record need pending
+   references, whose table can't be made.  */
+- (void) testPoisonedReloadWhenPendingReferencesCannotGrow
+{
+  [self checkPoisonedReload: @"r2-pending" table: "pending_ref"
+                       what: @[ @(R2_PENDING | R2_FEW_ALLOCS) ] failing: 0];
+}
+
+/* Blocked records become samples with metadata while resolving: first
+   the metadata table can't be made, then the full sample table can't
+   grow.  */
+- (void) testPoisonedReloadWhenBlockedConversionCannotGrow
+{
+  [self checkPoisonedReload: @"r2-metadata" table: "GSPSampleMetadata"
+                       what: @[ @(R2_BLOCKED) ] failing: 0];
+  [self checkPoisonedReload: @"r2-blocked-samples" table: "GSPSample"
+                       what: @[ @(R2_BLOCKED) ] failing: 0];
+}
+
+/* END sets the clean flag before resolving; the allocation sort then
+   can't get its scratch arrays. The process must not claim a clean
+   finish, and reloading must not return success without reading.  */
+- (void) testPoisonedReloadWhenSortScratchFailsAfterEnd
+{
+  [self checkPoisonedReload: @"r2-sort-after-end" table: "sort scratch"
+                       what: @[ @(R2_FEW_ALLOCS | R2_END) ] failing: 0];
+}
+
+/* Two processes: the first reads on (its table grows), the second fails.
+   The trace is poisoned as a whole; the first keeps a valid model.  */
+- (void) testPoisonedReloadOfTheSecondOfTwoProcesses
+{
+  [self checkPoisonedReload: @"r2-two-processes" table: "pending_ref"
+                       what: @[ @(R2_MORE_ALLOCS), @(R2_PENDING | R2_FEW_ALLOCS) ]
+                    failing: 1];
+}
+
+/* A corrupt record after others in the same pass leaves those unresolved:
+   the reload fails and poisons the process; a corrupt record first in a
+   pass changes nothing and poisons nothing (see
+   testTraceReloadRejectsCorruptAgentStackIDWithoutChangingTheTrace).  */
+- (void) testCorruptRecordAfterOthersPoisonsTheReload
+{
+  TraceBuilder *b = named_builder();
+  [b stack: 1 frames: R2_A count: 3];
+  [b allocAt: b.start + 1000 address: 0x100000 size: 32 stack: 1];
+  NSUInteger split = [b.data length];
+  for (uint64_t k = 0; k < 5; k++)   /* pending: stack 3 comes later */
+    [b allocAt: b.start + 2000 + k address: 0x100040 + k * 64 size: 48 stack: 3];
+  [b stack: 0x80000000u frames: R2_B count: 3];
+  [b stack: 3 frames: R2_C count: 3];
+  NSData *full = b.data;
+  NSString *path = [b writeBundleNamed: @"r2-corrupt" instruments: nil];
+  [_bundles addObject: path];
+  NSString *stream = [path stringByAppendingPathComponent: @"events-4242.bin"];
+  [[full subdataWithRange: NSMakeRange(0, split)] writeToFile: stream atomically: NO];
+  GSPTrace *t = [GSPTrace traceWithPath: path error: NULL];
+  GSPProcess *p = t.targetProcess;
+  XCTAssertEqual(p.allocationEventCount, (NSUInteger)1);
+  [full writeToFile: stream atomically: NO];
+  NSError *error = nil;
+  XCTAssertFalse([t reload: &error]);
+  XCTAssertEqual([error code], (NSInteger)5);
+  XCTAssertTrue(p.poisoned);
+  XCTAssertTrue(t.poisoned);
+  XCTAssertTrue(t.changedOnLastReload);
+  XCTAssertEqualObjects(raised_name(^{ (void)p.allocationEvents; }), GSPTracePoisonedException);
+  error = nil;
+  XCTAssertFalse([t reload: &error]);
+  XCTAssertEqual([error code], (NSInteger)6);
+}
+
 /* The address map's allocator, replaceable by tests (GSPAnalysis.m).  */
 extern void *(*GSPAllocationAddressMapCalloc)(size_t count, size_t size);
 static unsigned map_calloc_allowed;

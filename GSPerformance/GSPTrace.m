@@ -98,8 +98,14 @@ typedef struct pending_ref
   uint32_t table;    /* 0 alloc, 1 refcount, 2 zombie, 3 leak */
 } pending_ref;
 
-/* The trace reader's realloc, replaceable so a test can make it fail.  */
+/* The trace reader's realloc, replaceable so a test can make it fail.
+   GSPTraceGrowingTable names the table each call is for (the element type
+   of an event table, "stack map" or "sort scratch"), so a test can fail
+   one table's growth.  */
 void *(*GSPTraceGrowRealloc)(void *ptr, size_t size) = realloc;
+const char *GSPTraceGrowingTable;
+
+NSString * const GSPTracePoisonedException = @"GSPTracePoisonedException";
 
 /* Grows an event array by doubling.  If realloc fails, the array and its
    capacity are left as they were (it is still freed once, in -dealloc)
@@ -108,6 +114,7 @@ static void
 gsp_grow(void **ptr, NSUInteger *cap, size_t elementSize, const char *what)
 {
   NSUInteger newCap = *cap ? *cap * 2 : 1024;
+  GSPTraceGrowingTable = what;
   void *grown = newCap > SIZE_MAX / elementSize
     ? NULL : GSPTraceGrowRealloc(*ptr, newCap * elementSize);
   if (grown == NULL)
@@ -289,6 +296,7 @@ alloc_heap_sift(NSUInteger *heap, NSUInteger count, NSUInteger at,
   GSPTime _threadStatesDisabledTime;
   NSString *_threadStatesDisableReason;
   BOOL _samplesSorted;
+  BOOL _poisoned;   /* a read failed part way: see -poison */
 @public
   BOOL _changed;
 }
@@ -343,7 +351,28 @@ alloc_heap_sift(NSUInteger *heap, NSUInteger count, NSUInteger at,
 - (GSPTime) startTime { return _start; }
 - (GSPTime) startRealtimeTime { return _startRealtime; }
 - (GSPTime) endTime { return _end; }
-- (BOOL) finishedCleanly { return _clean; }
+- (BOOL) finishedCleanly { return _clean && !_poisoned; }
+- (BOOL) isPoisoned { return _poisoned; }
+
+/* A read that fails part way (out of memory, or a corrupt record after
+   others in the same pass were taken) leaves tables half extended and
+   references unresolved. The process is poisoned: it never reports a
+   clean finish, its tables raise GSPTracePoisonedException instead of
+   being read, and it is not read further. Only reopening the trace gives
+   a usable model again.  */
+- (void) poison
+{
+  _poisoned = YES;
+  _clean = NO;
+  _changed = YES;
+}
+
+- (void) checkUsable
+{
+  if (_poisoned)
+    [NSException raise: GSPTracePoisonedException
+                format: @"%@ could not be read completely; reopen the trace", _streamPath];
+}
 - (BOOL) fromPerf { return _fromPerf; }
 - (BOOL) blockedWallSamplesEnabled { return _blockedEnabled; }
 - (BOOL) allocatorFallbackRecorded { return _allocatorFallbackRecorded; }
@@ -358,28 +387,28 @@ alloc_heap_sift(NSUInteger *heap, NSUInteger count, NSUInteger at,
 - (NSString *) threadStatesDisableReason { return _threadStatesDisableReason; }
 - (BOOL) threadStatesUnavailable { return _threadStatesUnavailable; }
 - (uint32_t) threadStateIntervalMicroseconds { return _stateInterval; }
-- (const GSPThreadStateEvent *) threadStates { return _threadStates; }
-- (NSUInteger) threadStateCount { return _threadStateCount; }
+- (const GSPThreadStateEvent *) threadStates { [self checkUsable]; return _threadStates; }
+- (NSUInteger) threadStateCount { [self checkUsable]; return _threadStateCount; }
 - (uint32_t) wallIntervalMicroseconds { return _wallInterval; }
 - (BOOL) blockedUnwindBudgetRecorded { return _blockedBudgetRecorded; }
 - (uint32_t) blockedUnwindBudget { return _blockedBudget; }
 - (uint64_t) droppedSamples { return _dropped; }
 - (NSArray *) diagnostics { return [_diagnostics copy]; }
 - (BOOL) leakScanUnavailable { return _leakScanUnavailable; }
-- (NSDictionary *) threads { return _threads; }
-- (NSArray *) images { return _images; }
-- (NSArray *) signposts { return _signposts; }
+- (NSDictionary *) threads { [self checkUsable]; return _threads; }
+- (NSArray *) images { [self checkUsable]; return _images; }
+- (NSArray *) signposts { [self checkUsable]; return _signposts; }
 - (NSArray *) unmatchedSignpostEnds { return _unmatchedSignpostEnds; }
-- (NSArray *) logMessages { return _logs; }
-- (NSArray *) leakSnapshots { return _snapshots; }
-- (NSArray *) zombies { return _zombies; }
+- (NSArray *) logMessages { [self checkUsable]; return _logs; }
+- (NSArray *) leakSnapshots { [self checkUsable]; return _snapshots; }
+- (NSArray *) zombies { [self checkUsable]; return _zombies; }
 - (NSDictionary *) methodNames { return _methods; }
 - (NSUInteger) selectorReferenceCount { return _selectorReferences; }
 - (NSUInteger) selectorNamesFromPool { return _selectorNamesFromPool; }
 - (NSUInteger) selectorNamesFromImages { return _selectorNamesFromImages; }
 - (NSDictionary *) selectorUnresolved { return _selectorUnresolved; }
-- (GSPStackTable *) stacks { return _stacks; }
-- (const GSPSample *) samples { [self foldLeafCallers]; return _samples; }
+- (GSPStackTable *) stacks { [self checkUsable]; return _stacks; }
+- (const GSPSample *) samples { [self checkUsable]; [self foldLeafCallers]; return _samples; }
 
 /* Same image and symbol start, both known: frame 0 as an exact PC, frame 1
    as a return address. Anything unresolved keeps both frames. */
@@ -481,15 +510,15 @@ same_known_function(GSPSymbol *a, GSPSymbol *b)
       ? _sampleMetadata[sample->reserved - 1] : (GSPSampleMetadata){ .syscallNumber = -1 };
   return (GSPSampleMetadata){ .flags = sample->reserved, .syscallNumber = -1 };
 }
-- (NSUInteger) sampleCount { return _sampleCount; }
-- (const GSPAllocationEvent *) allocationEvents { return _allocs; }
-- (NSUInteger) allocationEventCount { return _allocCount; }
-- (const GSPTagEvent *) tagEvents { return _tags; }
-- (NSUInteger) tagEventCount { return _tagCount; }
-- (const GSPRefCountEvent *) refCountEvents { return _refs; }
-- (NSUInteger) refCountEventCount { return _refCount; }
-- (const GSPIOEvent *) ioEvents { return _io; }
-- (NSUInteger) ioEventCount { return _ioCount; }
+- (NSUInteger) sampleCount { [self checkUsable]; return _sampleCount; }
+- (const GSPAllocationEvent *) allocationEvents { [self checkUsable]; return _allocs; }
+- (NSUInteger) allocationEventCount { [self checkUsable]; return _allocCount; }
+- (const GSPTagEvent *) tagEvents { [self checkUsable]; return _tags; }
+- (NSUInteger) tagEventCount { [self checkUsable]; return _tagCount; }
+- (const GSPRefCountEvent *) refCountEvents { [self checkUsable]; return _refs; }
+- (NSUInteger) refCountEventCount { [self checkUsable]; return _refCount; }
+- (const GSPIOEvent *) ioEvents { [self checkUsable]; return _io; }
+- (NSUInteger) ioEventCount { [self checkUsable]; return _ioCount; }
 
 - (GSPSymbolicator *) symbolicator
 {
@@ -554,7 +583,10 @@ same_known_function(GSPSymbol *a, GSPSymbol *b)
          reported like any other allocation that fails.  */
       if (GSPTraceAgentStackCapacity(_agentStackCap, agentID, SIZE_MAX,
                                      &ncap, &bytes))
-        grown = GSPTraceGrowRealloc(_agentStacks, bytes);
+        {
+          GSPTraceGrowingTable = "stack map";
+          grown = GSPTraceGrowRealloc(_agentStacks, bytes);
+        }
       if (grown == NULL)
         [NSException raise: NSMallocException
                     format: @"Not enough memory to read the trace (stack map for id %u)",
@@ -1266,13 +1298,14 @@ compare_refs(const void *a, const void *b)
          merge-sorting the whole array, which made about 26 passes of
          random reads over every event. Ties go to the earlier run, so the
          order stays stable. */
-      NSUInteger *src = malloc(_allocCount * sizeof(NSUInteger));
+      GSPTraceGrowingTable = "sort scratch";
+      NSUInteger *src = GSPTraceGrowRealloc(NULL, _allocCount * sizeof(NSUInteger));
       NSUInteger runCount = 1;
       for (NSUInteger i = 1; i < _allocCount; i++)
         if (_allocs[i].time < _allocs[i - 1].time)
           runCount++;
-      alloc_run *runs = src ? malloc(runCount * sizeof(alloc_run)) : NULL;
-      NSUInteger *heap = runs ? malloc(runCount * sizeof(NSUInteger)) : NULL;
+      alloc_run *runs = src ? GSPTraceGrowRealloc(NULL, runCount * sizeof(alloc_run)) : NULL;
+      NSUInteger *heap = runs ? GSPTraceGrowRealloc(NULL, runCount * sizeof(NSUInteger)) : NULL;
       if (src == NULL || runs == NULL || heap == NULL)
         {
           free(src);
@@ -1493,6 +1526,20 @@ compare_raw_signposts(const void *a, const void *b)
   const uint8_t *bytes = NULL;
   NSUInteger length = 0;
   BOOL ok = NO;
+
+  /* Reading on from where a failed read stopped would build on half
+     extended tables; and once END was seen it would report success
+     without reading at all.  */
+  if (_poisoned)
+    {
+      if (error)
+        *error = [NSError errorWithDomain: GSPTraceErrorDomain code: 6
+          userInfo: [NSDictionary dictionaryWithObject:
+            [NSString stringWithFormat: @"%@ could not be read completely; reopen the trace",
+                      _streamPath]
+                                                forKey: NSLocalizedDescriptionKey]];
+      return nil;
+    }
 #if defined(_WIN32)
   NSData *data = [NSData dataWithContentsOfMappedFile: _streamPath];
 
@@ -1554,6 +1601,13 @@ compare_raw_signposts(const void *a, const void *b)
             process = [[GSPProcess alloc] initWithPath: _streamPath];
         }
       ok = [process parseBytes: bytes length: length error: error];
+    }
+  @catch (NSException *e)
+    {
+      /* A replacement for a new epoch is poisoned and dropped; this
+         process was not changed by it.  */
+      [process poison];
+      @throw e;
     }
   @finally
     {
@@ -1625,6 +1679,9 @@ compare_raw_signposts(const void *a, const void *b)
                 [NSString stringWithFormat: @"%@ is corrupt: %@",
                           _streamPath, corruption]
                                                     forKey: NSLocalizedDescriptionKey]];
+          /* Records already taken in this pass are not resolved.  */
+          if (_offset != before)
+            [self poison];
           return NO;
         }
       [self handleRecord: r payload: (const uint8_t *)(r + 1)
@@ -1644,6 +1701,7 @@ compare_raw_signposts(const void *a, const void *b)
 @implementation GSPTrace
 {
   BOOL _changed;
+  BOOL _poisoned;
   NSString *_path;
   NSDictionary *_info;
   NSMutableArray *_processes;
@@ -1664,6 +1722,17 @@ compare_raw_signposts(const void *a, const void *b)
   NSFileManager *fm = [NSFileManager defaultManager];
   BOOL isDir = NO;
   NSUInteger processCount = [_processes count];
+
+  if (_poisoned)
+    {
+      if (error)
+        *error = [NSError errorWithDomain: GSPTraceErrorDomain code: 6
+          userInfo: [NSDictionary dictionaryWithObject:
+            [NSString stringWithFormat: @"%@ could not be read completely; reopen the trace",
+                      _path]
+                                                forKey: NSLocalizedDescriptionKey]];
+      return NO;
+    }
 
   for (GSPProcess *p in _processes)
     p->_changed = NO;
@@ -1695,9 +1764,28 @@ compare_raw_signposts(const void *a, const void *b)
       BOOL isNew = proc == nil;
       if (isNew)
         proc = [[GSPProcess alloc] initWithPath: full];
-      GSPProcess *parsed = [proc parseMore: error];
+      GSPProcess *parsed = nil;
+      /* A process whose read fails part way poisons the trace: it is not
+         read again, and changedOnLastReload stays YES.  */
+      @try
+        {
+          parsed = [proc parseMore: error];
+        }
+      @catch (NSException *e)
+        {
+          _poisoned = YES;
+          _changed = YES;
+          @throw e;
+        }
       if (parsed == nil)
-        return NO;
+        {
+          if (proc.poisoned)
+            {
+              _poisoned = YES;
+              _changed = YES;
+            }
+          return NO;
+        }
       if (isNew)
         [_processes addObject: parsed];
       else if (parsed != proc)
@@ -1723,7 +1811,8 @@ compare_raw_signposts(const void *a, const void *b)
 }
 
 - (NSString *) path { return _path; }
-- (BOOL) changedOnLastReload { return _changed; }
+- (BOOL) changedOnLastReload { return _changed || _poisoned; }
+- (BOOL) isPoisoned { return _poisoned; }
 - (NSDictionary *) info { return _info; }
 - (NSString *) machine
 {

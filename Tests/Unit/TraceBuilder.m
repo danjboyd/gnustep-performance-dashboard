@@ -54,6 +54,7 @@
 }
 
 - (uint64_t) start { return _start; }
+- (NSData *) data { return [_data copy]; }
 
 - (void) diagnosticAt: (uint64_t)t message: (const char *)message
 {

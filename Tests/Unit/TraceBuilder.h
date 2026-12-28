@@ -11,6 +11,7 @@
 - (instancetype) initWithPID: (int)pid;
 
 @property (nonatomic, readonly) uint64_t start;   /* stream start time (ns) */
+@property (nonatomic, readonly) NSData *data;     /* the event stream so far */
 
 - (void) image: (const char *)path base: (uint64_t)base start: (uint64_t)start end: (uint64_t)end;
 - (void) image: (const char *)path base: (uint64_t)base start: (uint64_t)start end: (uint64_t)end buildID: (NSData *)identifier;

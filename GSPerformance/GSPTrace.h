@@ -161,6 +161,12 @@ typedef struct GSPIOEvent
 @property (nonatomic, readonly) GSPTime startRealtimeTime; /* header start_realtime_ns */
 @property (nonatomic, readonly) GSPTime endTime;
 @property (nonatomic, readonly) BOOL finishedCleanly;
+/* YES when a read failed part way, out of memory or at a corrupt record
+   after others in the same pass: the process never reports a clean
+   finish, its tables, threads, images, signposts, logs, leaks, zombies
+   and stacks raise GSPTracePoisonedException, and it is not read again.
+   Reopen the trace for a usable model.  */
+@property (nonatomic, readonly, getter=isPoisoned) BOOL poisoned;
 @property (nonatomic, readonly) BOOL fromPerf;
 @property (nonatomic, readonly) BOOL blockedWallSamplesEnabled;
 /* CPU/wall signal samples, and those whose DWARF unwind was skipped because
@@ -239,8 +245,12 @@ typedef struct GSPIOEvent
 - (BOOL) copyToPath: (NSString *)path error: (NSError **)error;
 /* Include missing END records only after recording has stopped. */
 - (NSArray *) qualityWarningsIncludingIncomplete: (BOOL)includeIncomplete;
-/* Whether the last -reload: found new data. */
+/* Whether the last -reload: found new data; also YES once poisoned. */
 @property (nonatomic, readonly) BOOL changedOnLastReload;
+/* YES once a read of one of its processes failed part way (see
+   GSPProcess's poisoned): -reload: then fails with code 6, and only a
+   fresh +traceWithPath:error: gives a usable model.  */
+@property (nonatomic, readonly, getter=isPoisoned) BOOL poisoned;
 
 @property (nonatomic, readonly, copy) NSString *path;
 @property (nonatomic, readonly) NSDictionary *info;      /* Info.plist */
@@ -264,4 +274,9 @@ typedef struct GSPIOEvent
 
 @end
 
+/* GSPTraceErrorDomain codes: 1 a stream can't be read, 2 not a supported
+   event stream, 3 not a trace bundle, 4 no recorded processes, 5 a corrupt
+   record, 6 an earlier read failed part way (the trace is poisoned).  */
 extern NSString * const GSPTraceErrorDomain;
+/* Raised when a poisoned process's data is read.  */
+extern NSString * const GSPTracePoisonedException;
