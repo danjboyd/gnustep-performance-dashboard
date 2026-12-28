@@ -2808,6 +2808,210 @@ m1_read(NSString *path, BOOL failCompaction)
                         canonical_analyses(fresh, fresh.targetProcess));
 }
 
+/* ------------------------------------------------------------------ */
+/* 32-bit sort indices (v0.1.19 M2a)                                   */
+
+extern BOOL GSPTraceSortWideIndices;
+extern size_t GSPTraceSortIndexWidth(NSUInteger count);
+
+/* Records the first sort scratch request (the index array) and fails the
+   Nth scratch request when sort_fail_at is N (1-based).  */
+static size_t sort_index_bytes;
+static unsigned sort_scratch_calls, sort_fail_at;
+static void *
+sort_probe_realloc(void *ptr, size_t size)
+{
+  if (GSPTraceGrowingTable != NULL && strcmp(GSPTraceGrowingTable, "sort scratch") == 0)
+    {
+      if (++sort_scratch_calls == 1)
+        sort_index_bytes = size;
+      if (sort_scratch_calls == sort_fail_at)
+        return NULL;
+    }
+  return realloc(ptr, size);
+}
+
+/* Four-byte indices for any count below 2^32, NSUInteger from 2^32 on;
+   the choice is checked at the boundary without any events.  */
+- (void) testSortIndexWidthChangesAtTwoToThe32
+{
+  XCTAssertEqual(GSPTraceSortIndexWidth(0), sizeof(uint32_t));
+  XCTAssertEqual(GSPTraceSortIndexWidth(2), sizeof(uint32_t));
+  XCTAssertEqual(GSPTraceSortIndexWidth((NSUInteger)UINT32_MAX), sizeof(uint32_t));
+  if (sizeof(NSUInteger) == 8)
+    {
+      XCTAssertEqual(GSPTraceSortIndexWidth((NSUInteger)UINT32_MAX + 1), (size_t)8);
+      XCTAssertEqual(GSPTraceSortIndexWidth(NSUIntegerMax), (size_t)8);
+    }
+  GSPTraceSortWideIndices = YES;
+  XCTAssertEqual(GSPTraceSortIndexWidth(2), sizeof(NSUInteger));
+  GSPTraceSortWideIndices = NO;
+}
+
+typedef struct { uint64_t time, address; uint32_t tid; } sort_case_event;
+
+/* The allocation order after a stable sort by time: ties keep file order. */
+static NSString *
+stable_order(const sort_case_event *events, NSUInteger n)
+{
+  NSUInteger *order = malloc(n * sizeof(NSUInteger));
+  for (NSUInteger i = 0; i < n; i++)
+    {
+      NSUInteger j = i;
+      while (j > 0 && events[order[j - 1]].time > events[i].time)
+        {
+          order[j] = order[j - 1];
+          j--;
+        }
+      order[j] = i;
+    }
+  NSMutableString *s = [NSMutableString string];
+  for (NSUInteger i = 0; i < n; i++)
+    [s appendFormat: @"%llx@%llu ", (unsigned long long)events[order[i]].address,
+       (unsigned long long)events[order[i]].time];
+  free(order);
+  return s;
+}
+
+static NSString *
+read_order(GSPProcess *p)
+{
+  NSMutableString *s = [NSMutableString string];
+  const GSPAllocationEvent *a = p.allocationEvents;
+  for (NSUInteger i = 0; i < p.allocationEventCount; i++)
+    [s appendFormat: @"%llx@%llu ", (unsigned long long)a[i].address,
+       (unsigned long long)a[i].time];
+  return s;
+}
+
+/* Narrow and wide indices sort to the same order, which is the stable
+   order by time: interleaved threads' runs, equal times across and within
+   runs, single-event runs, an already sorted table, two events in reverse
+   and all times equal.  */
+- (void) testNarrowAndWideSortIndicesGiveTheStableOrder
+{
+  NSMutableArray *cases = [NSMutableArray array];
+  for (int c = 0; c < 4; c++)
+    {
+      NSMutableData *d = [NSMutableData data];
+      sort_case_event e;
+      uint64_t base = 1000000000ull + 1000;
+      if (c == 0)   /* four threads' rings, flushed in turn; many equal times */
+        for (int flush = 0; flush < 40; flush++)
+          for (uint32_t tid = 0; tid < 4; tid++)
+            for (int k = 0; k < 12; k++)
+              {
+                e = (sort_case_event){ base + (uint64_t)(flush * 12 + k) * 10 + (k % 3 == 0 ? 0 : tid),
+                  0x100000 + ((uint64_t)flush * 48 + tid * 12 + k) * 64, 4242 + tid };
+                [d appendBytes: &e length: sizeof(e)];
+              }
+      else if (c == 1)   /* descending: every event its own run */
+        for (int k = 0; k < 300; k++)
+          {
+            e = (sort_case_event){ base + (uint64_t)(300 - k) * 7 / 2, 0x200000 + (uint64_t)k * 64, 4242 };
+            [d appendBytes: &e length: sizeof(e)];
+          }
+      else if (c == 2)   /* already sorted: one run */
+        for (int k = 0; k < 300; k++)
+          {
+            e = (sort_case_event){ base + (uint64_t)k, 0x300000 + (uint64_t)k * 64, 4242 };
+            [d appendBytes: &e length: sizeof(e)];
+          }
+      else   /* two in reverse, then all equal */
+        {
+          e = (sort_case_event){ base + 5, 0x400000, 4242 }; [d appendBytes: &e length: sizeof(e)];
+          e = (sort_case_event){ base + 1, 0x400040, 4242 }; [d appendBytes: &e length: sizeof(e)];
+          for (int k = 0; k < 50; k++)
+            {
+              e = (sort_case_event){ base + 3, 0x400080 + (uint64_t)k * 64, 4242 + (k % 2) };
+              [d appendBytes: &e length: sizeof(e)];
+            }
+        }
+      [cases addObject: d];
+    }
+  uint64_t frames[] = { A_HELPER + 0x10, A_MAIN + 0x10 };
+  void *(*saved)(void *, size_t) = GSPTraceGrowRealloc;
+  for (NSUInteger c = 0; c < [cases count]; c++)
+    {
+      NSData *caseData = cases[c];
+      const sort_case_event *events = [caseData bytes];
+      NSUInteger n = [caseData length] / sizeof(sort_case_event);
+      TraceBuilder *b = named_builder();
+      [b stack: 1 frames: frames count: 2];
+      for (NSUInteger i = 0; i < n; i++)
+        [b allocAt: events[i].time address: events[i].address size: 16 + (i % 7) * 16
+             stack: 1 tid: events[i].tid];
+      [b end: b.start + 60 * MS];
+      NSString *path = [b writeBundleNamed: [NSString stringWithFormat: @"sort-width-%lu",
+                                             (unsigned long)c] instruments: nil];
+      [_bundles addObject: path];
+      NSString *expected = stable_order(events, n);
+      NSString *orders[2];
+      for (int wide = 0; wide < 2; wide++)
+        {
+          GSPTrace *t = nil;
+          sort_index_bytes = 0;
+          sort_scratch_calls = 0;
+          sort_fail_at = 0;
+          GSPTraceSortWideIndices = wide;
+          GSPTraceGrowRealloc = sort_probe_realloc;
+          @try { t = [GSPTrace traceWithPath: path error: NULL]; }
+          @finally
+            {
+              GSPTraceGrowRealloc = saved;
+              GSPTraceSortWideIndices = NO;
+            }
+          XCTAssertEqual(t.targetProcess.allocationEventCount, n, @"case %lu", (unsigned long)c);
+          XCTAssertEqual(sort_index_bytes, n * (wide ? sizeof(NSUInteger) : sizeof(uint32_t)),
+                         @"case %lu wide %d", (unsigned long)c, wide);
+          orders[wide] = read_order(t.targetProcess);
+          XCTAssertEqualObjects(orders[wide], expected, @"case %lu wide %d", (unsigned long)c, wide);
+        }
+      XCTAssertEqualObjects(orders[0], orders[1], @"case %lu", (unsigned long)c);
+    }
+}
+
+/* Each of the sort's three scratch arrays failing raises NSMallocException
+   and poisons the read, freeing what was already had (checked for double
+   frees under glibc's malloc check); a fresh read then sorts as before.  */
+- (void) testSortScratchFailureCleansUp
+{
+  TraceBuilder *b = named_builder();
+  uint64_t frames[] = { A_HELPER + 0x10, A_MAIN + 0x10 };
+  [b stack: 1 frames: frames count: 2];
+  for (uint64_t k = 0; k < 200; k++)   /* two interleaved runs */
+    [b allocAt: b.start + 1000 + (k % 100) * 10 + (k / 100) address: 0x100000 + k * 64
+          size: 32 stack: 1];
+  [b end: b.start + 6 * MS];
+  NSString *path = [b writeBundleNamed: @"sort-scratch-fails" instruments: nil];
+  [_bundles addObject: path];
+  GSPTrace *reference = [GSPTrace traceWithPath: path error: NULL];
+  void *(*saved)(void *, size_t) = GSPTraceGrowRealloc;
+  for (unsigned n = 1; n <= 3; n++)
+    {
+      NSString *raised = nil;
+      sort_scratch_calls = 0;
+      sort_fail_at = n;
+      GSPTraceGrowRealloc = sort_probe_realloc;
+      @try
+        {
+          @autoreleasepool
+            {
+              raised = raised_name(^{ (void)[GSPTrace traceWithPath: path error: NULL]; });
+            }
+        }
+      @finally
+        {
+          GSPTraceGrowRealloc = saved;
+          sort_fail_at = 0;
+        }
+      XCTAssertEqualObjects(raised, NSMallocException, @"scratch %u", n);
+      XCTAssertEqual(sort_scratch_calls, n, @"scratch %u", n);
+    }
+  GSPTrace *fresh = [GSPTrace traceWithPath: path error: NULL];
+  XCTAssertEqualObjects(read_order(fresh.targetProcess), read_order(reference.targetProcess));
+}
+
 /* The address map's allocator, replaceable by tests (GSPAnalysis.m).  */
 extern void *(*GSPAllocationAddressMapCalloc)(size_t count, size_t size);
 static unsigned map_calloc_allowed;

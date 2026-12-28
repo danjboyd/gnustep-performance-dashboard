@@ -254,6 +254,61 @@ alloc_heap_sift(NSUInteger *heap, NSUInteger count, NSUInteger at,
   heap[at] = item;
 }
 
+/* The allocation sort's index array holds 4-byte indices when the event
+   count is below 2^32, and NSUInteger ones from there on (no new count
+   limit). GSPTraceSortWideIndices makes tests take the wide path for any
+   count, so both can be compared on small traces.  */
+BOOL GSPTraceSortWideIndices;
+
+size_t
+GSPTraceSortIndexWidth(NSUInteger count)
+{
+  return GSPTraceSortWideIndices || (uint64_t)count > UINT32_MAX
+    ? sizeof(NSUInteger) : sizeof(uint32_t);
+}
+
+/* Merges the sorted runs into src (the sorted order as indices into
+   events), then permutes the events into that order in place, following
+   each cycle once. Ties go to the earlier run, so the order is stable.
+   heap holds every run index; runs and heap are left for the caller to
+   free.  */
+#define GSP_DEFINE_ALLOC_MERGE(NAME, INDEX)                                   \
+static void                                                                   \
+NAME(GSPAllocationEvent *events, NSUInteger count, INDEX *src,                \
+     alloc_run *runs, NSUInteger *heap, NSUInteger runCount)                  \
+{                                                                             \
+  for (NSUInteger k = runCount / 2; k-- > 0; )                                \
+    alloc_heap_sift(heap, runCount, k, runs, events);                         \
+  NSUInteger live = runCount;                                                 \
+  for (NSUInteger out = 0; out < count; out++)                                \
+    {                                                                         \
+      alloc_run *top = &runs[heap[0]];                                        \
+      src[out] = (INDEX)top->next++;                                          \
+      if (top->next == top->end)                                              \
+        heap[0] = heap[--live];                                               \
+      if (live)                                                               \
+        alloc_heap_sift(heap, live, 0, runs, events);                         \
+    }                                                                         \
+  for (NSUInteger i = 0; i < count; i++)                                      \
+    {                                                                         \
+      if (src[i] == i) continue;                                              \
+      GSPAllocationEvent saved = events[i];                                   \
+      NSUInteger at = i;                                                      \
+      while (src[at] != i)                                                    \
+        {                                                                     \
+          NSUInteger from = src[at];                                          \
+          events[at] = events[from];                                          \
+          src[at] = (INDEX)at;                                                \
+          at = from;                                                          \
+        }                                                                     \
+      events[at] = saved;                                                     \
+      src[at] = (INDEX)at;                                                    \
+    }                                                                         \
+}
+
+GSP_DEFINE_ALLOC_MERGE(alloc_merge_narrow, uint32_t)
+GSP_DEFINE_ALLOC_MERGE(alloc_merge_wide, NSUInteger)
+
 @implementation GSPProcess
 {
   NSString *_streamPath;
@@ -1329,7 +1384,8 @@ compare_refs(const void *a, const void *b)
          unresolved references (rare) are dropped.  */
       _pendingCount = 0;
       /* Sort indices, then permute records in place. A second full event
-         array costs 48 bytes per event; one index array costs 8 on 64-bit.
+         array costs 48 bytes per event; one index array costs 4 (8 on
+         64-bit from 2^32 events on).
          Each thread's ring flushes in time order, so the array is a few
          thousand sorted runs (3957 in a 38-million-event server trace):
          merge them in one pass with a heap of run heads instead of
@@ -1337,7 +1393,8 @@ compare_refs(const void *a, const void *b)
          random reads over every event. Ties go to the earlier run, so the
          order stays stable. */
       GSPTraceGrowingTable = "sort scratch";
-      NSUInteger *src = GSPTraceGrowRealloc(NULL, _allocCount * sizeof(NSUInteger));
+      size_t width = GSPTraceSortIndexWidth(_allocCount);
+      void *src = GSPTraceGrowRealloc(NULL, _allocCount * width);
       NSUInteger runCount = 1;
       for (NSUInteger i = 1; i < _allocCount; i++)
         if (_allocs[i].time < _allocs[i - 1].time)
@@ -1362,35 +1419,12 @@ compare_refs(const void *a, const void *b)
       runs[r].end = _allocCount;
       for (NSUInteger k = 0; k < runCount; k++)
         heap[k] = k;
-      for (NSUInteger k = runCount / 2; k-- > 0; )
-        alloc_heap_sift(heap, runCount, k, runs, _allocs);
-      NSUInteger live = runCount;
-      for (NSUInteger out = 0; out < _allocCount; out++)
-        {
-          alloc_run *top = &runs[heap[0]];
-          src[out] = top->next++;
-          if (top->next == top->end)
-            heap[0] = heap[--live];
-          if (live)
-            alloc_heap_sift(heap, live, 0, runs, _allocs);
-        }
+      if (width == sizeof(uint32_t))
+        alloc_merge_narrow(_allocs, _allocCount, src, runs, heap, runCount);
+      else
+        alloc_merge_wide(_allocs, _allocCount, src, runs, heap, runCount);
       free(runs);
       free(heap);
-      for (NSUInteger i = 0; i < _allocCount; i++)
-        {
-          if (src[i] == i) continue;
-          GSPAllocationEvent saved = _allocs[i];
-          NSUInteger at = i;
-          while (src[at] != i)
-            {
-              NSUInteger from = src[at];
-              _allocs[at] = _allocs[from];
-              src[at] = at;
-              at = from;
-            }
-          _allocs[at] = saved;
-          src[at] = at;
-        }
       free(src);
     }
   if (_tagCount > 1)
