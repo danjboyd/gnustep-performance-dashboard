@@ -127,6 +127,84 @@ hex(const char *s)
     }
 }
 
+/* The incremental hash, fed in uneven pieces across block boundaries,
+   matches the one-shot result.  */
+- (void) testSHA256StreamsInPieces
+{
+  NSMutableData *million = [NSMutableData dataWithLength: 1000000];
+  memset([million mutableBytes], 'a', 1000000);
+  const uint8_t *p = [million bytes];
+  GSPResultSHA256 c;
+  uint8_t d[32];
+  GSPResultSHA256Init(&c);
+  size_t at = 0, step = 1;
+  while (at < 1000000)
+    {
+      size_t n = step < 1000000 - at ? step : 1000000 - at;
+      GSPResultSHA256Update(&c, p + at, n);
+      at += n;
+      step = step * 7 % 191 + 1;
+    }
+  GSPResultSHA256Final(&c, d);
+  NSMutableString *h = [NSMutableString string];
+  for (int i = 0; i < 32; i++)
+    [h appendFormat: @"%02x", d[i]];
+  XCTAssertEqualObjects(h, @"cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+}
+
+/* The sorted text is, per section, the count and the sum mod 2^256 of
+   the SHA-256 of each line of the plain text, and no lines.  */
+- (void) testSortedSectionsSumThePlainLines
+{
+  GSPTrace *t = [self read: fixture(NO, NO, NO) name: @"result-sums"];
+  NSArray *plain = [GSPResultText(t, NO) componentsSeparatedByString: @"\n"];
+  NSString *sorted = GSPResultText(t, YES);
+  uint8_t sum[32] = { 0 };
+  unsigned long long count = 0;
+  NSUInteger sections = 0;
+  for (NSString *l in plain)
+    {
+      if ([l hasPrefix: @"end "])
+        {
+          NSArray *w = [l componentsSeparatedByString: @" "];
+          NSMutableString *hex = [NSMutableString string];
+          for (int i = 0; i < 32; i++)
+            [hex appendFormat: @"%02x", sum[i]];
+          NSString *expect = [NSString stringWithFormat: @"\nsection %@ count=%llu sum=%@\n", w[1], count, hex];
+          XCTAssertTrue([sorted rangeOfString: expect].location != NSNotFound, @"%@", expect);
+          XCTAssertEqualObjects(w[2], ([NSString stringWithFormat: @"count=%llu", count]));
+          memset(sum, 0, sizeof sum);
+          count = 0;
+          sections++;
+        }
+      else if ([l hasPrefix: @"process "])
+        {
+          NSString *pl = [NSString stringWithFormat: @"\n%@\n", l];
+          XCTAssertTrue([sorted rangeOfString: pl].location != NSNotFound);
+        }
+      else if ([l length] && ![l hasPrefix: @"gsp-result"] && ![l hasPrefix: @"trace "])
+        {
+          NSData *u = [l dataUsingEncoding: NSUTF8StringEncoding];
+          GSPResultSHA256 c;
+          uint8_t d[32];
+          GSPResultSHA256Init(&c);
+          GSPResultSHA256Update(&c, [u bytes], [u length]);
+          GSPResultSHA256Final(&c, d);
+          unsigned carry = 0;
+          for (int i = 31; i >= 0; i--)
+            {
+              carry += sum[i] + d[i];
+              sum[i] = (uint8_t)carry;
+              carry >>= 8;
+            }
+          count++;
+        }
+    }
+  XCTAssertEqual(sections, 13u);
+  XCTAssertTrue([sorted hasPrefix: @"gsp-result 2 sorted\n"]);
+  XCTAssertTrue([sorted rangeOfString: @"\nalloc "].location == NSNotFound);
+}
+
 /* Every section is written with its count, fields by name, strings
    escaped and stacks as frames; the hash is the SHA-256 of the text and
    two reads of one bundle agree.  */
@@ -135,14 +213,14 @@ hex(const char *s)
   TraceBuilder *b = fixture(NO, NO, NO);
   GSPTrace *t = [self read: b name: @"result-stable"];
   NSString *text = GSPResultText(t, NO);
-  for (NSString *s in @[ @"gsp-result 1\n", @"\ntrace processes=1 target=5151\n",
-                         @"\nprocess pid=5151 ", @"\nsection threads count=2\n",
-                         @"\nsection allocations count=41\n", @"\nsection tags count=2\n",
-                         @"\nsection refcounts count=0\n", @"\nsection io count=1\n",
-                         @"\nsection samples count=12\n", @"\nsection thread-states count=1\n",
-                         @"\nsection signposts count=1\n", @"\nsection logs count=0\n",
-                         @"\nsection zombies count=0\n", @"\nsection leak-snapshots count=2\n",
-                         @"\nsection allocation-analysis count=", @"\nsection blocked-by-wait count=",
+  for (NSString *s in @[ @"gsp-result 2\n", @"\ntrace processes=1 target=5151\n",
+                         @"\nprocess pid=5151 ", @"\nend threads count=2\n",
+                         @"\nend allocations count=41\n", @"\nend tags count=2\n",
+                         @"\nend refcounts count=0\n", @"\nend io count=1\n",
+                         @"\nend samples count=12\n", @"\nend thread-states count=1\n",
+                         @"\nend signposts count=1\n", @"\nend logs count=0\n",
+                         @"\nend zombies count=0\n", @"\nend leak-snapshots count=2\n",
+                         @"\nend allocation-analysis count=", @"\nend blocked-by-wait count=",
                          @"name=\"worker \\\"one\\\"\"", @"frames=[0x1010,0x2010,0x3010]",
                          @"class=\"Widget\"", @"begin-message=\"start\" end-message=\"done\"" ])
     XCTAssertTrue([text rangeOfString: s].location != NSNotFound, @"%@", s);

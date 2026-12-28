@@ -40,29 +40,141 @@ sha256_block(uint32_t h[8], const uint8_t *p)
   h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
 }
 
+void
+GSPResultSHA256Init(GSPResultSHA256 *c)
+{
+  static const uint32_t iv[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                                  0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
+  memcpy(c->h, iv, sizeof iv);
+  c->length = 0;
+  c->used = 0;
+}
+
+void
+GSPResultSHA256Update(GSPResultSHA256 *c, const void *bytes, size_t length)
+{
+  const uint8_t *p = bytes;
+  c->length += length;
+  if (c->used)
+    {
+      size_t take = 64 - c->used < length ? 64 - c->used : length;
+      memcpy(c->block + c->used, p, take);
+      c->used += take; p += take; length -= take;
+      if (c->used < 64)
+        return;
+      sha256_block(c->h, c->block);
+      c->used = 0;
+    }
+  for (; length >= 64; p += 64, length -= 64)
+    sha256_block(c->h, p);
+  memcpy(c->block, p, length);
+  c->used = length;
+}
+
+void
+GSPResultSHA256Final(GSPResultSHA256 *c, uint8_t digest[32])
+{
+  uint64_t bits = c->length * 8;
+  uint8_t pad[72] = { 0x80 };
+  size_t n = c->used < 56 ? 56 - c->used : 120 - c->used;
+  for (int b = 0; b < 8; b++)
+    pad[n + b] = (uint8_t)(bits >> (56 - 8 * b));
+  GSPResultSHA256Update(c, pad, n + 8);
+  for (int j = 0; j < 8; j++)
+    for (int b = 0; b < 4; b++)
+      digest[4 * j + b] = (uint8_t)(c->h[j] >> (24 - 8 * b));
+}
+
+static NSString *
+hex32(const uint8_t d[32])
+{
+  char s[65];
+  for (int i = 0; i < 32; i++)
+    snprintf(s + 2 * i, 3, "%02x", d[i]);
+  return [NSString stringWithUTF8String: s];
+}
+
 NSString *
 GSPResultSHA256Hex(NSData *data)
 {
-  uint32_t h[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-                    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
-  const uint8_t *p = [data bytes];
-  uint64_t n = [data length], i = 0;
-  for (; n - i >= 64; i += 64)
-    sha256_block(h, p + i);
-  uint8_t tail[128] = { 0 };
-  uint64_t rest = n - i;
-  memcpy(tail, p + i, rest);
-  tail[rest] = 0x80;
-  uint64_t len = rest < 56 ? 64 : 128, bits = n * 8;
-  for (int b = 0; b < 8; b++)
-    tail[len - 1 - b] = (uint8_t)(bits >> (8 * b));
-  sha256_block(h, tail);
-  if (len == 128)
-    sha256_block(h, tail + 64);
-  NSMutableString *s = [NSMutableString stringWithCapacity: 64];
-  for (int j = 0; j < 8; j++)
-    [s appendFormat: @"%08x", h[j]];
-  return s;
+  GSPResultSHA256 c;
+  uint8_t d[32];
+  GSPResultSHA256Init(&c);
+  GSPResultSHA256Update(&c, [data bytes], [data length]);
+  GSPResultSHA256Final(&c, d);
+  return hex32(d);
+}
+
+/* --- the line stream ---------------------------------------------------- */
+
+typedef void (*sink_fn)(void *context, const char *bytes, size_t length);
+
+typedef struct
+{
+  BOOL sorted;
+  GSPResultSHA256 total;
+  sink_fn sink;
+  void *context;
+  uint64_t count;        /* lines in the current section */
+  uint8_t sum[32];       /* sorted: big-endian sum of line digests */
+} emitter;
+
+/* Every byte of the text goes through here: into the hash and the sink.  */
+static void
+out(emitter *e, const char *bytes, size_t length)
+{
+  GSPResultSHA256Update(&e->total, bytes, length);
+  if (e->sink)
+    e->sink(e->context, bytes, length);
+}
+
+static void
+out_line(emitter *e, NSString *line)
+{
+  const char *u = [line UTF8String];
+  out(e, u, strlen(u));
+  out(e, "\n", 1);
+}
+
+static void
+begin(emitter *e)
+{
+  e->count = 0;
+  memset(e->sum, 0, sizeof e->sum);
+}
+
+static void
+line(emitter *e, NSString *text)
+{
+  e->count++;
+  if (!e->sorted)
+    {
+      out_line(e, text);
+      return;
+    }
+  const char *u = [text UTF8String];
+  GSPResultSHA256 c;
+  uint8_t d[32];
+  GSPResultSHA256Init(&c);
+  GSPResultSHA256Update(&c, u, strlen(u));
+  GSPResultSHA256Final(&c, d);
+  unsigned carry = 0;
+  for (int i = 31; i >= 0; i--)
+    {
+      carry += e->sum[i] + d[i];
+      e->sum[i] = (uint8_t)carry;
+      carry >>= 8;
+    }
+}
+
+static void
+end(emitter *e, NSString *name)
+{
+  if (e->sorted)
+    out_line(e, [NSString stringWithFormat: @"section %@ count=%llu sum=%@", name,
+                   (unsigned long long)e->count, hex32(e->sum)]);
+  else
+    out_line(e, [NSString stringWithFormat: @"end %@ count=%llu", name, (unsigned long long)e->count]);
 }
 
 /* --- canonical text --------------------------------------------------- */
@@ -114,172 +226,206 @@ pid_order(id a, id b, void *context)
   return x < y ? NSOrderedAscending : x > y ? NSOrderedDescending : NSOrderedSame;
 }
 
-static void
-section(NSMutableString *out, NSString *name, NSMutableArray *lines, BOOL sorted)
-{
-  if (sorted)
-    [lines sortUsingFunction: literal_order context: NULL];
-  [out appendFormat: @"section %@ count=%lu\n", name, (unsigned long)[lines count]];
-  for (NSString *line in lines)
-    {
-      [out appendString: line];
-      [out appendString: @"\n"];
-    }
-}
+/* Each line's temporaries are released before the next, so a section of
+   any length holds only one line's strings.  */
+#define LINE(e, ...) do { @autoreleasepool { line((e), [NSString stringWithFormat: __VA_ARGS__]); } } while (0)
 
 static void
-process_text(NSMutableString *out, GSPTrace *trace, GSPProcess *p, BOOL sorted)
+process_text(emitter *e, GSPTrace *trace, GSPProcess *p)
 {
   GSPStackTable *st = p.stacks;
-  [out appendFormat: @"process pid=%d ppid=%d executable=%@ start=%llu end=%llu clean=%d dropped=%llu\n",
-     p.pid, p.ppid, q(p.executablePath), (unsigned long long)p.startTime,
-     (unsigned long long)p.endTime, p.finishedCleanly ? 1 : 0, (unsigned long long)p.droppedSamples];
-  NSMutableArray *l = [NSMutableArray array];
+  @autoreleasepool
+    {
+      out_line(e, [NSString stringWithFormat:
+         @"process pid=%d ppid=%d executable=%@ start=%llu end=%llu clean=%d dropped=%llu",
+         p.pid, p.ppid, q(p.executablePath), (unsigned long long)p.startTime,
+         (unsigned long long)p.endTime, p.finishedCleanly ? 1 : 0, (unsigned long long)p.droppedSamples]);
+    }
 
+  begin(e);
   for (GSPThreadInfo *t in [p sortedThreads])
-    [l addObject: [NSString stringWithFormat: @"thread tid=%u name=%@ main=%d start=%llu end=%llu",
-       t.tid, q(t.name), t.isMain ? 1 : 0, (unsigned long long)t.startTime, (unsigned long long)t.endTime]];
-  section(out, @"threads", l, sorted);
+    LINE(e, @"thread tid=%u name=%@ main=%d start=%llu end=%llu",
+         t.tid, q(t.name), t.isMain ? 1 : 0, (unsigned long long)t.startTime, (unsigned long long)t.endTime);
+  end(e, @"threads");
 
-  l = [NSMutableArray array];
+  begin(e);
   const GSPAllocationEvent *a = p.allocationEvents;
   for (NSUInteger i = 0; i < p.allocationEventCount; i++)
-    [l addObject: [NSString stringWithFormat:
-       @"alloc time=%llu address=0x%llx size=%llu old=0x%llx tid=%u free=%d frames=%@",
-       (unsigned long long)a[i].time, (unsigned long long)a[i].address,
-       (unsigned long long)a[i].size, (unsigned long long)a[i].oldAddress, a[i].tid,
-       a[i].isFree ? 1 : 0, frames(st, a[i].stack)]];
-  section(out, @"allocations", l, sorted);
+    LINE(e, @"alloc time=%llu address=0x%llx size=%llu old=0x%llx tid=%u free=%d frames=%@",
+         (unsigned long long)a[i].time, (unsigned long long)a[i].address,
+         (unsigned long long)a[i].size, (unsigned long long)a[i].oldAddress, a[i].tid,
+         a[i].isFree ? 1 : 0, frames(st, a[i].stack));
+  end(e, @"allocations");
 
-  l = [NSMutableArray array];
+  begin(e);
   const GSPTagEvent *g = p.tagEvents;
   for (NSUInteger i = 0; i < p.tagEventCount; i++)
-    [l addObject: [NSString stringWithFormat: @"tag time=%llu address=0x%llx class=%@",
-       (unsigned long long)g[i].time, (unsigned long long)g[i].address,
-       q([p stringForID: g[i].className])]];
-  section(out, @"tags", l, sorted);
+    LINE(e, @"tag time=%llu address=0x%llx class=%@",
+         (unsigned long long)g[i].time, (unsigned long long)g[i].address,
+         q([p stringForID: g[i].className]));
+  end(e, @"tags");
 
-  l = [NSMutableArray array];
+  begin(e);
   const GSPRefCountEvent *r = p.refCountEvents;
   for (NSUInteger i = 0; i < p.refCountEventCount; i++)
-    [l addObject: [NSString stringWithFormat:
-       @"refcount time=%llu address=0x%llx tid=%u kind=%d count=%d frames=%@",
-       (unsigned long long)r[i].time, (unsigned long long)r[i].address, r[i].tid,
-       r[i].kind, r[i].refcount, frames(st, r[i].stack)]];
-  section(out, @"refcounts", l, sorted);
+    LINE(e, @"refcount time=%llu address=0x%llx tid=%u kind=%d count=%d frames=%@",
+         (unsigned long long)r[i].time, (unsigned long long)r[i].address, r[i].tid,
+         r[i].kind, r[i].refcount, frames(st, r[i].stack));
+  end(e, @"refcounts");
 
-  l = [NSMutableArray array];
+  begin(e);
   const GSPIOEvent *io = p.ioEvents;
   for (NSUInteger i = 0; i < p.ioEventCount; i++)
-    [l addObject: [NSString stringWithFormat:
-       @"io time=%llu duration=%llu result=%lld fd=%d name=%@ tid=%u op=%u flags=%u frames=%@",
-       (unsigned long long)io[i].time, (unsigned long long)io[i].duration,
-       (long long)io[i].result, io[i].fd, io[i].name ? q([p stringForID: io[i].name]) : @"null",
-       io[i].tid, io[i].op, io[i].flags, frames(st, io[i].stack)]];
-  section(out, @"io", l, sorted);
+    LINE(e, @"io time=%llu duration=%llu result=%lld fd=%d name=%@ tid=%u op=%u flags=%u frames=%@",
+         (unsigned long long)io[i].time, (unsigned long long)io[i].duration,
+         (long long)io[i].result, io[i].fd, io[i].name ? q([p stringForID: io[i].name]) : @"null",
+         io[i].tid, io[i].op, io[i].flags, frames(st, io[i].stack));
+  end(e, @"io");
 
-  l = [NSMutableArray array];
+  begin(e);
   const GSPSample *sm = p.samples;
   for (NSUInteger i = 0; i < p.sampleCount; i++)
     {
       GSPSampleMetadata md = [p metadataForSample: &sm[i]];
-      [l addObject: [NSString stringWithFormat:
-         @"sample time=%llu tid=%u kind=%u weight=%u duration=%llu flags=%u wait=%u syscall=%d frames=%@",
-         (unsigned long long)sm[i].time, sm[i].tid, sm[i].kind, sm[i].weight,
-         (unsigned long long)md.durationNS, md.flags, md.waitKind, md.syscallNumber,
-         frames(st, sm[i].stack)]];
+      LINE(e, @"sample time=%llu tid=%u kind=%u weight=%u duration=%llu flags=%u wait=%u syscall=%d frames=%@",
+           (unsigned long long)sm[i].time, sm[i].tid, sm[i].kind, sm[i].weight,
+           (unsigned long long)md.durationNS, md.flags, md.waitKind, md.syscallNumber,
+           frames(st, sm[i].stack));
     }
-  section(out, @"samples", l, sorted);
+  end(e, @"samples");
 
-  l = [NSMutableArray array];
+  begin(e);
   const GSPThreadStateEvent *ts = p.threadStates;
   for (NSUInteger i = 0; i < p.threadStateCount; i++)
-    [l addObject: [NSString stringWithFormat: @"state time=%llu first=%llu tid=%u polls=%u state=%u",
-       (unsigned long long)ts[i].time, (unsigned long long)ts[i].firstTime, ts[i].tid,
-       ts[i].polls, ts[i].state]];
-  section(out, @"thread-states", l, sorted);
+    LINE(e, @"state time=%llu first=%llu tid=%u polls=%u state=%u",
+         (unsigned long long)ts[i].time, (unsigned long long)ts[i].firstTime, ts[i].tid,
+         ts[i].polls, ts[i].state);
+  end(e, @"thread-states");
 
-  l = [NSMutableArray array];
+  begin(e);
   for (GSPSignpost *sp in p.signposts)
-    [l addObject: [NSString stringWithFormat:
-       @"signpost subsystem=%@ category=%@ name=%@ id=%llu tid=%u begin=%llu end=%llu event=%d open=%d begin-message=%@ end-message=%@",
-       q(sp.subsystem), q(sp.category), q(sp.name), (unsigned long long)sp.signpostID, sp.tid,
-       (unsigned long long)sp.beginTime, (unsigned long long)sp.endTime, sp.isEvent ? 1 : 0,
-       sp.isOpen ? 1 : 0, q(sp.beginMessage), q(sp.endMessage)]];
-  section(out, @"signposts", l, sorted);
+    LINE(e, @"signpost subsystem=%@ category=%@ name=%@ id=%llu tid=%u begin=%llu end=%llu event=%d open=%d begin-message=%@ end-message=%@",
+         q(sp.subsystem), q(sp.category), q(sp.name), (unsigned long long)sp.signpostID, sp.tid,
+         (unsigned long long)sp.beginTime, (unsigned long long)sp.endTime, sp.isEvent ? 1 : 0,
+         sp.isOpen ? 1 : 0, q(sp.beginMessage), q(sp.endMessage));
+  end(e, @"signposts");
 
-  l = [NSMutableArray array];
+  begin(e);
   for (GSPLogMessage *m in p.logMessages)
-    [l addObject: [NSString stringWithFormat: @"log time=%llu tid=%u level=%d subsystem=%@ category=%@ message=%@",
-       (unsigned long long)m.time, m.tid, m.level, q(m.subsystem), q(m.category), q(m.message)]];
-  section(out, @"logs", l, sorted);
+    LINE(e, @"log time=%llu tid=%u level=%d subsystem=%@ category=%@ message=%@",
+         (unsigned long long)m.time, m.tid, m.level, q(m.subsystem), q(m.category), q(m.message));
+  end(e, @"logs");
 
-  l = [NSMutableArray array];
+  begin(e);
   for (GSPZombieEvent *z in p.zombies)
-    [l addObject: [NSString stringWithFormat: @"zombie time=%llu tid=%u address=0x%llx selector=%@ class=%@ frames=%@",
-       (unsigned long long)z.time, z.tid, (unsigned long long)z.address, q(z.selector),
-       q(z.className), frames(st, z.stack)]];
-  section(out, @"zombies", l, sorted);
+    LINE(e, @"zombie time=%llu tid=%u address=0x%llx selector=%@ class=%@ frames=%@",
+         (unsigned long long)z.time, z.tid, (unsigned long long)z.address, q(z.selector),
+         q(z.className), frames(st, z.stack));
+  end(e, @"zombies");
 
-  l = [NSMutableArray array];
+  begin(e);
   for (GSPLeakSnapshot *s in p.leakSnapshots)
     {
-      [l addObject: [NSString stringWithFormat:
-         @"leak-snapshot ordinal=%u time=%llu live-count=%llu live-bytes=%llu leaked-bytes=%llu leaks=%lu",
-         s.ordinal, (unsigned long long)s.time, (unsigned long long)s.liveCount,
-         (unsigned long long)s.liveBytes, (unsigned long long)s.leakedBytes,
-         (unsigned long)[s.leaks count]]];
+      LINE(e, @"leak-snapshot ordinal=%u time=%llu live-count=%llu live-bytes=%llu leaked-bytes=%llu leaks=%lu",
+           s.ordinal, (unsigned long long)s.time, (unsigned long long)s.liveCount,
+           (unsigned long long)s.liveBytes, (unsigned long long)s.leakedBytes,
+           (unsigned long)[s.leaks count]);
       for (GSPLeak *k in s.leaks)
-        [l addObject: [NSString stringWithFormat: @"leak ordinal=%u address=0x%llx size=%llu class=%@ frames=%@",
-           s.ordinal, (unsigned long long)k.address, (unsigned long long)k.size,
-           q(k.className), frames(st, k.stack)]];
+        LINE(e, @"leak ordinal=%u address=0x%llx size=%llu class=%@ frames=%@",
+             s.ordinal, (unsigned long long)k.address, (unsigned long long)k.size,
+             q(k.className), frames(st, k.stack));
     }
-  section(out, @"leak-snapshots", l, sorted);
+  end(e, @"leak-snapshots");
 
   /* Derived results.  */
-  l = [NSMutableArray array];
-  GSPAllocationAnalysis *an = [[GSPAllocationAnalysis alloc] initWithProcess: p];
-  NSArray *names = an.categoryNames;
-  for (NSUInteger i = 0; i < an.recordCount; i++)
+  @autoreleasepool
     {
-      const GSPAllocationRecord *rec = &an.records[i];
-      [l addObject: [NSString stringWithFormat:
-         @"allocation alloc=%llu free=%llu address=0x%llx size=%llu tid=%u category=%@ frames=%@",
-         (unsigned long long)rec->allocTime, (unsigned long long)rec->freeTime,
-         (unsigned long long)rec->address, (unsigned long long)rec->size, rec->tid,
-         q(rec->category < [names count] ? names[rec->category] : nil), frames(st, rec->stack)]];
+      begin(e);
+      GSPAllocationAnalysis *an = [[GSPAllocationAnalysis alloc] initWithProcess: p];
+      NSArray *names = an.categoryNames;
+      for (NSUInteger i = 0; i < an.recordCount; i++)
+        {
+          const GSPAllocationRecord *rec = &an.records[i];
+          LINE(e, @"allocation alloc=%llu free=%llu address=0x%llx size=%llu tid=%u category=%@ frames=%@",
+               (unsigned long long)rec->allocTime, (unsigned long long)rec->freeTime,
+               (unsigned long long)rec->address, (unsigned long long)rec->size, rec->tid,
+               q(rec->category < [names count] ? names[rec->category] : nil), frames(st, rec->stack));
+        }
+      LINE(e, @"allocation-peak live-bytes=%llu", (unsigned long long)an.peakLiveBytes);
+      end(e, @"allocation-analysis");
     }
-  [l addObject: [NSString stringWithFormat: @"allocation-peak live-bytes=%llu",
-     (unsigned long long)an.peakLiveBytes]];
-  section(out, @"allocation-analysis", l, sorted);
 
-  l = [NSMutableArray array];
-  NSDictionary *blocked = GSPBlockedTimeByWait(trace, p);
-  /* NSNumber tid -> wait category -> NSNumber nanoseconds.  */
-  for (NSNumber *tid in [[blocked allKeys] sortedArrayUsingSelector: @selector(compare:)])
+  @autoreleasepool
     {
-      NSDictionary *row = blocked[tid];
-      for (NSString *wait in [[row allKeys] sortedArrayUsingFunction: literal_order context: NULL])
-        [l addObject: [NSString stringWithFormat: @"blocked tid=%u wait=%@ ns=%llu",
-           [tid unsignedIntValue], q(wait), [row[wait] unsignedLongLongValue]]];
+      begin(e);
+      /* NSNumber tid -> wait category -> NSNumber nanoseconds.  */
+      NSDictionary *blocked = GSPBlockedTimeByWait(trace, p);
+      for (NSNumber *tid in [[blocked allKeys] sortedArrayUsingSelector: @selector(compare:)])
+        {
+          NSDictionary *row = blocked[tid];
+          for (NSString *wait in [[row allKeys] sortedArrayUsingFunction: literal_order context: NULL])
+            LINE(e, @"blocked tid=%u wait=%@ ns=%llu",
+                 [tid unsignedIntValue], q(wait), [row[wait] unsignedLongLongValue]);
+        }
+      end(e, @"blocked-by-wait");
     }
-  section(out, @"blocked-by-wait", l, sorted);
+}
+
+static NSString *
+emit(GSPTrace *trace, BOOL sorted, sink_fn sink, void *context)
+{
+  emitter e = { .sorted = sorted, .sink = sink, .context = context };
+  GSPResultSHA256Init(&e.total);
+  out_line(&e, sorted ? @"gsp-result 2 sorted" : @"gsp-result 2");
+  out_line(&e, [NSString stringWithFormat: @"trace processes=%lu target=%d",
+                  (unsigned long)[trace.processes count], trace.targetProcess.pid]);
+  for (GSPProcess *p in [trace.processes sortedArrayUsingFunction: pid_order context: NULL])
+    process_text(&e, trace, p);
+  uint8_t d[32];
+  GSPResultSHA256Final(&e.total, d);
+  return hex32(d);
+}
+
+static void
+file_sink(void *context, const char *bytes, size_t length)
+{
+  fwrite(bytes, 1, length, (FILE *)context);
+}
+
+static void
+string_sink(void *context, const char *bytes, size_t length)
+{
+  [(__bridge NSMutableData *)context appendBytes: bytes length: length];
 }
 
 NSString *
-GSPResultText(GSPTrace *trace, BOOL sorted)
+GSPResultWrite(GSPTrace *trace, BOOL sorted, FILE *text)
 {
-  NSMutableString *out = [NSMutableString stringWithString: @"gsp-result 1\n"];
-  [out appendFormat: @"trace processes=%lu target=%d\n", (unsigned long)[trace.processes count],
-     trace.targetProcess.pid];
-  NSArray *processes = [trace.processes sortedArrayUsingFunction: pid_order context: NULL];
-  for (GSPProcess *p in processes)
-    process_text(out, trace, p, sorted);
-  return out;
+  return emit(trace, sorted, text ? file_sink : NULL, text);
 }
 
 NSString *
 GSPResultHash(GSPTrace *trace, BOOL sorted)
 {
-  return GSPResultSHA256Hex([GSPResultText(trace, sorted) dataUsingEncoding: NSUTF8StringEncoding]);
+  return emit(trace, sorted, NULL, NULL);
+}
+
+NSString *
+GSPResultText(GSPTrace *trace, BOOL sorted)
+{
+  NSMutableData *d = [NSMutableData data];
+  emit(trace, sorted, string_sink, (__bridge void *)d);
+  return [[NSString alloc] initWithData: d encoding: NSUTF8StringEncoding];
+}
+
+void
+GSPResultDecodeOnly(GSPTrace *trace)
+{
+  for (GSPProcess *p in trace.processes)
+    @autoreleasepool
+      {
+        GSPAllocationAnalysis *an = [[GSPAllocationAnalysis alloc] initWithProcess: p];
+        (void)an.recordCount;
+        (void)GSPBlockedTimeByWait(trace, p);
+      }
 }
