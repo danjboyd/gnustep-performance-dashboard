@@ -101,7 +101,9 @@ typedef struct pending_ref
 /* The trace reader's realloc, replaceable so a test can make it fail.
    GSPTraceGrowingTable names the table each call is for (the element type
    of an event table, "stack map" or "sort scratch"), so a test can fail
-   one table's growth.  */
+   one table's growth. It is only for tests: a plain global written on
+   every growth, not thread-safe, and meaningless when traces are read on
+   several threads at once.  */
 void *(*GSPTraceGrowRealloc)(void *ptr, size_t size) = realloc;
 const char *GSPTraceGrowingTable;
 
