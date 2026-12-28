@@ -18,6 +18,9 @@
 - (instancetype) initWithRecordingOptions: (GSPRecordingOptions *)options;
 
 @property (nonatomic, readonly) NSString *tracePath;
+/* Set when the live trace could not be read (shown in the status bar);
+   nil otherwise.  */
+@property (nonatomic, readonly) NSString *unreadableMessage;
 @property (nonatomic, readonly) BOOL isRecording;
 @property (nonatomic, readonly) int recordingTargetPID;
 @property (nonatomic, readonly) BOOL isTemporary;   /* unsaved recording */

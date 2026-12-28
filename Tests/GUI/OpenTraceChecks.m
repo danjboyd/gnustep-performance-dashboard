@@ -11,6 +11,7 @@
 #import "Dashboard/PDTimelineView.h"
 #import "Dashboard/PDTheme.h"
 #include <os/signpost.h>
+#include <GSPerformance/gsp_format.h>
 #include <stdarg.h>
 #include <string.h>
 
@@ -106,6 +107,52 @@ static id gatedRead(id receiver, SEL selector, id path, NSError **error)
   [readGate unlock];
   return ((id (*)(id, SEL, id, NSError **))originalRead)(receiver, selector, path, error);
 }
+
+/* Live reads (v0.1.19 R1): the window's timer and recorder callbacks.  */
+@interface PDTraceWindowController (LiveChecks)
+- (void) tick: (NSTimer *)timer;
+- (void) recorder: (GSPRecorder *)recorder didFinishWithError: (NSError *)error;
+- (void) saveTraceAs: (id)sender;
+@end
+
+/* A copy of the sample whose stream holds only its header and the first
+   half of its records (no END), as a live recording would. *full gets the
+   whole stream, *mid the end of 50 more records.  */
+static NSString *
+liveCopy(NSString *sample, NSString *name, NSString **stream, NSData **full, NSUInteger *mid)
+{
+  NSFileManager *fm = [NSFileManager defaultManager];
+  NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent: name];
+  [fm removeItemAtPath: dir error: NULL];
+  [fm copyItemAtPath: sample toPath: dir error: NULL];
+  for (NSString *f in [fm contentsOfDirectoryAtPath: dir error: NULL])
+    if ([f hasPrefix: @"events-"] && [f hasSuffix: @".bin"])
+      *stream = [dir stringByAppendingPathComponent: f];
+  NSData *bytes = [NSData dataWithContentsOfFile: *stream];
+  const uint8_t *b = [bytes bytes];
+  NSUInteger length = [bytes length], off = ((const gsp_file_header *)b)->header_size;
+  NSMutableArray *ends = [NSMutableArray array];
+  while (off + sizeof(gsp_record) <= length)
+    {
+      const gsp_record *r = (const gsp_record *)(b + off);
+      if (r->type == GSP_REC_END || r->size < sizeof(gsp_record) || off + r->size > length)
+        break;
+      off += r->size;
+      [ends addObject: @(off)];
+    }
+  NSUInteger half = [ends count] / 2;
+  check([ends count] > 200, @"the sample stream has records to split");
+  *full = bytes;
+  *mid = [ends[half + 50] unsignedIntegerValue];
+  [[bytes subdataWithRange: NSMakeRange(0, [ends[half] unsignedIntegerValue])]
+    writeToFile: *stream atomically: NO];
+  return dir;
+}
+
+static NSString *saveDestination;
+static NSInteger acceptSavePanel(id self, SEL cmd, id directory, id file)
+{ return NSOKButton; }
+static id savePanelFilename(id self, SEL cmd) { return saveDestination; }
 
 static void waitForEnds(unsigned count)
 {
@@ -274,6 +321,114 @@ int main(int argc, const char **argv)
           && [lastAlertMessage hasPrefix: @"Not enough memory to read the trace"],
           [NSString stringWithFormat: @"trace read out of memory: one error alert saying so (%@)",
                     lastAlertMessage]);
+      }
+      /* A live recording whose stream turns corrupt after more records
+         arrive (v0.1.19 R1): the window stops reading it, says so once,
+         detaches the poisoned model and stays up.  */
+      {
+        NSString *stream = nil;
+        NSData *full = nil;
+        NSUInteger mid = 0;
+        NSString *live = liveCopy(sample, @"pd-live-corrupt.gstrace", &stream, &full, &mid);
+        PDTraceWindowController *w = [[PDTraceWindowController alloc]
+          initWithTracePath: live error: NULL];
+        GSPTrace *before = [w valueForKey: @"_trace"];
+        check(w != nil && before != nil && !before.poisoned
+              && !before.targetProcess.finishedCleanly, @"live trace: its first half opens");
+        NSMutableData *grown = [[full subdataWithRange: NSMakeRange(0, mid)] mutableCopy];
+        struct { gsp_record r; gsp_frames_payload fp; uint64_t frame; } bad;
+        memset(&bad, 0, sizeof(bad));
+        bad.r.type = GSP_REC_STACK;
+        bad.r.size = sizeof(bad);
+        bad.r.time = before.targetProcess.endTime;
+        bad.r.tid = (uint32_t)before.targetProcess.pid;
+        bad.r.aux = 0x80000000u;
+        bad.fp.count = 1;
+        bad.frame = 0x1000;
+        [grown appendBytes: &bad length: sizeof(bad)];
+        [grown writeToFile: stream atomically: NO];
+        unsigned alertsBefore = alerts;
+        NSString *raised = nil;
+        @try { [w tick: nil]; [w tick: nil]; [w tick: nil]; }
+        @catch (NSException *e) { raised = [[e name] copy]; }
+        check(raised == nil, [NSString stringWithFormat:
+          @"live trace: a corrupt record after others raises nothing (%@)", raised]);
+        PDTrackRenderer *renderer = [w valueForKey: @"_renderer"];
+        check(before.poisoned && [w valueForKey: @"_trace"] == nil && renderer.trace == nil
+              && renderer.process == nil && [[w valueForKey: @"_mainSplit"] isHidden],
+          @"live trace: the poisoned model is detached before anything reads it");
+        check(alerts == alertsBefore + 1
+              && [lastAlertMessage rangeOfString: @"could not be read completely"].location != NSNotFound
+              && [lastAlertMessage rangeOfString: @"is corrupt"].location != NSNotFound,
+          [NSString stringWithFormat: @"live trace: reported once, saying why (%@)", lastAlertMessage]);
+        check([[[w valueForKey: @"_statusLabel"] stringValue]
+                rangeOfString: @"could not be read completely; reopen it"].location != NSNotFound
+              && w.unreadableMessage != nil,
+          [NSString stringWithFormat: @"live trace: the status bar keeps saying so (%@)",
+            [[w valueForKey: @"_statusLabel"] stringValue]]);
+        [[w window] close];
+      }
+      /* Out of memory on a live reload: the same, with the reason; with
+         memory back, the finished recording read afresh is attached, and
+         saving it reads the copy, keeping the model when that fails.  */
+      {
+        NSString *stream = nil;
+        NSData *full = nil;
+        NSUInteger mid = 0;
+        NSString *live = liveCopy(sample, @"pd-live-oom.gstrace", &stream, &full, &mid);
+        PDTraceWindowController *w = [[PDTraceWindowController alloc]
+          initWithTracePath: live error: NULL];
+        GSPTrace *before = [w valueForKey: @"_trace"];
+        [full writeToFile: stream atomically: NO];
+        unsigned alertsBefore = alerts;
+        NSString *raised = nil;
+        void *(*savedGrow)(void *, size_t) = GSPTraceGrowRealloc;
+        GSPTraceGrowRealloc = failGrow;
+        @try { [w tick: nil]; }
+        @catch (NSException *e) { raised = [[e name] copy]; }
+        @finally { GSPTraceGrowRealloc = savedGrow; }
+        @try { [w tick: nil]; }
+        @catch (NSException *e) { raised = [[e name] copy]; }
+        check(raised == nil && before.poisoned && [w valueForKey: @"_trace"] == nil
+              && [[w valueForKey: @"_mainSplit"] isHidden],
+          [NSString stringWithFormat: @"live reload out of memory: no exception, model detached (%@)", raised]);
+        check(alerts == alertsBefore + 1
+              && [lastAlertMessage rangeOfString: @"Not enough memory to read the trace"].location != NSNotFound,
+          [NSString stringWithFormat: @"live reload out of memory: reported once, saying so (%@)",
+            lastAlertMessage]);
+        [w recorder: nil didFinishWithError: nil];
+        GSPTrace *fresh = [w valueForKey: @"_trace"];
+        PDTrackRenderer *renderer = [w valueForKey: @"_renderer"];
+        check(fresh != nil && fresh != before && !fresh.poisoned
+              && fresh.targetProcess.finishedCleanly && renderer.trace == fresh
+              && ![[w valueForKey: @"_mainSplit"] isHidden] && w.unreadableMessage == nil
+              && alerts == alertsBefore + 1,
+          @"with memory back, only a fresh valid model is attached when the recording finishes");
+
+        /* Save: the copy is read afresh; out of memory keeps the model.  */
+        saveDestination = [NSTemporaryDirectory() stringByAppendingPathComponent:
+          @"pd-live-saved.gstrace"];
+        [[NSFileManager defaultManager] removeItemAtPath: saveDestination error: NULL];
+        Method run = class_getInstanceMethod([NSSavePanel class], @selector(runModalForDirectory:file:));
+        Method name = class_getInstanceMethod([NSSavePanel class], @selector(filename));
+        IMP originalRun = method_setImplementation(run, (IMP)acceptSavePanel);
+        IMP originalName = method_setImplementation(name, (IMP)savePanelFilename);
+        raised = nil;
+        GSPTraceGrowRealloc = failGrow;
+        @try { [w saveTraceAs: nil]; }
+        @catch (NSException *e) { raised = [[e name] copy]; }
+        @finally
+          {
+            GSPTraceGrowRealloc = savedGrow;
+            method_setImplementation(run, originalRun);
+            method_setImplementation(name, originalName);
+          }
+        check(raised == nil && [w valueForKey: @"_trace"] == fresh && !fresh.poisoned
+              && [w.tracePath isEqual: saveDestination] && alerts == alertsBefore + 1
+              && [[NSFileManager defaultManager] fileExistsAtPath: saveDestination],
+          [NSString stringWithFormat: @"saving reads the copy; out of memory keeps the model shown (%@)",
+            raised]);
+        [[w window] close];
       }
       /* Investigation -refresh: catches out-of-memory exceptions and
          rethrows the rest; a rethrown one reaches the outer handler intact
@@ -567,6 +722,22 @@ int main(int argc, const char **argv)
             [popup selectItemAtIndex: index];
             [NSApp sendAction: popup.action to: popup.target from: popup];
           };
+          /* Run 2 is read when first chosen: out of memory there is
+             reported, and run 1 stays on show, unharmed.  */
+          {
+            unsigned alertsBefore = alerts;
+            NSString *raised = nil;
+            void *(*savedGrow)(void *, size_t) = GSPTraceGrowRealloc;
+            GSPTraceGrowRealloc = failGrow;
+            @try { choose(runs, 1); }
+            @catch (NSException *e) { raised = [[e name] copy]; }
+            @finally { GSPTraceGrowRealloc = savedGrow; }
+            check(raised == nil && [w valueForKey: @"_trace"] == first && !first.poisoned
+                  && [runs.titleOfSelectedItem hasPrefix: @"Run 1 · "] && alerts == alertsBefore + 1
+                  && [lastAlertMessage hasPrefix: @"Not enough memory to read the trace"],
+              [NSString stringWithFormat: @"run switch out of memory: reported once, run 1 kept (%@; %@)",
+                raised, lastAlertMessage]);
+          }
           choose(runs, 1);
           GSPTrace *second = [w valueForKey: @"_trace"];
           PDTrackRenderer *renderer = [w valueForKey: @"_renderer"];

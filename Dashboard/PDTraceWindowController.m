@@ -50,9 +50,13 @@
   NSTimer *_timer;
   NSUInteger _ticks;
   NSDate *_recordStart;
+  /* Set when the live trace could not be read (corrupt, or out of memory):
+     live reads stop until the recording finishes and is read afresh.  */
+  NSString *_unreadableMessage;
 }
 
 - (NSString *) tracePath { return _tracePath; }
+- (NSString *) unreadableMessage { return _unreadableMessage; }
 - (BOOL) isRecording { return _recorder.isRecording; }
 - (int) recordingTargetPID { return _recorder.isRecording ? _recorder.pid : 0; }
 - (BOOL) isTemporary { return _temporary; }
@@ -60,6 +64,38 @@
 
 /* ------------------------------------------------------------------ */
 /* construction                                                        */
+
+/* Reads a trace on the main thread. Running out of memory while reading
+   is reported as an error (code 5, like the background loader), not
+   raised into the run loop.  */
+static GSPTrace *
+PDReadTrace(NSString *path, NSError **error)
+{
+  @try
+    {
+      return [GSPTrace traceWithPath: path error: error];
+    }
+  @catch (NSException *exception)
+    {
+      if (![exception.name isEqual: NSMallocException])
+        @throw exception;
+      if (error)
+        *error = [NSError errorWithDomain: GSPTraceErrorDomain code: 5
+          userInfo: @{NSLocalizedDescriptionKey:
+            exception.reason ?: @"Not enough memory to read the trace"}];
+      return nil;
+    }
+}
+
+/* Whether a failed read means the trace can't be read at all (corrupt or
+   out of memory), as opposed to a recording that has not written enough
+   yet.  */
+static BOOL
+PDTraceUnreadable(NSError *error)
+{
+  return [error.domain isEqual: GSPTraceErrorDomain]
+    && (error.code == 5 || error.code == 6);
+}
 
 static NSTextField *
 label(NSRect frame, NSFont *font)
@@ -205,7 +241,7 @@ push_button(NSString *title, NSRect frame, id target, SEL action)
 
 - (instancetype) initWithTracePath: (NSString *)path error: (NSError **)error
 {
-  GSPTrace *trace = [GSPTrace traceWithPath: path error: error];
+  GSPTrace *trace = PDReadTrace(path, error);
   if (trace == nil)
     return nil;
   if ((self = [super initWithWindow: nil]) != nil)
@@ -496,7 +532,7 @@ run_title(GSPRunSetRun *run)
             (unsigned long)index]}];
       return nil;
     }
-  trace = [GSPTrace traceWithPath: run.path error: error];
+  trace = PDReadTrace(run.path, error);
   if (trace)
     [_runTraces setObject: trace forKey: @(index)];
   return trace;
@@ -634,6 +670,13 @@ run_title(GSPRunSetRun *run)
       [_statusLabel setToolTip: [details componentsJoinedByString: @"\n"]];
     }
 #endif
+  if (_unreadableMessage)
+    {
+      [_statusLabel setStringValue: _recorder.isRecording
+        ? [NSString stringWithFormat: @"%@  ·  %@", [_statusLabel stringValue], _unreadableMessage]
+        : _unreadableMessage];
+      [_statusLabel setToolTip: _unreadableMessage];
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -756,16 +799,38 @@ run_title(GSPRunSetRun *run)
 {
   _ticks++;
   [self updateLabels];
-  if (_tracePath == nil)
+  if (_tracePath == nil || _unreadableMessage != nil)
     return;
+  NSError *error = nil;
   if (_trace == nil)
     {
-      GSPTrace *trace = [GSPTrace traceWithPath: _tracePath error: NULL];
+      GSPTrace *trace = PDReadTrace(_tracePath, &error);
       if (trace)
         [self attachTrace: trace];
+      else if (PDTraceUnreadable(error))
+        [self stopLiveReads: error];
       return;
     }
-  [_trace reload: NULL];
+  BOOL reloaded = NO;
+  @try
+    {
+      reloaded = [_trace reload: &error];
+    }
+  @catch (NSException *exception)
+    {
+      if (![exception.name isEqual: NSMallocException])
+        @throw exception;
+      error = [NSError errorWithDomain: GSPTraceErrorDomain code: 5
+        userInfo: @{NSLocalizedDescriptionKey:
+          exception.reason ?: @"Not enough memory to read the trace"}];
+    }
+  /* A poisoned model is detached before anything reads it; a corrupt
+     record that changed nothing leaves the last model on show.  */
+  if (_trace.poisoned || (!reloaded && PDTraceUnreadable(error)))
+    {
+      [self stopLiveReads: error];
+      return;
+    }
   if (_trace.changedOnLastReload)
     {
       _renderer.trace = _trace;  /* exec may replace the selected process epoch */
@@ -776,6 +841,41 @@ run_title(GSPRunSetRun *run)
     }
   _timeline.duration = MAX(_trace.duration, -[_recordStart timeIntervalSinceNow]);
   [_timeline reloadData];
+}
+
+/* The live trace can't be read on: stop reading it, report it once, and
+   detach a poisoned model (with the windows that show it) so that nothing
+   reads it. The finished recording is read afresh when it stops.  */
+- (void) stopLiveReads: (NSError *)error
+{
+  if (_unreadableMessage != nil)
+    return;
+  BOOL detach = _trace == nil || _trace.poisoned;
+  _unreadableMessage = detach
+    ? @"The trace could not be read completely; reopen it."
+    : @"The trace could not be read further; showing what was read.";
+  if (detach)
+    {
+      [_generationsWindow close];
+      _generationsWindow = nil;
+      [_comparisonWindow close];
+      _comparisonWindow = nil;
+      _trace = nil;
+      _renderer.trace = nil;
+      [_renderer invalidate];
+      [_mainSplit setHidden: YES];
+    }
+  [self updateLabels];
+  NSRunAlertPanel(@"Cannot Read Trace", @"%@\n\n%@", @"OK", nil, nil,
+                  _unreadableMessage, [error localizedDescription] ?: @"");
+}
+
+/* A fresh read replaces whatever the live view had.  */
+- (void) attachFreshTrace: (GSPTrace *)trace
+{
+  _unreadableMessage = nil;
+  [_mainSplit setHidden: NO];
+  [self attachTrace: trace];
 }
 
 - (void) stopRecording: (id)sender
@@ -803,8 +903,8 @@ run_title(GSPRunSetRun *run)
   if (error)
     {
 #if defined(__linux__)
-      GSPTrace *partial = [GSPTrace traceWithPath: _tracePath error: NULL];
-      if (partial) [self attachTrace: partial];
+      GSPTrace *partial = PDReadTrace(_tracePath, NULL);
+      if (partial) [self attachFreshTrace: partial];
 #endif
       NSString *output = [NSString stringWithContentsOfFile:
         [_tracePath stringByAppendingPathComponent: @"output.txt"]];
@@ -815,9 +915,16 @@ run_title(GSPRunSetRun *run)
       [self updateLabels];
       return;
     }
-  GSPTrace *trace = [GSPTrace traceWithPath: _tracePath error: NULL];
+  NSError *readError = nil;
+  GSPTrace *trace = PDReadTrace(_tracePath, &readError);
   if (trace)
-    [self attachTrace: trace];
+    [self attachFreshTrace: trace];
+  else if (PDTraceUnreadable(readError))
+    {
+      [self stopLiveReads: readError];   /* reports it unless already reported */
+      [self updateLabels];
+      return;
+    }
   [_timeline zoomToFit: nil];
   [_detail reload];
   [_leaksButton setHidden: YES];
@@ -834,7 +941,7 @@ run_title(GSPRunSetRun *run)
 
 - (void) saveTraceAs: (id)sender
 {
-  if (_tracePath == nil || _recorder.isRecording)
+  if (_tracePath == nil || _trace == nil || _recorder.isRecording)
     return;
   NSSavePanel *panel = [NSSavePanel savePanel];
   [panel setTitle: @"Save Trace"];
@@ -857,8 +964,11 @@ run_title(GSPRunSetRun *run)
     [fm removeItemAtPath: _tracePath error: NULL];
   _tracePath = dest;
   _temporary = NO;
-  _trace = [GSPTrace traceWithPath: dest error: NULL] ?: _trace;
-  [self attachTrace: _trace];
+  GSPTrace *saved = PDReadTrace(dest, NULL);
+  if (saved)
+    [self attachFreshTrace: saved];
+  else
+    [self attachTrace: _trace];
   /* The copy is the run that was on show: a run set again only for run 1.  */
   [self forgetRunSet];
   [self loadRunSet];
