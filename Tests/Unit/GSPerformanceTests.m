@@ -329,6 +329,11 @@ rethrow_probe(void)
 @interface GSPerformanceTests : XCTestCase
 @end
 
+/* The class lookup zombies are named with in -resolve.  */
+@interface GSPProcess (TagLookupForTests)
+- (NSString *) classNameForAddress: (uint64_t)address before: (GSPTime)time;
+@end
+
 @implementation GSPerformanceTests
 {
   NSMutableArray *_bundles;
@@ -3010,6 +3015,247 @@ read_order(GSPProcess *p)
     }
   GSPTrace *fresh = [GSPTrace traceWithPath: path error: NULL];
   XCTAssertEqualObjects(read_order(fresh.targetProcess), read_order(reference.targetProcess));
+}
+
+/* ------------------------------------------------------------------ */
+/* Tag order by run merge (v0.1.19 M2b)                                */
+
+typedef struct { uint64_t time, address; uint32_t cls; } tag_case;
+
+static int
+old_compare_tags(const void *a, const void *b)
+{
+  const tag_case *x = a, *y = b;
+  return (x->time > y->time) - (x->time < y->time);
+}
+
+/* The tag scratch requests (sizes in order), and the Nth one failing.  */
+static size_t tag_scratch_sizes[8];
+static unsigned tag_scratch_calls, tag_fail_at;
+static void *
+tag_probe_realloc(void *ptr, size_t size)
+{
+  if (GSPTraceGrowingTable != NULL && strcmp(GSPTraceGrowingTable, "tag sort scratch") == 0)
+    {
+      if (tag_scratch_calls < 8)
+        tag_scratch_sizes[tag_scratch_calls] = size;
+      if (++tag_scratch_calls == tag_fail_at)
+        return NULL;
+    }
+  return realloc(ptr, size);
+}
+
+static NSString *
+tag_case_order(const tag_case *t, NSUInteger n)
+{
+  NSMutableString *s = [NSMutableString string];
+  for (NSUInteger i = 0; i < n; i++)
+    [s appendFormat: @"%llx@%llu:%u ", (unsigned long long)t[i].address,
+       (unsigned long long)t[i].time, t[i].cls];
+  return s;
+}
+
+static NSString *
+read_tag_order(GSPProcess *p)
+{
+  NSMutableString *s = [NSMutableString string];
+  const GSPTagEvent *t = p.tagEvents;
+  for (NSUInteger i = 0; i < p.tagEventCount; i++)
+    [s appendFormat: @"%llx@%llu:%u ", (unsigned long long)t[i].address,
+       (unsigned long long)t[i].time, t[i].className];
+  return s;
+}
+
+/* The tag cases, in file order: four threads' interleaved flushes with
+   equal times across and within runs and addresses re-tagged at the same
+   time; descending (every tag its own run); one sorted run; all times
+   equal with repeated addresses; one tag; none.  */
+static NSArray *
+tag_cases(uint64_t base)
+{
+  NSMutableArray *cases = [NSMutableArray array];
+  for (int c = 0; c < 6; c++)
+    {
+      NSMutableData *d = [NSMutableData data];
+      tag_case e;
+#define ADD_TAG(T, A, C) do { e = (tag_case){ (T), (A), (C) };   \
+          [d appendBytes: &e length: sizeof(e)]; } while (0)
+      if (c == 0)
+        for (int flush = 0; flush < 30; flush++)
+          for (uint64_t tid = 0; tid < 4; tid++)
+            for (int k = 0; k < 8; k++)
+              ADD_TAG(base + (uint64_t)(flush * 8 + k) * 10 + (k % 2 ? tid : 0),
+                      0x100000 + (uint64_t)((flush * 8 + k) % 37) * 64,
+                      100 + (uint32_t)((tid + k) % 6));
+      else if (c == 1)
+        for (int k = 0; k < 200; k++)
+          ADD_TAG(base + (uint64_t)(200 - k) * 3, 0x200000 + (uint64_t)(k % 11) * 64,
+                  100 + (uint32_t)(k % 6));
+      else if (c == 2)
+        for (int k = 0; k < 200; k++)
+          ADD_TAG(base + (uint64_t)k / 3, 0x300000 + (uint64_t)(k % 13) * 64,
+                  100 + (uint32_t)(k % 6));
+      else if (c == 3)
+        for (int k = 0; k < 100; k++)
+          ADD_TAG(base + 7, 0x400000 + (uint64_t)(k % 5) * 64, 100 + (uint32_t)(k % 6));
+      else if (c == 4)
+        ADD_TAG(base + 9, 0x500000, 101);
+#undef ADD_TAG
+      [cases addObject: d];
+    }
+  return cases;
+}
+
+/* Tag order equals the old qsort path and a stable sort by time, narrow
+   and wide; every class lookup (the last tag of an address at or before a
+   time, which depends on the order of equal times) and the analyses
+   agree; the scratch is exactly the three bounded requests, none for
+   fewer than two tags.  */
+- (void) testTagSortMatchesTheOldQsortOrder
+{
+  uint64_t frames[] = { A_HELPER + 0x10, A_MAIN + 0x10 };
+  void *(*saved)(void *, size_t) = GSPTraceGrowRealloc;
+  TraceBuilder *probe = named_builder();
+  NSArray *cases = tag_cases(probe.start + 1000);
+  for (NSUInteger c = 0; c < [cases count]; c++)
+    {
+      NSData *caseData = cases[c];
+      const tag_case *tags = [caseData bytes];
+      NSUInteger n = [caseData length] / sizeof(tag_case);
+      TraceBuilder *b = named_builder();
+      XCTAssertEqual(b.start, probe.start);
+      for (uint32_t k = 0; k < 6; k++)
+        [b string: 100 + k value: [[NSString stringWithFormat: @"Class%u", k] UTF8String]];
+      [b stack: 1 frames: frames count: 2];
+      [b allocAt: b.start + 500 address: 0x100000 size: 32 stack: 1];
+      for (NSUInteger i = 0; i < n; i++)
+        [b tagAt: tags[i].time address: tags[i].address classString: tags[i].cls];
+      [b end: b.start + 60 * MS];
+      NSString *path = [b writeBundleNamed: [NSString stringWithFormat: @"tag-sort-%lu",
+                                             (unsigned long)c] instruments: nil];
+      [_bundles addObject: path];
+
+      /* The old path: glibc's qsort with the old comparator.  */
+      tag_case *old = malloc((n ? n : 1) * sizeof(tag_case));
+      memcpy(old, tags, n * sizeof(tag_case));
+      qsort(old, n, sizeof(tag_case), old_compare_tags);
+      /* An independent stable sort by time.  */
+      tag_case *stable = malloc((n ? n : 1) * sizeof(tag_case));
+      for (NSUInteger i = 0; i < n; i++)
+        {
+          NSUInteger j = i;
+          while (j > 0 && stable[j - 1].time > tags[i].time)
+            {
+              stable[j] = stable[j - 1];
+              j--;
+            }
+          stable[j] = tags[i];
+        }
+      NSString *expected = tag_case_order(old, n);
+      XCTAssertEqualObjects(expected, tag_case_order(stable, n), @"case %lu", (unsigned long)c);
+
+      NSUInteger runs = n ? 1 : 0;
+      for (NSUInteger i = 1; i < n; i++)
+        if (tags[i].time < tags[i - 1].time)
+          runs++;
+      NSArray *analyses[2];
+      for (int wide = 0; wide < 2; wide++)
+        {
+          GSPTrace *t = nil;
+          tag_scratch_calls = 0;
+          tag_fail_at = 0;
+          memset(tag_scratch_sizes, 0, sizeof(tag_scratch_sizes));
+          GSPTraceSortWideIndices = wide;
+          GSPTraceGrowRealloc = tag_probe_realloc;
+          @try { t = [GSPTrace traceWithPath: path error: NULL]; }
+          @finally
+            {
+              GSPTraceGrowRealloc = saved;
+              GSPTraceSortWideIndices = NO;
+            }
+          GSPProcess *p = t.targetProcess;
+          XCTAssertEqual(p.tagEventCount, n, @"case %lu", (unsigned long)c);
+          XCTAssertEqualObjects(read_tag_order(p), expected, @"case %lu wide %d", (unsigned long)c, wide);
+          size_t w = wide ? sizeof(NSUInteger) : sizeof(uint32_t);
+          if (n < 2)
+            XCTAssertEqual(tag_scratch_calls, 0u, @"case %lu", (unsigned long)c);
+          else
+            {
+              XCTAssertEqual(tag_scratch_calls, 3u, @"case %lu", (unsigned long)c);
+              XCTAssertEqual(tag_scratch_sizes[0], n * w, @"case %lu wide %d", (unsigned long)c, wide);
+              XCTAssertEqual(tag_scratch_sizes[1], runs * 2 * w, @"case %lu wide %d", (unsigned long)c, wide);
+              XCTAssertEqual(tag_scratch_sizes[2], runs * w, @"case %lu wide %d", (unsigned long)c, wide);
+              size_t total = tag_scratch_sizes[0] + tag_scratch_sizes[1] + tag_scratch_sizes[2];
+              XCTAssertLessThanOrEqual(total, n * 4 * w, @"case %lu", (unsigned long)c);
+              if (!wide)
+                XCTAssertLessThan(total, n * sizeof(GSPTagEvent), @"case %lu", (unsigned long)c);
+            }
+          /* Class lookups at every tag time and just before it, for each
+             address, against the old order.  */
+          for (NSUInteger i = 0; i < n; i++)
+            for (int before = 0; before < 2; before++)
+              {
+                uint64_t when = tags[i].time - before;
+                for (NSUInteger a = 0; a < n; a += 7)
+                  {
+                    NSString *want = nil;
+                    for (NSUInteger j = 0; j < n; j++)
+                      if (old[j].address == tags[a].address && old[j].time <= when)
+                        want = [NSString stringWithFormat: @"Class%u", old[j].cls - 100];
+                    XCTAssertEqualObjects([p classNameForAddress: tags[a].address before: when], want,
+                                          @"case %lu", (unsigned long)c);
+                  }
+              }
+          analyses[wide] = canonical_analyses(t, p);
+        }
+      XCTAssertEqualObjects(analyses[0], analyses[1], @"case %lu", (unsigned long)c);
+      free(old);
+      free(stable);
+    }
+}
+
+/* Each of the tag sort's three scratch requests failing raises
+   NSMallocException with no leak or double free (glibc's malloc check);
+   a fresh read then gives the same tags.  */
+- (void) testTagSortScratchFailureCleansUp
+{
+  TraceBuilder *b = named_builder();
+  uint64_t frames[] = { A_HELPER + 0x10, A_MAIN + 0x10 };
+  [b stack: 1 frames: frames count: 2];
+  [b string: 100 value: "Class0"];
+  [b allocAt: b.start + 500 address: 0x100000 size: 32 stack: 1];
+  for (uint64_t k = 0; k < 120; k++)   /* three interleaved runs */
+    [b tagAt: b.start + 1000 + (k % 40) * 10 + (k / 40) address: 0x100000 + (k % 9) * 64
+        classString: 100];
+  [b end: b.start + 6 * MS];
+  NSString *path = [b writeBundleNamed: @"tag-sort-fails" instruments: nil];
+  [_bundles addObject: path];
+  GSPTrace *reference = [GSPTrace traceWithPath: path error: NULL];
+  void *(*saved)(void *, size_t) = GSPTraceGrowRealloc;
+  for (unsigned n = 1; n <= 3; n++)
+    {
+      NSString *raised = nil;
+      tag_scratch_calls = 0;
+      tag_fail_at = n;
+      GSPTraceGrowRealloc = tag_probe_realloc;
+      @try
+        {
+          @autoreleasepool
+            {
+              raised = raised_name(^{ (void)[GSPTrace traceWithPath: path error: NULL]; });
+            }
+        }
+      @finally
+        {
+          GSPTraceGrowRealloc = saved;
+          tag_fail_at = 0;
+        }
+      XCTAssertEqualObjects(raised, NSMallocException, @"scratch %u", n);
+      XCTAssertEqual(tag_scratch_calls, n, @"scratch %u", n);
+    }
+  GSPTrace *fresh = [GSPTrace traceWithPath: path error: NULL];
+  XCTAssertEqual(fresh.targetProcess.tagEventCount, (NSUInteger)120);
+  XCTAssertEqualObjects(read_tag_order(fresh.targetProcess), read_tag_order(reference.targetProcess));
 }
 
 /* The address map's allocator, replaceable by tests (GSPAnalysis.m).  */

@@ -222,42 +222,23 @@ gsp_compact(void **ptr, NSUInteger *cap, NSUInteger count, size_t elementSize,
 - (GSPProcess *) parseMore: (NSError **)error;
 @end
 
-/* One sorted run of allocation events for the heap merge in -resolve. */
-typedef struct alloc_run { NSUInteger next, end; } alloc_run;
+/* Event tables (allocations, tags) are sorted by time with a stable merge
+   of the sorted runs they already contain. Each thread's ring flushes in
+   time order, so a table is a few thousand sorted runs (3957 in a
+   38-million-event server trace): one pass with a heap of run heads
+   produces the sorted order as indices into the table, and the events
+   are then permuted into that order in place, following each cycle once.
+   On equal times the earlier run wins, which keeps the table's order: the
+   same order as the stable merge sort glibc's qsort used for tags.
 
-/* Earlier time first; on a tie, the run that comes first in the array. */
-static inline BOOL
-alloc_run_before(const alloc_run *runs, const GSPAllocationEvent *events,
-                 NSUInteger a, NSUInteger b)
-{
-  GSPTime x = events[runs[a].next].time, y = events[runs[b].next].time;
-  return x != y ? x < y : a < b;
-}
-
-static void
-alloc_heap_sift(NSUInteger *heap, NSUInteger count, NSUInteger at,
-                const alloc_run *runs, const GSPAllocationEvent *events)
-{
-  NSUInteger item = heap[at];
-  for (;;)
-    {
-      NSUInteger child = 2 * at + 1;
-      if (child >= count)
-        break;
-      if (child + 1 < count && alloc_run_before(runs, events, heap[child + 1], heap[child]))
-        child++;
-      if (!alloc_run_before(runs, events, heap[child], item))
-        break;
-      heap[at] = heap[child];
-      at = child;
-    }
-  heap[at] = item;
-}
-
-/* The allocation sort's index array holds 4-byte indices when the event
-   count is below 2^32, and NSUInteger ones from there on (no new count
-   limit). GSPTraceSortWideIndices makes tests take the wide path for any
-   count, so both can be compared on small traces.  */
+   The index type is 4 bytes when the event count is below 2^32 and
+   NSUInteger from there on (no new count limit); the index array, the
+   run heads and ends and the heap all use it. Scratch is then
+   count * width + runCount * 3 * width bytes, in three requests named
+   after the table (at most 16 bytes per event, with every event its own
+   run, against 24 bytes per tag for qsort's copy). GSPTraceSortWideIndices
+   makes tests take the wide path for any count, so both can be compared
+   on small traces.  */
 BOOL GSPTraceSortWideIndices;
 
 size_t
@@ -267,32 +248,91 @@ GSPTraceSortIndexWidth(NSUInteger count)
     ? sizeof(NSUInteger) : sizeof(uint32_t);
 }
 
-/* Merges the sorted runs into src (the sorted order as indices into
-   events), then permutes the events into that order in place, following
-   each cycle once. Ties go to the earlier run, so the order is stable.
-   heap holds every run index; runs and heap are left for the caller to
-   free.  */
-#define GSP_DEFINE_ALLOC_MERGE(NAME, INDEX)                                   \
-static void                                                                   \
-NAME(GSPAllocationEvent *events, NSUInteger count, INDEX *src,                \
-     alloc_run *runs, NSUInteger *heap, NSUInteger runCount)                  \
+#define GSP_DEFINE_RUN_SORT(NAME, EVENT, INDEX)                               \
+/* Earlier time first; on a tie, the run that comes first in the table. */   \
+static inline BOOL                                                            \
+NAME##_before(const INDEX *next, const EVENT *events, INDEX a, INDEX b)       \
 {                                                                             \
+  GSPTime x = events[next[a]].time, y = events[next[b]].time;                 \
+  return x != y ? x < y : a < b;                                              \
+}                                                                             \
+                                                                              \
+static void                                                                   \
+NAME##_sift(INDEX *heap, NSUInteger count, NSUInteger at,                     \
+            const INDEX *next, const EVENT *events)                           \
+{                                                                             \
+  INDEX item = heap[at];                                                      \
+  for (;;)                                                                    \
+    {                                                                         \
+      NSUInteger child = 2 * at + 1;                                          \
+      if (child >= count)                                                     \
+        break;                                                                \
+      if (child + 1 < count                                                   \
+          && NAME##_before(next, events, heap[child + 1], heap[child]))       \
+        child++;                                                              \
+      if (!NAME##_before(next, events, heap[child], item))                    \
+        break;                                                                \
+      heap[at] = heap[child];                                                 \
+      at = child;                                                             \
+    }                                                                         \
+  heap[at] = item;                                                            \
+}                                                                             \
+                                                                              \
+/* Raises NSMallocException, having freed its scratch, if a request       \
+   fails; the table is unchanged then.  */                                    \
+static void                                                                   \
+NAME(EVENT *events, NSUInteger count, const char *table, NSString *what)      \
+{                                                                             \
+  if (count < 2)                                                              \
+    return;                                                                   \
+  GSPTraceGrowingTable = table;                                               \
+  INDEX *src = GSPTraceGrowRealloc(NULL, count * sizeof(INDEX));              \
+  NSUInteger runCount = 1;                                                    \
+  for (NSUInteger i = 1; i < count; i++)                                      \
+    if (events[i].time < events[i - 1].time)                                  \
+      runCount++;                                                             \
+  INDEX *next = src                                                           \
+    ? GSPTraceGrowRealloc(NULL, runCount * 2 * sizeof(INDEX)) : NULL;         \
+  INDEX *heap = next                                                          \
+    ? GSPTraceGrowRealloc(NULL, runCount * sizeof(INDEX)) : NULL;             \
+  if (src == NULL || next == NULL || heap == NULL)                            \
+    {                                                                         \
+      free(src);                                                              \
+      free(next);                                                             \
+      free(heap);                                                             \
+      [NSException raise: NSMallocException                                   \
+                  format: @"Cannot sort %@", what];                           \
+    }                                                                         \
+  INDEX *end = next + runCount;                                               \
+  NSUInteger r = 0;                                                           \
+  next[0] = 0;                                                                \
+  for (NSUInteger i = 1; i < count; i++)                                      \
+    if (events[i].time < events[i - 1].time)                                  \
+      {                                                                       \
+        end[r] = (INDEX)i;                                                    \
+        next[++r] = (INDEX)i;                                                 \
+      }                                                                       \
+  end[r] = (INDEX)count;                                                      \
+  for (NSUInteger k = 0; k < runCount; k++)                                   \
+    heap[k] = (INDEX)k;                                                       \
   for (NSUInteger k = runCount / 2; k-- > 0; )                                \
-    alloc_heap_sift(heap, runCount, k, runs, events);                         \
+    NAME##_sift(heap, runCount, k, next, events);                             \
   NSUInteger live = runCount;                                                 \
   for (NSUInteger out = 0; out < count; out++)                                \
     {                                                                         \
-      alloc_run *top = &runs[heap[0]];                                        \
-      src[out] = (INDEX)top->next++;                                          \
-      if (top->next == top->end)                                              \
+      INDEX top = heap[0];                                                    \
+      src[out] = next[top]++;                                                 \
+      if (next[top] == end[top])                                              \
         heap[0] = heap[--live];                                               \
       if (live)                                                               \
-        alloc_heap_sift(heap, live, 0, runs, events);                         \
+        NAME##_sift(heap, live, 0, next, events);                             \
     }                                                                         \
+  free(next);                                                                 \
+  free(heap);                                                                 \
   for (NSUInteger i = 0; i < count; i++)                                      \
     {                                                                         \
       if (src[i] == i) continue;                                              \
-      GSPAllocationEvent saved = events[i];                                   \
+      EVENT saved = events[i];                                                \
       NSUInteger at = i;                                                      \
       while (src[at] != i)                                                    \
         {                                                                     \
@@ -304,10 +344,13 @@ NAME(GSPAllocationEvent *events, NSUInteger count, INDEX *src,                \
       events[at] = saved;                                                     \
       src[at] = (INDEX)at;                                                    \
     }                                                                         \
+  free(src);                                                                  \
 }
 
-GSP_DEFINE_ALLOC_MERGE(alloc_merge_narrow, uint32_t)
-GSP_DEFINE_ALLOC_MERGE(alloc_merge_wide, NSUInteger)
+GSP_DEFINE_RUN_SORT(alloc_sort_narrow, GSPAllocationEvent, uint32_t)
+GSP_DEFINE_RUN_SORT(alloc_sort_wide, GSPAllocationEvent, NSUInteger)
+GSP_DEFINE_RUN_SORT(tag_sort_narrow, GSPTagEvent, uint32_t)
+GSP_DEFINE_RUN_SORT(tag_sort_wide, GSPTagEvent, NSUInteger)
 
 @implementation GSPProcess
 {
@@ -1185,13 +1228,6 @@ compare_samples(const void *a, const void *b)
 }
 
 static int
-compare_tags(const void *a, const void *b)
-{
-  const GSPTagEvent *x = a, *y = b;
-  return (x->time > y->time) - (x->time < y->time);
-}
-
-static int
 compare_io(const void *a, const void *b)
 {
   const GSPIOEvent *x = a, *y = b;
@@ -1376,59 +1412,25 @@ compare_refs(const void *a, const void *b)
     }
 
   /* Allocation events are in ring order per thread; sort by time while
-     keeping each thread's order (insertion sort on nearly sorted data is
-     too slow for millions, so use a stable merge via indices).  */
+     keeping each thread's order (see GSP_DEFINE_RUN_SORT). A second full
+     event array would cost 48 bytes per event; the index array costs 4
+     (8 on 64-bit from 2^32 events on).  */
   if (_allocCount > 1)
     {
       /* Pending indices point into the unsorted array; resolve first,
          unresolved references (rare) are dropped.  */
       _pendingCount = 0;
-      /* Sort indices, then permute records in place. A second full event
-         array costs 48 bytes per event; one index array costs 4 (8 on
-         64-bit from 2^32 events on).
-         Each thread's ring flushes in time order, so the array is a few
-         thousand sorted runs (3957 in a 38-million-event server trace):
-         merge them in one pass with a heap of run heads instead of
-         merge-sorting the whole array, which made about 26 passes of
-         random reads over every event. Ties go to the earlier run, so the
-         order stays stable. */
-      GSPTraceGrowingTable = "sort scratch";
-      size_t width = GSPTraceSortIndexWidth(_allocCount);
-      void *src = GSPTraceGrowRealloc(NULL, _allocCount * width);
-      NSUInteger runCount = 1;
-      for (NSUInteger i = 1; i < _allocCount; i++)
-        if (_allocs[i].time < _allocs[i - 1].time)
-          runCount++;
-      alloc_run *runs = src ? GSPTraceGrowRealloc(NULL, runCount * sizeof(alloc_run)) : NULL;
-      NSUInteger *heap = runs ? GSPTraceGrowRealloc(NULL, runCount * sizeof(NSUInteger)) : NULL;
-      if (src == NULL || runs == NULL || heap == NULL)
-        {
-          free(src);
-          free(runs);
-          free(heap);
-          [NSException raise: NSMallocException format: @"Cannot sort allocation events"];
-        }
-      NSUInteger r = 0;
-      runs[0].next = 0;
-      for (NSUInteger i = 1; i < _allocCount; i++)
-        if (_allocs[i].time < _allocs[i - 1].time)
-          {
-            runs[r].end = i;
-            runs[++r].next = i;
-          }
-      runs[r].end = _allocCount;
-      for (NSUInteger k = 0; k < runCount; k++)
-        heap[k] = k;
-      if (width == sizeof(uint32_t))
-        alloc_merge_narrow(_allocs, _allocCount, src, runs, heap, runCount);
+      if (GSPTraceSortIndexWidth(_allocCount) == sizeof(uint32_t))
+        alloc_sort_narrow(_allocs, _allocCount, "sort scratch", @"allocation events");
       else
-        alloc_merge_wide(_allocs, _allocCount, src, runs, heap, runCount);
-      free(runs);
-      free(heap);
-      free(src);
+        alloc_sort_wide(_allocs, _allocCount, "sort scratch", @"allocation events");
     }
-  if (_tagCount > 1)
-    qsort(_tags, _tagCount, sizeof(GSPTagEvent), compare_tags);
+  /* Tags too come in per-thread runs; qsort's merge sort copied the whole
+     table (24 bytes a tag).  */
+  if (GSPTraceSortIndexWidth(_tagCount) == sizeof(uint32_t))
+    tag_sort_narrow(_tags, _tagCount, "tag sort scratch", @"tag events");
+  else
+    tag_sort_wide(_tags, _tagCount, "tag sort scratch", @"tag events");
   if (_refCount > 1)
     qsort(_refs, _refCount, sizeof(GSPRefCountEvent), compare_refs);
   if (_ioCount > 1)
