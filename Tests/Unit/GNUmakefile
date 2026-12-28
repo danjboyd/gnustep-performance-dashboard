@@ -1,7 +1,7 @@
 include $(GNUSTEP_MAKEFILES)/common.make
 
 XCTEST_BUNDLE_NAME = GSPerformanceTests
-GSPerformanceTests_OBJC_FILES = GSPerformanceTests.m GSPSelectorNamesTests.m TraceBuilder.m PDWelcomeModelTests.m PDWelcomeProviderTests.m ../../Dashboard/PDWelcomeModel.m ../../Dashboard/PDWelcomeProcessProvider.m ../../Dashboard/PDWelcomeArguments.m
+GSPerformanceTests_OBJC_FILES = GSPerformanceTests.m GSPSelectorNamesTests.m GSPResultHashTests.m TraceBuilder.m ../Tools/GSPResultHash.m PDWelcomeModelTests.m PDWelcomeProviderTests.m ../../Dashboard/PDWelcomeModel.m ../../Dashboard/PDWelcomeProcessProvider.m ../../Dashboard/PDWelcomeArguments.m
 
 # Same ARC exception cleanup as the code under test.
 ADDITIONAL_OBJCFLAGS += -fobjc-arc -fobjc-arc-exceptions -Wall
