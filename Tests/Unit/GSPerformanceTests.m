@@ -2647,6 +2647,167 @@ r2_rest(TraceBuilder *b, uint32_t tid, unsigned what)
   XCTAssertEqual([error code], (NSInteger)6);
 }
 
+/* ------------------------------------------------------------------ */
+/* Finished tables are compacted (v0.1.19 M1)                          */
+
+extern NSUInteger GSPProcessTableCapacity(GSPProcess *p, const char *table);
+
+/* Fails every shrink of a finished table; counts zero-size requests.  */
+static BOOL compact_fails;
+static unsigned compact_calls, zero_size_calls;
+static void *
+compact_probe_realloc(void *ptr, size_t size)
+{
+  if (size == 0)
+    zero_size_calls++;
+  if (GSPTraceGrowingTable != NULL && strncmp(GSPTraceGrowingTable, "compact ", 8) == 0)
+    {
+      compact_calls++;
+      if (compact_fails)
+        return NULL;
+    }
+  return realloc(ptr, size);
+}
+
+/* A finished stream with spare capacity in each event table, blocked
+   records and pending references that are all resolved by the end.  */
+static TraceBuilder *
+m1_builder(void)
+{
+  TraceBuilder *b = [[TraceBuilder alloc] initWithPID: 4242];
+  [b thread: 4242 name: "main" main: YES at: b.start];
+  r2_prefix(b, 4242);
+  r2_rest(b, 4242, R2_MORE_ALLOCS | R2_PENDING | R2_BLOCKED | R2_END);
+  return b;
+}
+
+static GSPTrace *
+m1_read(NSString *path, BOOL failCompaction)
+{
+  void *(*saved)(void *, size_t) = GSPTraceGrowRealloc;
+  compact_fails = failCompaction;
+  compact_calls = 0;
+  zero_size_calls = 0;
+  GSPTraceGrowRealloc = compact_probe_realloc;
+  GSPTrace *t = nil;
+  @try { t = [GSPTrace traceWithPath: path error: NULL]; }
+  @finally
+    {
+      GSPTraceGrowRealloc = saved;
+      compact_fails = NO;
+    }
+  return t;
+}
+
+/* Each listed table of a finished process is exactly its count; the
+   emptied ones (blocked records, pending references) are freed, and no
+   allocation of size 0 is ever asked for.  */
+- (void) testFinishedTablesAreCompactedToTheirCounts
+{
+  NSString *path = [m1_builder() writeBundleNamed: @"m1-compact" instruments: nil];
+  [_bundles addObject: path];
+  GSPTrace *t = m1_read(path, NO);
+  XCTAssertNotNil(t);
+  GSPProcess *p = t.targetProcess;
+  XCTAssertTrue(p.finishedCleanly);
+  XCTAssertTrue(compact_calls > 0);
+  XCTAssertEqual(zero_size_calls, 0u);
+  XCTAssertEqual(p.allocationEventCount, (NSUInteger)1105);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPAllocationEvent"), p.allocationEventCount);
+  XCTAssertEqual(p.tagEventCount, (NSUInteger)10);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPTagEvent"), (NSUInteger)10);
+  XCTAssertEqual(p.sampleCount, (NSUInteger)1026);   /* 1024 + 2 blocked */
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPSample"), (NSUInteger)1026);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPSampleMetadata"), (NSUInteger)2);
+  XCTAssertEqual(p.threadStateCount, (NSUInteger)2);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPThreadStateEvent"), (NSUInteger)2);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "raw_signpost"), (NSUInteger)2);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "raw_blocked"), (NSUInteger)0);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "pending_ref"), (NSUInteger)0);
+  /* Tables that never had an entry stay unallocated.  */
+  XCTAssertEqual(p.refCountEventCount, (NSUInteger)0);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPRefCountEvent"), (NSUInteger)0);
+  XCTAssertTrue(p.refCountEvents == NULL);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPIOEvent"), (NSUInteger)0);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "gsp_selector_ref_payload"), (NSUInteger)0);
+}
+
+/* A shrink that fails keeps the table where it was, with its capacity,
+   and every result equals the compacted read's.  */
+- (void) testFailedCompactionKeepsTablesAndResults
+{
+  NSString *path = [m1_builder() writeBundleNamed: @"m1-compact-fails" instruments: nil];
+  [_bundles addObject: path];
+  GSPTrace *compacted = m1_read(path, NO);
+  GSPTrace *kept = m1_read(path, YES);
+  XCTAssertNotNil(kept);
+  XCTAssertTrue(compact_calls > 0);
+  GSPProcess *p = kept.targetProcess, *c = compacted.targetProcess;
+  XCTAssertTrue(p.finishedCleanly);
+  XCTAssertFalse(p.poisoned);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPAllocationEvent"), (NSUInteger)2048);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPTagEvent"), (NSUInteger)1024);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPSample"), (NSUInteger)2048);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPSampleMetadata"), (NSUInteger)1024);
+  /* Emptied tables are freed without realloc, so they cannot fail.  */
+  XCTAssertEqual(GSPProcessTableCapacity(p, "raw_blocked"), (NSUInteger)0);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "pending_ref"), (NSUInteger)0);
+  XCTAssertEqualObjects(canonical_process(p), canonical_process(c));
+  XCTAssertEqualObjects(canonical_analyses(kept, p), canonical_analyses(compacted, c));
+}
+
+/* A live stream keeps its spare capacity while it can still grow, reads
+   on as before, and is compacted in the pass that reads END; the result
+   equals a fresh read of the whole stream.  */
+- (void) testLiveStreamIsCompactedOnlyWhenItEnds
+{
+  TraceBuilder *b = [[TraceBuilder alloc] initWithPID: 4242];
+  [b thread: 4242 name: "main" main: YES at: b.start];
+  r2_prefix(b, 4242);
+  NSUInteger first = [b.data length];
+  r2_rest(b, 4242, R2_MORE_ALLOCS | R2_PENDING | R2_BLOCKED);
+  NSUInteger second = [b.data length];
+  [b end: b.start + 40 * MS];
+  NSData *full = b.data;
+  NSString *reference = [b writeBundleNamed: @"m1-live-ref" instruments: nil];
+  [_bundles addObject: reference];
+  NSString *path = [b writeBundleNamed: @"m1-live" instruments: nil];
+  [_bundles addObject: path];
+  NSString *stream = [path stringByAppendingPathComponent: @"events-4242.bin"];
+
+  [[full subdataWithRange: NSMakeRange(0, first)] writeToFile: stream atomically: NO];
+  GSPTrace *t = m1_read(path, NO);
+  GSPProcess *p = t.targetProcess;
+  XCTAssertEqual(compact_calls, 0u);
+  XCTAssertEqual(p.allocationEventCount, (NSUInteger)1000);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPAllocationEvent"), (NSUInteger)1024);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPTagEvent"), (NSUInteger)1024);
+
+  [[full subdataWithRange: NSMakeRange(0, second)] writeToFile: stream atomically: NO];
+  XCTAssertTrue([t reload: NULL]);
+  XCTAssertTrue(t.changedOnLastReload);
+  XCTAssertFalse(p.finishedCleanly);
+  XCTAssertEqual(p.allocationEventCount, (NSUInteger)1105);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPAllocationEvent"), (NSUInteger)2048);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPTagEvent"), (NSUInteger)1024);
+
+  [full writeToFile: stream atomically: NO];
+  XCTAssertTrue([t reload: NULL]);
+  XCTAssertTrue(t.changedOnLastReload);
+  XCTAssertTrue(p.finishedCleanly);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPAllocationEvent"), (NSUInteger)1105);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPTagEvent"), (NSUInteger)10);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPSample"), p.sampleCount);
+  /* A finished stream is not read again, so it is not compacted again.  */
+  XCTAssertTrue([t reload: NULL]);
+  XCTAssertFalse(t.changedOnLastReload);
+
+  GSPTrace *fresh = [GSPTrace traceWithPath: reference error: NULL];
+  XCTAssertEqualObjects(canonical_process(p), canonical_process(fresh.targetProcess));
+  XCTAssertEqualObjects(canonical_analyses(t, p),
+                        canonical_analyses(fresh, fresh.targetProcess));
+}
+
 /* The address map's allocator, replaceable by tests (GSPAnalysis.m).  */
 extern void *(*GSPAllocationAddressMapCalloc)(size_t count, size_t size);
 static unsigned map_calloc_allowed;

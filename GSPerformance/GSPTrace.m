@@ -181,6 +181,42 @@ record_corruption(const gsp_record *r, size_t plen)
       }                                                               \
   } while (0)
 
+/* Shrinks a finished table to its count. An empty table is freed and set
+   to NULL with capacity 0 (never realloc(ptr, 0), which may return either
+   NULL or a pointer to free). The shrink is optional: if realloc fails,
+   the table keeps its pointer and capacity, and its contents are valid.  */
+static void
+gsp_compact(void **ptr, NSUInteger *cap, NSUInteger count, size_t elementSize,
+            const char *what)
+{
+  if (*cap == count)
+    return;
+  if (count == 0)
+    {
+      free(*ptr);
+      *ptr = NULL;
+      *cap = 0;
+      return;
+    }
+  GSPTraceGrowingTable = what;
+  void *smaller = GSPTraceGrowRealloc(*ptr, count * elementSize);   /* count < cap */
+  if (smaller != NULL)
+    {
+      *ptr = smaller;
+      *cap = count;
+    }
+}
+
+#define COMPACT(ptr, count, cap, type)                                \
+  do {                                                                \
+    void *compact_ptr_ = (ptr);                                       \
+    NSUInteger compact_cap_ = (cap);                                  \
+    gsp_compact(&compact_ptr_, &compact_cap_, (count), sizeof(type),  \
+                "compact " #type);                                    \
+    (ptr) = (type *)compact_ptr_;                                     \
+    (cap) = compact_cap_;                                             \
+  } while (0)
+
 @interface GSPProcess ()
 - (instancetype) initWithPath: (NSString *)path;
 - (GSPProcess *) parseMore: (NSError **)error;
@@ -1356,13 +1392,6 @@ compare_refs(const void *a, const void *b)
           src[at] = at;
         }
       free(src);
-      /* Finished streams will not grow again. Drop geometric spare capacity. */
-      if (_clean && _allocCount < _allocCap)
-        {
-          GSPAllocationEvent *compact = realloc(_allocs,
-            _allocCount * sizeof(GSPAllocationEvent));
-          if (compact) { _allocs = compact; _allocCap = _allocCount; }
-        }
     }
   if (_tagCount > 1)
     qsort(_tags, _tagCount, sizeof(GSPTagEvent), compare_tags);
@@ -1439,6 +1468,51 @@ compare_refs(const void *a, const void *b)
   }];
   [_symbolicator invalidate];
   _lrFoldReady = NO;
+  if (_clean)
+    [self compactFinishedTables];
+}
+
+/* A stream that has read END does not grow again: drop the spare capacity
+   that doubling left, once, in the pass that read END (resolve runs again
+   only when a pass takes records, and a finished stream takes none).
+   Consumers already re-read tables after a reload that changed them.
+   Compacted: the allocation, tag, reference-count, I/O, sample, sample
+   metadata and thread-state tables, raw signposts, and what is left of
+   the pending stack references, blocked records and selector references
+   (usually nothing, so freed). Not compacted: the agent stack map
+   (indexed by id), the leaf-caller copy (already count-sized) and the
+   stack table's own storage.  */
+- (void) compactFinishedTables
+{
+  COMPACT(_allocs, _allocCount, _allocCap, GSPAllocationEvent);
+  COMPACT(_tags, _tagCount, _tagCap, GSPTagEvent);
+  COMPACT(_refs, _refCount, _refCap, GSPRefCountEvent);
+  COMPACT(_io, _ioCount, _ioCap, GSPIOEvent);
+  COMPACT(_samples, _sampleCount, _sampleCap, GSPSample);
+  COMPACT(_sampleMetadata, _metadataCount, _metadataCap, GSPSampleMetadata);
+  COMPACT(_threadStates, _threadStateCount, _threadStateCap, GSPThreadStateEvent);
+  COMPACT(_rawSignposts, _rawCount, _rawCap, raw_signpost);
+  COMPACT(_pending, _pendingCount, _pendingCap, pending_ref);
+  COMPACT(_blocked, _blockedCount, _blockedCap, raw_blocked);
+  COMPACT(_selectorRefs, _selectorRefCount, _selectorRefCap, gsp_selector_ref_payload);
+}
+
+/* For tests: a table's capacity in elements, by the name of its type.  */
+NSUInteger
+GSPProcessTableCapacity(GSPProcess *p, const char *table)
+{
+  struct { const char *name; NSUInteger cap; } caps[] = {
+    { "GSPAllocationEvent", p->_allocCap }, { "GSPTagEvent", p->_tagCap },
+    { "GSPRefCountEvent", p->_refCap }, { "GSPIOEvent", p->_ioCap },
+    { "GSPSample", p->_sampleCap }, { "GSPSampleMetadata", p->_metadataCap },
+    { "GSPThreadStateEvent", p->_threadStateCap }, { "raw_signpost", p->_rawCap },
+    { "pending_ref", p->_pendingCap }, { "raw_blocked", p->_blockedCap },
+    { "gsp_selector_ref_payload", p->_selectorRefCap },
+  };
+  for (unsigned i = 0; i < sizeof(caps) / sizeof(caps[0]); i++)
+    if (strcmp(caps[i].name, table) == 0)
+      return caps[i].cap;
+  return NSNotFound;
 }
 
 static int
