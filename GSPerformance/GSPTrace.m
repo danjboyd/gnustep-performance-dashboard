@@ -118,6 +118,48 @@ gsp_grow(void **ptr, NSUInteger *cap, size_t elementSize, const char *what)
   *cap = newCap;
 }
 
+/* The largest agent stack id the reader accepts.  The runtimes number
+   stacks from 1 upward, so an id of 2^31 or more can only come from a
+   corrupt record; doubling the stack map's capacity to hold it would
+   wrap to 0 and never stop.  */
+#define GSP_AGENT_STACK_ID_MAX 0x7fffffffu
+
+/* The capacity the stack map needs to hold agentID, grown by doubling
+   from cap (0 or a power of two from 1024), and its size in bytes.
+   Returns NO, setting neither, when agentID is above
+   GSP_AGENT_STACK_ID_MAX or the map would be larger than sizeMax bytes.
+   sizeMax is SIZE_MAX except in tests, which check other pointer
+   widths with it.  */
+BOOL
+GSPTraceAgentStackCapacity(uint32_t cap, uint32_t agentID, size_t sizeMax,
+                           uint32_t *newCap, size_t *bytes)
+{
+  uint32_t ncap = cap ? cap : 1024;
+
+  if (agentID > GSP_AGENT_STACK_ID_MAX)
+    return NO;
+  while (ncap <= agentID)   /* ends by 2^31, above every allowed id */
+    ncap *= 2;
+  if (ncap > sizeMax / sizeof(uint32_t))
+    return NO;
+  *newCap = ncap;
+  *bytes = (size_t)ncap * sizeof(uint32_t);
+  return YES;
+}
+
+/* Why a whole record is corrupt, or nil: checked before the record is
+   handled, so a corrupt record changes nothing.  */
+static NSString *
+record_corruption(const gsp_record *r, size_t plen)
+{
+  if (r->type == GSP_REC_STACK && plen >= sizeof(gsp_frames_payload)
+      && r->aux > GSP_AGENT_STACK_ID_MAX)
+    return [NSString stringWithFormat:
+      @"a stack record has id %u, above the largest allowed (%u)",
+      r->aux, GSP_AGENT_STACK_ID_MAX];
+  return nil;
+}
+
 #define GROW(ptr, count, cap, type)                                   \
   do {                                                                \
     if ((count) == (cap))                                             \
@@ -504,14 +546,19 @@ same_known_function(GSPSymbol *a, GSPSymbol *b)
 {
   if (agentID >= _agentStackCap)
     {
-      uint32_t ncap = _agentStackCap ? _agentStackCap : 1024;
-      while (ncap <= agentID)
-        ncap *= 2;
-      uint32_t *grown = GSPTraceGrowRealloc(_agentStacks, ncap * sizeof(uint32_t));
+      uint32_t ncap = 0;
+      size_t bytes = 0;
+      uint32_t *grown = NULL;
+      /* agentID was checked against GSP_AGENT_STACK_ID_MAX before the
+         record was handled; a map too big for the address space is
+         reported like any other allocation that fails.  */
+      if (GSPTraceAgentStackCapacity(_agentStackCap, agentID, SIZE_MAX,
+                                     &ncap, &bytes))
+        grown = GSPTraceGrowRealloc(_agentStacks, bytes);
       if (grown == NULL)
         [NSException raise: NSMallocException
-                    format: @"Not enough memory to read the trace (stack map of %u entries)",
-                            ncap];
+                    format: @"Not enough memory to read the trace (stack map for id %u)",
+                            agentID];
       _agentStacks = grown;
       memset(_agentStacks + _agentStackCap, 0,
              (ncap - _agentStackCap) * sizeof(uint32_t));
@@ -1569,6 +1616,17 @@ compare_raw_signposts(const void *a, const void *b)
         break;   /* corrupt: stop here */
       if (_offset + r->size > length)
         break;   /* record still being written */
+      NSString *corruption = record_corruption(r, r->size - sizeof(gsp_record));
+      if (corruption != nil)
+        {
+          if (error)
+            *error = [NSError errorWithDomain: GSPTraceErrorDomain code: 5
+              userInfo: [NSDictionary dictionaryWithObject:
+                [NSString stringWithFormat: @"%@ is corrupt: %@",
+                          _streamPath, corruption]
+                                                    forKey: NSLocalizedDescriptionKey]];
+          return NO;
+        }
       [self handleRecord: r payload: (const uint8_t *)(r + 1)
                   length: r->size - sizeof(gsp_record)];
       _offset += r->size;

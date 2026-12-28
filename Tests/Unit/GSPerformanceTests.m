@@ -2008,6 +2008,257 @@ maps_path_containing(NSString *needle)
   XCTAssertEqual(a.recordCount, (NSUInteger)5000);
 }
 
+/* The stack map's capacity arithmetic (GSPTrace.m).  */
+extern BOOL GSPTraceAgentStackCapacity(uint32_t cap, uint32_t agentID, size_t sizeMax,
+                                       uint32_t *newCap, size_t *bytes);
+
+/* Records the sizes the trace reader asks for, fails any above
+   probe_limit without allocating, and passes the rest to realloc.  */
+static size_t probe_limit, probe_largest, probe_sizes[64];
+static unsigned probe_over_limit, probe_count;
+static void *
+probing_grow_realloc(void *ptr, size_t size)
+{
+  if (probe_count < 64)
+    probe_sizes[probe_count++] = size;
+  if (size > probe_largest)
+    probe_largest = size;
+  if (size > probe_limit)
+    {
+      probe_over_limit++;
+      return NULL;
+    }
+  return realloc(ptr, size);
+}
+
+/* Doubling from 1024 reaches 2^31 for the largest allowed id and never
+   wraps; ids of 2^31 or more are refused; a map that would not fit the
+   address space (checked here for 32-bit pointers on any host) is
+   refused before its size is computed in a narrower type.  */
+- (void) testAgentStackCapacityIsBoundedOnEachPointerWidth
+{
+  const size_t size32 = 0xffffffffu, size64 = (size_t)-1;
+  uint32_t cap = 7;
+  size_t bytes = 7;
+  struct { uint32_t cap, agentID, newCap; } fits[] = {
+    { 0, 0, 1024 }, { 0, 1, 1024 }, { 0, 1023, 1024 }, { 0, 1024, 2048 },
+    { 1024, 5000, 8192 }, { 8192, 8191, 8192 }, { 0, 0x1fffffffu, 0x20000000u },
+  };
+  for (unsigned k = 0; k < sizeof(fits) / sizeof(fits[0]); k++)
+    {
+      XCTAssertTrue(GSPTraceAgentStackCapacity(fits[k].cap, fits[k].agentID, size32,
+                                               &cap, &bytes), @"id %u", fits[k].agentID);
+      XCTAssertEqual(cap, fits[k].newCap, @"id %u", fits[k].agentID);
+      XCTAssertEqual(bytes, (size_t)fits[k].newCap * 4, @"id %u", fits[k].agentID);
+    }
+  /* 2^30 entries are 4 GiB: too big for 32-bit pointers.  */
+  cap = 7; bytes = 7;
+  XCTAssertFalse(GSPTraceAgentStackCapacity(0, 0x20000000u, size32, &cap, &bytes));
+  XCTAssertFalse(GSPTraceAgentStackCapacity(0, 0x7fffffffu, size32, &cap, &bytes));
+  XCTAssertEqual(cap, (uint32_t)7);
+  XCTAssertEqual(bytes, (size_t)7);
+  if (sizeof(size_t) == 8)
+    {
+      XCTAssertTrue(GSPTraceAgentStackCapacity(0, 0x7fffffffu, size64, &cap, &bytes));
+      XCTAssertEqual(cap, 0x80000000u);
+      XCTAssertEqual(bytes, (size_t)0x80000000u * 4);
+      XCTAssertTrue(GSPTraceAgentStackCapacity(0x40000000u, 0x7fffffffu, size64,
+                                               &cap, &bytes));
+      XCTAssertEqual(cap, 0x80000000u);
+    }
+  uint32_t corrupt[] = { 0x80000000u, 0x80000001u, UINT32_MAX };
+  for (unsigned k = 0; k < 3; k++)
+    {
+      cap = 7; bytes = 7;
+      XCTAssertFalse(GSPTraceAgentStackCapacity(0, corrupt[k], size64, &cap, &bytes),
+                     @"id %u", corrupt[k]);
+      XCTAssertFalse(GSPTraceAgentStackCapacity(0x80000000u, corrupt[k], size64,
+                                                &cap, &bytes), @"id %u", corrupt[k]);
+      XCTAssertEqual(cap, (uint32_t)7);
+      XCTAssertEqual(bytes, (size_t)7);
+    }
+}
+
+/* A stack record whose id is 2^31 or more is corrupt: opening the trace
+   fails promptly with a corrupt-trace error, without asking for a huge
+   stack map (doubling to hold such an id used to wrap to 0 and loop).  */
+- (void) testTraceOpenRejectsCorruptAgentStackIDs
+{
+  uint32_t corrupt[] = { 0x80000000u, 0x80000001u, UINT32_MAX };
+  uint64_t frames[] = { A_HELPER + 0x10, A_MAIN + 0x10 };
+  void *(*saved)(void *, size_t) = GSPTraceGrowRealloc;
+  for (unsigned k = 0; k < 3; k++)
+    {
+      TraceBuilder *b = named_builder();
+      [b stack: 1 frames: frames count: 2];
+      [b allocAt: b.start + 1000 address: 0x100000 size: 32 stack: 1];
+      [b stack: corrupt[k] frames: frames count: 2];
+      [b allocAt: b.start + 2000 address: 0x100040 size: 32 stack: corrupt[k]];
+      [b end: b.start + 6 * MS];
+      NSString *path = [b writeBundleNamed:
+        [NSString stringWithFormat: @"stack-id-%u", corrupt[k]] instruments: nil];
+      [_bundles addObject: path];
+      NSError *error = nil;
+      GSPTrace *t = nil;
+      probe_limit = 64 << 20;
+      probe_largest = 0;
+      probe_over_limit = 0;
+      GSPTraceGrowRealloc = probing_grow_realloc;
+      NSDate *began = [NSDate date];
+      @try { t = [GSPTrace traceWithPath: path error: &error]; }
+      @finally { GSPTraceGrowRealloc = saved; }
+      NSTimeInterval took = -[began timeIntervalSinceNow];
+      XCTAssertNil(t, @"id %u", corrupt[k]);
+      XCTAssertEqualObjects([error domain], GSPTraceErrorDomain, @"id %u", corrupt[k]);
+      XCTAssertEqual([error code], (NSInteger)5, @"id %u", corrupt[k]);
+      NSString *message = [error localizedDescription];
+      NSString *named = [NSString stringWithFormat: @"id %u", corrupt[k]];
+      XCTAssertTrue([message rangeOfString: @"is corrupt"].location != NSNotFound,
+                    @"%@", message);
+      XCTAssertTrue([message rangeOfString: named].location != NSNotFound, @"%@", message);
+      XCTAssertEqual(probe_over_limit, 0u, @"id %u", corrupt[k]);
+      XCTAssertTrue(probe_largest < (1 << 20), @"id %u asked for %lu bytes",
+                    corrupt[k], (unsigned long)probe_largest);
+      XCTAssertTrue(took < 5.0, @"id %u took %.1f s", corrupt[k], took);
+      XCTAssertFalse(maps_path_containing(path), @"the event stream is still mapped");
+    }
+}
+
+/* A corrupt stack record that arrives in a live trace fails the reload
+   and changes nothing already read: the next records are not taken, the
+   stack map is not touched, and the allocations keep their stacks.  */
+- (void) testTraceReloadRejectsCorruptAgentStackIDWithoutChangingTheTrace
+{
+  TraceBuilder *b = named_builder();
+  uint64_t frames[] = { A_HELPER + 0x10, A_MAIN + 0x10 };
+  [b stack: 1 frames: frames count: 2];
+  [b allocAt: b.start + 1000 address: 0x100000 size: 32 stack: 1];
+  [b allocAt: b.start + 2000 address: 0x100040 size: 48 stack: 1];
+  NSString *path = [b writeBundleNamed: @"stack-id-live" instruments: nil];
+  [_bundles addObject: path];
+  GSPTrace *t = [GSPTrace traceWithPath: path error: NULL];
+  XCTAssertNotNil(t);
+  GSPProcess *p = t.targetProcess;
+  GSPAllocationAnalysis *before = [[GSPAllocationAnalysis alloc] initWithProcess: p];
+  XCTAssertEqual(before.recordCount, (NSUInteger)2);
+  NSString *stream = nil;
+  for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: path
+                                                                             error: NULL])
+    if ([name hasPrefix: @"events-"])
+      stream = [path stringByAppendingPathComponent: name];
+  XCTAssertNotNil(stream);
+  /* A corrupt stack record, then a valid allocation that must not be read.  */
+  struct { gsp_record r; gsp_frames_payload fp; uint64_t frame; } bad;
+  memset(&bad, 0, sizeof(bad));
+  bad.r.type = GSP_REC_STACK;
+  bad.r.size = sizeof(bad);
+  bad.r.time = b.start + 3000;
+  bad.r.tid = (uint32_t)p.pid;
+  bad.r.aux = 0x80000000u;
+  bad.fp.count = 1;
+  bad.frame = A_MAIN + 0x10;
+  XCTAssertEqual(sizeof(bad) % 8, (size_t)0);
+  NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath: stream];
+  [h seekToEndOfFile];
+  [h writeData: [NSData dataWithBytes: &bad length: sizeof(bad)]];
+  [h closeFile];
+  GSPTime endBefore = p.endTime;
+  NSError *error = nil;
+  void *(*saved)(void *, size_t) = GSPTraceGrowRealloc;
+  probe_limit = 64 << 20;
+  probe_largest = 0;
+  probe_over_limit = 0;
+  GSPTraceGrowRealloc = probing_grow_realloc;
+  BOOL reloaded = YES;
+  @try { reloaded = [t reload: &error]; }
+  @finally { GSPTraceGrowRealloc = saved; }
+  XCTAssertFalse(reloaded);
+  XCTAssertEqual([error code], (NSInteger)5);
+  XCTAssertEqual(probe_largest, (size_t)0, @"the reader asked for memory");
+  XCTAssertEqual(p.endTime, endBefore);
+  XCTAssertTrue(t.targetProcess == p);
+  GSPAllocationAnalysis *after = [[GSPAllocationAnalysis alloc] initWithProcess: p];
+  XCTAssertEqual(after.recordCount, (NSUInteger)2);
+  XCTAssertEqual(after.records[0].size + after.records[1].size, (uint64_t)80);
+  XCTAssertEqual(after.records[0].stack, before.records[0].stack);
+  XCTAssertEqual(after.records[1].stack, before.records[1].stack);
+  XCTAssertTrue(after.records[0].stack != 0);
+}
+
+/* The largest allowed id asks for a 2^31-entry map (checked with a probe
+   that fails it rather than allocating 8 GiB): reading raises
+   NSMallocException, the map already held is kept and freed once, and
+   ordinary ids get maps of the size they need and keep their stacks.  */
+- (void) testTraceStackMapSizesForLargestAndOrdinaryIDs
+{
+  uint64_t frames[] = { A_HELPER + 0x10, A_MAIN + 0x10 };
+  void *(*saved)(void *, size_t) = GSPTraceGrowRealloc;
+  TraceBuilder *b = named_builder();
+  [b stack: 1 frames: frames count: 2];
+  [b stack: 0x7fffffffu frames: frames count: 1];
+  [b end: b.start + 6 * MS];
+  NSString *path = [b writeBundleNamed: @"stack-id-largest" instruments: nil];
+  [_bundles addObject: path];
+  NSString *raised = nil;
+  probe_limit = 64 << 20;
+  probe_largest = 0;
+  probe_over_limit = 0;
+  GSPTraceGrowRealloc = probing_grow_realloc;
+  @try
+    {
+      @autoreleasepool
+        {
+          @try { (void)[GSPTrace traceWithPath: path error: NULL]; }
+          @catch (NSException *e) { raised = [e name]; }
+        }
+    }
+  @finally { GSPTraceGrowRealloc = saved; }
+  XCTAssertEqualObjects(raised, NSMallocException);
+  if (sizeof(size_t) == 8)
+    {
+      XCTAssertEqual(probe_over_limit, 1u);
+      XCTAssertEqual(probe_largest, (size_t)0x80000000u * 4);
+    }
+  else
+    XCTAssertTrue(probe_largest < (1 << 20));
+  XCTAssertFalse(maps_path_containing(path), @"the event stream is still mapped");
+
+  struct { uint32_t agentID; size_t mapBytes; } ordinary[] = {
+    { 1, 1024 * 4 }, { 1023, 1024 * 4 }, { 1024, 2048 * 4 }, { 5000, 8192 * 4 },
+  };
+  for (unsigned k = 0; k < 4; k++)
+    {
+      TraceBuilder *o = named_builder();
+      uint64_t own[] = { A_HELPER + 0x10 + k, A_MAIN + 0x10 };
+      [o stack: ordinary[k].agentID frames: own count: 2];
+      [o allocAt: o.start + 1000 address: 0x100000 size: 32 stack: ordinary[k].agentID];
+      [o end: o.start + 6 * MS];
+      NSString *opath = [o writeBundleNamed:
+        [NSString stringWithFormat: @"stack-id-%u", ordinary[k].agentID] instruments: nil];
+      [_bundles addObject: opath];
+      GSPTrace *t = nil;
+      probe_largest = 0;
+      probe_over_limit = 0;
+      probe_count = 0;
+      GSPTraceGrowRealloc = probing_grow_realloc;
+      @try { t = [GSPTrace traceWithPath: opath error: NULL]; }
+      @finally { GSPTraceGrowRealloc = saved; }
+      XCTAssertNotNil(t, @"id %u", ordinary[k].agentID);
+      XCTAssertEqual(probe_over_limit, 0u);
+      BOOL asked = NO;
+      for (unsigned j = 0; j < probe_count && j < 64; j++)
+        asked |= probe_sizes[j] == ordinary[k].mapBytes;
+      XCTAssertTrue(asked, @"id %u: no %lu-byte stack map", ordinary[k].agentID,
+                    (unsigned long)ordinary[k].mapBytes);
+      XCTAssertTrue(probe_largest < (1 << 20), @"id %u asked for %lu bytes",
+                    ordinary[k].agentID, (unsigned long)probe_largest);
+      GSPAllocationAnalysis *a = [[GSPAllocationAnalysis alloc]
+        initWithProcess: t.targetProcess];
+      XCTAssertEqual(a.recordCount, (NSUInteger)1);
+      XCTAssertTrue(a.records[0].stack != 0, @"id %u", ordinary[k].agentID);
+    }
+}
+
 /* The address map's allocator, replaceable by tests (GSPAnalysis.m).  */
 extern void *(*GSPAllocationAddressMapCalloc)(size_t count, size_t size);
 static unsigned map_calloc_allowed;
