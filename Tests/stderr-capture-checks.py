@@ -33,12 +33,16 @@ def baseline():
     return elapsed(p.stdout)
 
 
-def recorded(n, sink_path=os.devnull):
+# Every recording here passes --min-free 0: these checks are about stderr,
+# and a nearly full disk on the test host must not fail them through
+# gstrace's free-space floor (its default stays as it is for users).
+def recorded(n, sink_path=os.devnull, mib=50, env=None):
     trace = out / f'flood-{n}.gstrace'
     with open(sink_path, 'wb') as sink:
-        p = subprocess.run([str(CLI), 'record', '--output', str(trace),
-                            '--launch', str(target), '50'],
-                           stdout=subprocess.PIPE, stderr=sink, text=True, timeout=120)
+        p = subprocess.run([str(CLI), 'record', '--min-free', '0', '--output', str(trace),
+                            '--launch', str(target), str(mib)],
+                           stdout=subprocess.PIPE, stderr=sink, text=True, timeout=120,
+                           env=env)
     assert p.returncode == 0, (p.returncode, p.stdout[-2000:])
     return elapsed(p.stdout)
 
@@ -57,6 +61,26 @@ recorded('tee', teed)
 assert teed.stat().st_size >= 50 * 1024 * 1024, teed.stat().st_size
 print('all 50 MiB teed to gstrace stderr', flush=True)
 
+# With free space reported below the default floor (an LD_PRELOAD on gstrace
+# alone, not a full filesystem): without --min-free 0 recording refuses to
+# start, so the simulation is in effect; with it, capture works as above.
+lowfree = out / 'low-free-space.so'
+subprocess.run(['cc', '-shared', '-fPIC', str(ROOT / 'Tests/fixtures/low-free-space.c'),
+                '-o', str(lowfree), '-ldl'], check=True, timeout=60)
+lowenv = dict(os.environ, LD_PRELOAD=str(lowfree))
+refused = out / 'flood-floor.gstrace'
+p = subprocess.run([str(CLI), 'record', '--output', str(refused), '--launch', str(target), '1'],
+                   capture_output=True, text=True, timeout=120, env=lowenv)
+assert p.returncode == 1, (p.returncode, p.stdout[-2000:], p.stderr[-2000:])
+assert 'is below recording floor' in p.stderr, p.stderr[-2000:]
+assert 'STDERR_FLOOD_NS' not in p.stdout, p.stdout[-2000:]
+assert not refused.exists(), refused
+lowteed = out / 'low-free.stderr'
+recorded('low-free', lowteed, mib=4, env=lowenv)
+assert lowteed.stat().st_size >= 4 * 1024 * 1024, lowteed.stat().st_size
+print('free space below the default floor: refused without --min-free 0; '
+      'with it, all 4 MiB teed', flush=True)
+
 # --inherit-stderr hands over gstrace's own stderr: the target sees a TTY when
 # gstrace has one. Use a pty to prove isatty(2) is true only with the flag.
 probe = out / 'isatty-probe'
@@ -65,7 +89,7 @@ probe = out / 'isatty-probe'
 subprocess.run(['cc', str(out / 'isatty.c'), '-o', str(probe)], check=True, timeout=60)
 results = {}
 for label, extra in [('captured', []), ('inherited', ['--inherit-stderr'])]:
-    script = (f'"{CLI}" record --output "{out}/tty-{label}.gstrace" {" ".join(extra)} '
+    script = (f'"{CLI}" record --min-free 0 --output "{out}/tty-{label}.gstrace" {" ".join(extra)} '
               f'--launch "{probe}"')
     p = subprocess.run(['script', '-qec', script, '/dev/null'], capture_output=True,
                        text=True, timeout=120)
