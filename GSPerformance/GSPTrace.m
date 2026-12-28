@@ -1994,8 +1994,14 @@ compare_raw_signposts(const void *a, const void *b)
 
 - (BOOL) copyToPath: (NSString *)path error: (NSError **)error
 {
+  return [GSPTrace copyBundleAtPath: self.path toPath: path error: error];
+}
+
++ (BOOL) copyBundleAtPath: (NSString *)sourcePath toPath: (NSString *)path
+                    error: (NSError **)error
+{
   NSFileManager *fm = [NSFileManager defaultManager];
-  NSString *source = [[self.path stringByStandardizingPath] stringByResolvingSymlinksInPath];
+  NSString *source = [[sourcePath stringByStandardizingPath] stringByResolvingSymlinksInPath];
   NSString *dest = [[path stringByStandardizingPath] stringByResolvingSymlinksInPath];
   if ([source isEqual: dest])
     return YES;

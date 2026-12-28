@@ -243,6 +243,10 @@ typedef struct GSPIOEvent
 /* Copy a completed bundle without deleting an existing destination first.
    The source remains owned by the caller. Same-path copies are harmless. */
 - (BOOL) copyToPath: (NSString *)path error: (NSError **)error;
+/* The same for a bundle on disk that has not been read (or could not be):
+   its files are copied as they are.  */
++ (BOOL) copyBundleAtPath: (NSString *)source toPath: (NSString *)path
+                    error: (NSError **)error;
 /* Include missing END records only after recording has stopped. */
 - (NSArray *) qualityWarningsIncludingIncomplete: (BOOL)includeIncomplete;
 /* Whether the last -reload: found new data; also YES once poisoned. */

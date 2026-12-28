@@ -113,6 +113,7 @@ static id gatedRead(id receiver, SEL selector, id path, NSError **error)
 - (void) tick: (NSTimer *)timer;
 - (void) recorder: (GSPRecorder *)recorder didFinishWithError: (NSError *)error;
 - (void) saveTraceAs: (id)sender;
+- (BOOL) validateMenuItem: (NSMenuItem *)item;
 @end
 
 /* A copy of the sample whose stream holds only its header and the first
@@ -366,6 +367,54 @@ int main(int argc, const char **argv)
               && w.unreadableMessage != nil,
           [NSString stringWithFormat: @"live trace: the status bar keeps saying so (%@)",
             [[w valueForKey: @"_statusLabel"] stringValue]]);
+        /* The finished recording can't be read for another reason (here
+           its bundle has gone): the window says so and stays detached.  */
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *moved = [live stringByAppendingString: @".moved"];
+        [fm removeItemAtPath: moved error: NULL];
+        [fm moveItemAtPath: live toPath: moved error: NULL];
+        raised = nil;
+        @try { [w recorder: nil didFinishWithError: nil]; }
+        @catch (NSException *e) { raised = [[e name] copy]; }
+        NSString *status = [[w valueForKey: @"_statusLabel"] stringValue];
+        check(raised == nil && [w valueForKey: @"_trace"] == nil
+              && [[w valueForKey: @"_mainSplit"] isHidden] && alerts == alertsBefore + 1
+              && [status hasPrefix: @"The finished recording could not be read: "]
+              && [status rangeOfString: @"is not a trace bundle"].location != NSNotFound,
+          [NSString stringWithFormat: @"a finished recording that can't be read for another reason is "
+            @"named in the status bar, nothing reads a nil trace (%@; %@)", raised, status]);
+        [fm moveItemAtPath: moved toPath: live error: NULL];
+        @try { [w recorder: nil didFinishWithError: nil]; }
+        @catch (NSException *e) { raised = [[e name] copy]; }
+        check(raised == nil && [w valueForKey: @"_trace"] == nil && alerts == alertsBefore + 1
+              && [[w valueForKey: @"_mainSplit"] isHidden],
+          @"the finished recording still corrupt: stays detached, not reported again");
+        /* Save keeps the raw recording without reading it back.  */
+        saveDestination = [NSTemporaryDirectory() stringByAppendingPathComponent:
+          @"pd-live-corrupt-saved.gstrace"];
+        [fm removeItemAtPath: saveDestination error: NULL];
+        Method run = class_getInstanceMethod([NSSavePanel class], @selector(runModalForDirectory:file:));
+        Method name = class_getInstanceMethod([NSSavePanel class], @selector(filename));
+        IMP originalRun = method_setImplementation(run, (IMP)acceptSavePanel);
+        IMP originalName = method_setImplementation(name, (IMP)savePanelFilename);
+        NSMenuItem *saveItem = [[NSMenuItem alloc] initWithTitle: @"Save"
+          action: @selector(saveTraceAs:) keyEquivalent: @""];
+        BOOL enabled = [w validateMenuItem: saveItem];
+        @try { [w saveTraceAs: nil]; }
+        @catch (NSException *e) { raised = [[e name] copy]; }
+        @finally
+          {
+            method_setImplementation(run, originalRun);
+            method_setImplementation(name, originalName);
+          }
+        NSData *savedStream = [NSData dataWithContentsOfFile:
+          [saveDestination stringByAppendingPathComponent: [stream lastPathComponent]]];
+        check(enabled && raised == nil && [w valueForKey: @"_trace"] == nil
+              && [w.tracePath isEqual: saveDestination] && alerts == alertsBefore + 1
+              && [savedStream isEqual: [NSData dataWithContentsOfFile: stream]]
+              && [fm fileExistsAtPath: [saveDestination stringByAppendingPathComponent: @"Info.plist"]],
+          [NSString stringWithFormat: @"Save keeps an unreadable recording as it is, without reading it (%@)",
+            raised]);
         [[w window] close];
       }
       /* Out of memory on a live reload: the same, with the reason; with

@@ -860,6 +860,10 @@ run_title(GSPRunSetRun *run)
       _generationsWindow = nil;
       [_comparisonWindow close];
       _comparisonWindow = nil;
+      /* A run set's cache never keeps a model nothing may read.  */
+      if (_trace != nil)
+        for (id key in [_runTraces allKeysForObject: _trace])
+          [_runTraces removeObjectForKey: key];
       _trace = nil;
       _renderer.trace = nil;
       [_renderer invalidate];
@@ -925,6 +929,18 @@ run_title(GSPRunSetRun *run)
       [self updateLabels];
       return;
     }
+  else if (_trace == nil)
+    {
+      /* Nothing to show: the view was detached, and the finished
+         recording can't be read for another reason.  */
+      if (_unreadableMessage != nil || readError != nil)
+        _unreadableMessage = [NSString stringWithFormat:
+          @"The finished recording could not be read: %@",
+          [readError localizedDescription] ?: @"unknown error"];
+      [_leaksButton setHidden: YES];
+      [self updateLabels];
+      return;
+    }
   [_timeline zoomToFit: nil];
   [_detail reload];
   [_leaksButton setHidden: YES];
@@ -941,7 +957,7 @@ run_title(GSPRunSetRun *run)
 
 - (void) saveTraceAs: (id)sender
 {
-  if (_tracePath == nil || _trace == nil || _recorder.isRecording)
+  if (_tracePath == nil || _recorder.isRecording)
     return;
   NSSavePanel *panel = [NSSavePanel savePanel];
   [panel setTitle: @"Save Trace"];
@@ -954,7 +970,11 @@ run_title(GSPRunSetRun *run)
     dest = [dest stringByAppendingPathExtension: @"gstrace"];
   NSFileManager *fm = [NSFileManager defaultManager];
   NSError *error = nil;
-  if (![_trace copyToPath: dest error: &error])
+  /* With no model attached (the recording could not be read), the files
+     are copied as they are, so the raw recording can still be kept.  */
+  BOOL copied = _trace != nil ? [_trace copyToPath: dest error: &error]
+    : [GSPTrace copyBundleAtPath: _tracePath toPath: dest error: &error];
+  if (!copied)
     {
       NSRunAlertPanel(@"Cannot Save Trace", @"%@", @"OK", nil, nil, [error localizedDescription]);
       return;
@@ -964,6 +984,13 @@ run_title(GSPRunSetRun *run)
     [fm removeItemAtPath: _tracePath error: NULL];
   _tracePath = dest;
   _temporary = NO;
+  if (_trace == nil)
+    {
+      /* Not read back: it could not be read before.  */
+      [self updateLabels];
+      [[NSUserDefaults standardUserDefaults] setObject: dest forKey: @"PDLastSavedTrace"];
+      return;
+    }
   GSPTrace *saved = PDReadTrace(dest, NULL);
   if (saved)
     [self attachFreshTrace: saved];
@@ -1142,7 +1169,10 @@ run_title(GSPRunSetRun *run)
     return _recorder.isRecording;
   if (a == @selector(checkForLeaksNow:))
     return _recorder.isRecording && [_options.instrumentIdentifiers containsObject: GSPInstrumentLeaks];
-  if (a == @selector(saveTraceAs:) || a == @selector(exportTrace:))
+  if (a == @selector(saveTraceAs:))
+    return (_trace != nil || (_unreadableMessage != nil && _tracePath != nil))
+      && !_recorder.isRecording;
+  if (a == @selector(exportTrace:))
     return _trace != nil && !_recorder.isRecording;
   return YES;
 }
@@ -1159,7 +1189,7 @@ run_title(GSPRunSetRun *run)
       [_recorder stop];
       [_recorder waitUntilFinished];
     }
-  if (_temporary && _trace != nil)
+  if (_temporary && (_trace != nil || _unreadableMessage != nil))
     {
       NSInteger r = NSRunAlertPanel(@"Save Trace?",
         @"This recording has not been saved. It stays in the temporary folder until the system cleans it up.",
