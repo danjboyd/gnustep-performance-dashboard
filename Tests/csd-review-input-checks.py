@@ -131,8 +131,22 @@ class ReviewChecks(unittest.TestCase):
         # v0.1.16 adds no packaging input and changes no bound file: only the
         # record's texts differ. The arm64 libc table and runtime lists are
         # CI inputs, not packaged, so the record does not bind them.
-        self.assertEqual(ACTIVE_REVIEW, 'packaging/linux/v0116-review-inputs.json')
         old = json.loads((ROOT / 'packaging/linux/v0115-review-inputs.json').read_text())
+        current = json.loads((ROOT / 'packaging/linux/v0116-review-inputs.json').read_text())
+        self.assertEqual(current['applicationPatches'][0]['appliedSource']['sha256'],
+                         hashlib.sha256((ROOT / 'scripts/package-stage.sh').read_bytes()).hexdigest())
+        self.assertEqual(current['libcSymbols']['recipe']['sha256'],
+                         hashlib.sha256((ROOT / 'packaging/linux/libc-symbols.json').read_bytes()).hexdigest())
+        for record in (old, current):
+            record.pop('note')
+            record.pop('applicationReview')
+        self.assertEqual(current, old)
+
+    def test_v0117_retains_the_v0116_inputs(self):
+        # v0.1.17 is v0.1.16 with the bundled updater updated; no record
+        # binds the updater sources, so only the record's texts differ.
+        self.assertEqual(ACTIVE_REVIEW, 'packaging/linux/v0117-review-inputs.json')
+        old = json.loads((ROOT / 'packaging/linux/v0116-review-inputs.json').read_text())
         current = json.loads((ROOT / ACTIVE_REVIEW).read_text())
         self.assertEqual(current['applicationPatches'][0]['appliedSource']['sha256'],
                          hashlib.sha256((ROOT / 'scripts/package-stage.sh').read_bytes()).hexdigest())
