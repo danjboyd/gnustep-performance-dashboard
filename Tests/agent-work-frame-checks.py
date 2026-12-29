@@ -4,7 +4,7 @@
 
 With Allocations on, the allocation hook walks each stack with libunwind
 (gsp_unwind_here). A CPU sample that lands in that call is walked with frame
-pointers, and libunwind has none, so before v0.1.18 the walk went straight
+pointers, and libunwind has none, so before v0.1.19 the walk went straight
 from libunwind to the target's frames: readers showed the hook's work as a
 libunwind leaf under the allocating function. The agent now puts an address
 inside gsp_unwind_here at frame 1 of such a sample, and readers drop the

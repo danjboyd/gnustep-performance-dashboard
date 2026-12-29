@@ -299,7 +299,7 @@ of libunwind. With the stream bit, a missing flag means no fallback and the
 count is known (including zero); without it, older readers and traces leave
 the count unrecorded.
 
-From v0.1.18 a CPU sample that interrupts the agent's own libunwind call (for
+From v0.1.19 a CPU sample that interrupts the agent's own libunwind call (for
 an allocation, I/O or refcount stack) has an address inside the agent's
 `gsp_unwind_here` as frame 1, after the interrupted PC: libunwind has no frame
 records, so without it the walk went from libunwind straight to the target.

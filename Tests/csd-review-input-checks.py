@@ -152,15 +152,25 @@ class ReviewChecks(unittest.TestCase):
             record.pop('applicationReview')
         self.assertEqual(current, old)
 
+    def test_v0119_retains_the_v0118_inputs(self):
+        # v0.1.19 changes no SDK, builder or packaging input; only the
+        # record's texts differ from v0.1.18's.
+        self.assertEqual(ACTIVE_REVIEW, 'packaging/linux/v0119-review-inputs.json')
+        old = json.loads((ROOT / 'packaging/linux/v0118-review-inputs.json').read_text())
+        current = json.loads((ROOT / ACTIVE_REVIEW).read_text())
+        for record in (old, current):
+            record.pop('note')
+            record.pop('applicationReview')
+        self.assertEqual(current, old)
+
     def test_v0118_retains_the_v0117_inputs_except_libs_base(self):
         # v0.1.18 moves libs-base to base-1_32_0 (15dd3752, soname 1.32):
         # Base's eight carry patches are upstream there and drop, the lock
         # and the backend dependency policy (new soname) change; every other
         # input is the v0.1.17 record's, which equals v0.1.16's apart from
         # its texts.
-        self.assertEqual(ACTIVE_REVIEW, 'packaging/linux/v0118-review-inputs.json')
         old = json.loads((ROOT / 'packaging/linux/v0117-review-inputs.json').read_text())
-        current = json.loads((ROOT / ACTIVE_REVIEW).read_text())
+        current = json.loads((ROOT / 'packaging/linux/v0118-review-inputs.json').read_text())
         lock_path = ROOT / 'packaging/linux' / current['toolchainLock']['path']
         lock = json.loads(lock_path.read_text())
         base = next(c for c in lock['components'] if c['name'] == 'libs-base')
