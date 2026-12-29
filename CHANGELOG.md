@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.1.18
+
+- Carries v0.1.17's bundled updater, which matches gnustep-packager
+  v0.1.21.
+
 - The publication wrapper's receipts no longer carry GitHub account
   fields. `publish-execute.py` trims the step 2 release JSON and the
   step 5 workflow-runs fallback to the identities the receipts need (no

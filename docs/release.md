@@ -120,14 +120,14 @@ table and the pinned glibc runtimes that CI binds for the libc e2e
 binds them. The snapshot serial was unchanged. Its release push's aarch64
 stress run compared against v0.1.15 (`f13b9ba`) as its before arm.
 
-v0.1.17 is a fix-only release on the v0.1.16 tag: the bundled updater now
-matches gnustep-packager v0.1.21. It derives its product identity (0.1.17)
-from the package manifest and selects `packaging/linux/v0117-review-inputs.json`
-in both release selection and `csd-ci-inputs.json`. It adds no packaging
-input and changes no file the record binds (no record binds the updater's
+v0.1.17 was a fix-only release on the v0.1.16 tag: the bundled updater
+matches gnustep-packager v0.1.21. It derived its product identity (0.1.17)
+from the package manifest and selected `packaging/linux/v0117-review-inputs.json`
+in both release selection and `csd-ci-inputs.json`. It added no packaging
+input and changed no file the record binds (no record binds the updater's
 sources), so the record equals v0.1.16's apart from its texts; a test pins
-v0.1.16's record by SHA-256 with the earlier ones. The snapshot serial is
-unchanged. The release push's aarch64 stress run compares against v0.1.16
+v0.1.16's record by SHA-256 with the earlier ones. The snapshot serial was
+unchanged. Its release push's aarch64 stress run compared against v0.1.16
 (`bd9b255`) as its before arm. See the
 [v0.1.17 release notes](releases/v0.1.17.md).
 
@@ -139,8 +139,9 @@ reviews 8 SDK patches and 9 in all) and in the backend dependency policy,
 which names `libgnustep-base.so.1.32`. v0.1.17's record is unchanged and
 pinned by SHA-256 with the earlier ones, and a test requires v0.1.18's to keep
 every other v0.1.17 input. The libc table and the snapshot serial are
-unchanged. The release push's aarch64 stress run compares against v0.1.17
-(`1d814be`) as its before arm. See the
+unchanged. v0.1.18 carries v0.1.17's bundled updater unchanged. The release
+push's aarch64 stress run compares against v0.1.17 (`1d814be`) as its before
+arm. See the
 [v0.1.18 release notes](releases/v0.1.18.md) for feature scope and limitations.
 
 ### Debian snapshot serial
@@ -465,7 +466,7 @@ python3 scripts/collect-release-sources.py 0.1.7 \
 For an older release, take `v017-custom-toolchain.lock.proposed.json` and
 `v017-backend-needed.json` from that release's tag, not from HEAD: v0.1.18
 changed both in place (libs-base 1.32.0), and the records of v0.1.7 through
-v0.1.16 bind their earlier bytes.
+v0.1.17 bind their earlier bytes.
 
 This performs source acquisition in the disposable Debian builder, including
 Debian sources; it is not an offline check. The custom bundle includes ordered
