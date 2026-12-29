@@ -72,9 +72,13 @@ _Static_assert(ATOMIC_LONG_LOCK_FREE == 2,
 static _Atomic unsigned long allocator_fallbacks;
 /* Set by gsp_unwind_signal for the sample it just walked. */
 GSP_TLS volatile sig_atomic_t gsp_unwind_alloc_fallback;
+GSP_TLS volatile sig_atomic_t gsp_unwind_in_agent;
+GSP_TLS volatile sig_atomic_t gsp_unwind_cpu;
 /* Set by gsp_unwind_signal when frame 1 of that sample came from LR. */
 GSP_TLS volatile sig_atomic_t gsp_unwind_lr_frame;
 GSP_TLS volatile uintptr_t gsp_real_frame;
+GSP_TLS volatile uintptr_t gsp_real_caller_fp;
+GSP_TLS volatile uintptr_t gsp_real_ra;
 
 /* Its address marks samples taken inside an interposer's real call; see
    gsp_internal.h.  The body exists only so the function has a symbol and
@@ -368,18 +372,27 @@ real_call_frames(gsp_thread *t, uintptr_t pc, uintptr_t sp, uint64_t *frames,
   return 0;
 #else
   uintptr_t rec = gsp_real_frame;
-  if (rec == 0 || max < 3)
+  if (rec == 0 || max < 3 || !gsp_unwind_cpu)
     return 0;
-  /* An interposer reached from inside the agent (the sampler raised
-     gsp_in_agent once for this signal): the agent's own work, not a real
-     call of the target's.  */
-  if (gsp_in_agent > 1 || gsp_is_internal)
+  /* An interposer reached from inside the agent: the agent's own work, not
+     a real call of the target's.  */
+  if (gsp_unwind_in_agent)
     return 0;
   /* The interposer's own frame record, live on this thread's stack while
-     the scope lasts.  */
+     the scope lasts.  A checked scope (bit 0) also left copies of its two
+     words: a frame an exception unwound past no longer matches them once
+     its stack is reused, and is below sp until then.  */
+  bool checked = rec & 1;
+  rec &= ~(uintptr_t)1;
   if ((rec & 7) != 0 || !in_stack(t, rec, sp))
     return 0;
   uintptr_t caller_fp = ((uintptr_t *)rec)[0], ra = ((uintptr_t *)rec)[1];
+  if (checked)
+    {
+      atomic_signal_fence(memory_order_seq_cst);
+      if (caller_fp != gsp_real_caller_fp || ra != gsp_real_ra)
+        return 0;
+    }
   if (gsp_strip_return_address(ra) < 4096)
     return 0;
   frames[0] = gsp_strip_return_address(pc);
@@ -406,7 +419,7 @@ agent_work_frames(gsp_thread *t, uintptr_t pc, uintptr_t fp, uintptr_t sp,
   (void)t; (void)pc; (void)fp; (void)sp; (void)frames; (void)max;
   return 0;
 #else
-  if (!gsp_allocator_depth || gsp_real_frame != 0 || max < 2)
+  if (!gsp_allocator_depth || gsp_real_frame != 0 || max < 2 || !gsp_unwind_cpu)
     return 0;
   frames[0] = gsp_strip_return_address(pc);
   frames[1] = (uint64_t)(uintptr_t)gsp_agent_work + 1;

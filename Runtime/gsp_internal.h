@@ -242,6 +242,14 @@ GSP_HIDDEN int gsp_agent_mappings(uintptr_t (*out)[2], int max);
 GSP_HIDDEN void gsp_unwind_init(void);
 /* 1 after gsp_unwind_signal when that sample used the allocator fallback. */
 GSP_HIDDEN extern GSP_TLS volatile sig_atomic_t gsp_unwind_alloc_fallback;
+/* Set by the sampler before gsp_unwind_signal: the signal interrupted the
+   agent's own work (gsp_in_agent or gsp_is_internal was set), so a real-call
+   frame recorded then is not the target's.  */
+GSP_HIDDEN extern GSP_TLS volatile sig_atomic_t gsp_unwind_in_agent;
+/* Set by the sampler before gsp_unwind_signal for a CPU sample.  Only CPU
+   samples get the real-call and agent-work frames: wall samples (the hang
+   and blocked-wait analyses) keep the interposer's own frames, as before.  */
+GSP_HIDDEN extern GSP_TLS volatile sig_atomic_t gsp_unwind_cpu;
 /* 1 after gsp_unwind_signal when frame 1 of that sample came from LR (AArch64). */
 GSP_HIDDEN extern GSP_TLS volatile sig_atomic_t gsp_unwind_lr_frame;
 GSP_HIDDEN unsigned gsp_unwind_signal(gsp_thread *t, void *ucontext,
@@ -261,6 +269,10 @@ GSP_HIDDEN uint32_t gsp_current_stack_id(gsp_thread *t);
    overhead.  Zero when no real call is running.  Initial-exec TLS, like
    gsp_allocator_depth, so the signal handler's reads cannot allocate.  */
 GSP_HIDDEN extern GSP_TLS volatile uintptr_t gsp_real_frame;
+/* Copies of the frame record's two words, for checked scopes (bit 0 of
+   gsp_real_frame set): see GSP_REAL_CHECKED.  */
+GSP_HIDDEN extern GSP_TLS volatile uintptr_t gsp_real_caller_fp;
+GSP_HIDDEN extern GSP_TLS volatile uintptr_t gsp_real_ra;
 /* Marker only: never called; its address + 1 is frame 1 of such samples. */
 GSP_HIDDEN void gsp_real_call(void);
 /* Marker only: frame 1 of a sample taken in an allocator interposer's own
@@ -281,16 +293,36 @@ gsp_real_leave(gsp_real_saved *saved)
   atomic_signal_fence(memory_order_seq_cst);
 }
 
+typedef struct gsp_real_checked_saved
+{
+  uintptr_t frame, caller_fp, ra;
+} gsp_real_checked_saved;
+
+static inline __attribute__((always_inline)) void
+gsp_real_checked_leave(gsp_real_checked_saved *saved)
+{
+  atomic_signal_fence(memory_order_seq_cst);
+  gsp_real_frame = 0;
+  atomic_signal_fence(memory_order_seq_cst);
+  gsp_real_caller_fp = saved->caller_fp;
+  gsp_real_ra = saved->ra;
+  atomic_signal_fence(memory_order_seq_cst);
+  gsp_real_frame = saved->frame;
+  atomic_signal_fence(memory_order_seq_cst);
+}
+
 /* Use in the interposer's own body (not a helper): it records that body's
    frame.  Nested real calls (libc calling back into an interposer) save and
    restore the outer one; only the innermost counts.  A call made for the
-   agent itself is told apart in the signal handler (gsp_in_agent or
-   gsp_is_internal set when it interrupted), which keeps this path to one
-   load and two stores of TLS.  The scope ends at the end of the enclosing block,
-   on every return and, since the agent is built with -fexceptions, when an
-   exception unwinds through it.  The frame record stays live (and is only
-   read by this thread's signal handler) for the whole scope, so its two
-   words need no copy.  */
+   agent itself is told apart in the signal handler (gsp_unwind_in_agent),
+   which keeps this path to one load and two stores of TLS.  The scope ends
+   at the end of the enclosing block, on every return.  The agent is built
+   without -fexceptions (it links only libc), so an exception unwinding
+   through the scope skips its end and leaves the frame recorded: interposers
+   whose real call can raise (the ObjC runtime's) use GSP_REAL_CHECKED, whose
+   copies let the handler reject such a stale frame once its stack is reused.
+   The frame record stays live (and is read only by this thread's signal
+   handler) for the whole scope.  */
 #define GSP_REAL_SCOPE_ENTER(saved) \
   do { \
     (saved).frame = gsp_real_frame; \
@@ -299,9 +331,33 @@ gsp_real_leave(gsp_real_saved *saved)
     atomic_signal_fence(memory_order_seq_cst); \
   } while (0)
 
+#define GSP_REAL_CHECKED_SCOPE_ENTER(saved) \
+  do { \
+    uintptr_t *_gsp_rec = (uintptr_t *)__builtin_frame_address(0); \
+    (saved).frame = gsp_real_frame; \
+    (saved).caller_fp = gsp_real_caller_fp; \
+    (saved).ra = gsp_real_ra; \
+    atomic_signal_fence(memory_order_seq_cst); \
+    gsp_real_frame = 0; \
+    atomic_signal_fence(memory_order_seq_cst); \
+    gsp_real_caller_fp = _gsp_rec[0]; \
+    gsp_real_ra = _gsp_rec[1]; \
+    atomic_signal_fence(memory_order_seq_cst); \
+    gsp_real_frame = (uintptr_t)_gsp_rec | 1; \
+    atomic_signal_fence(memory_order_seq_cst); \
+  } while (0)
+
 /* EXPR is the real call, evaluated exactly once; yields its value.  */
 #define GSP_REAL(EXPR)                                                       ({ gsp_real_saved _gsp_real __attribute__((cleanup(gsp_real_leave)));         GSP_REAL_SCOPE_ENTER(_gsp_real);                                           (EXPR); })
 #define GSP_REAL_VOID(EXPR)                                                  do { gsp_real_saved _gsp_real __attribute__((cleanup(gsp_real_leave)));         GSP_REAL_SCOPE_ENTER(_gsp_real);                                           (EXPR); } while (0)
+#define GSP_REAL_CHECKED(EXPR) \
+  ({ gsp_real_checked_saved _gsp_real __attribute__((cleanup(gsp_real_checked_leave))); \
+     GSP_REAL_CHECKED_SCOPE_ENTER(_gsp_real); \
+     (EXPR); })
+#define GSP_REAL_CHECKED_VOID(EXPR) \
+  do { gsp_real_checked_saved _gsp_real __attribute__((cleanup(gsp_real_checked_leave))); \
+       GSP_REAL_CHECKED_SCOPE_ENTER(_gsp_real); \
+       (EXPR); } while (0)
 /* The agent's own environment lookup: scans libc's environ directly.  A
    target may export its own getenv (bash does), which after the agent's
    setenv no longer sees the inherited environment. */

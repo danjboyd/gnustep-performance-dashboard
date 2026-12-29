@@ -51,8 +51,11 @@ jobs = [['cc', '-shared', '-fPIC', '-O2', '-g', '-fno-omit-frame-pointer',
          '-fno-builtin-malloc', '-fno-builtin-free',
          str(ROOT / 'Tests/fixtures/allocator-lock-target.c'), '-o', str(out / 'target')]]
 if args.unguarded_agent is None:
+    # Also without the v0.1.19 real-call and agent-work frames, which walk
+    # allocator samples with frame pointers before the depth is consulted.
     jobs.append(['cc', '-O2', '-g', '-std=gnu11', '-fPIC', '-fvisibility=hidden',
                  '-fno-omit-frame-pointer', '-D_GNU_SOURCE', '-DGSP_TEST_IGNORE_ALLOCATOR_DEPTH',
+                 '-DGSP_TEST_NO_REAL_CALL_FRAME',
                  '-I' + str(ROOT / 'Runtime/include'), '-c', str(ROOT / 'Runtime/gsp_unwind.c'),
                  '-o', str(out / 'gsp_unwind-unguarded.o')])
 with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:

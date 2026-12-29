@@ -14,7 +14,7 @@ HEADER_PREFIX ?= $(shell gnustep-config --variable=GNUSTEP_LOCAL_HEADERS 2>/dev/
 
 CFLAGS ?= -O2 -g
 ALL_CFLAGS = $(CFLAGS) -std=gnu11 -fPIC -fvisibility=hidden \
-  -fno-omit-frame-pointer -fexceptions -Wall -Wextra -Wno-unused-parameter \
+  -fno-omit-frame-pointer -Wall -Wextra -Wno-unused-parameter \
   -D_GNU_SOURCE -Iinclude
 
 AGENT_SRCS = gsp_runtime.c gsp_unwind.c gsp_sampler.c gsp_alloc.c \

@@ -161,7 +161,7 @@ GSP_EXPORT id
 class_createInstance(Class cls, size_t extra)
 {
   NEXT(id, "class_createInstance", (Class, size_t));
-  id obj = real ? GSP_REAL(real(cls, extra)) : NULL;
+  id obj = real ? GSP_REAL_CHECKED(real(cls, extra)) : NULL;
   tag_object(obj);
   return obj;
 }
@@ -170,7 +170,7 @@ GSP_EXPORT id
 objc_alloc(Class cls)
 {
   NEXT(id, "objc_alloc", (Class));
-  id obj = real ? GSP_REAL(real(cls)) : NULL;
+  id obj = real ? GSP_REAL_CHECKED(real(cls)) : NULL;
   tag_object(obj);
   return obj;
 }
@@ -179,7 +179,7 @@ GSP_EXPORT id
 objc_allocWithZone(Class cls)
 {
   NEXT(id, "objc_allocWithZone", (Class));
-  id obj = real ? GSP_REAL(real(cls)) : NULL;
+  id obj = real ? GSP_REAL_CHECKED(real(cls)) : NULL;
   tag_object(obj);
   return obj;
 }
@@ -188,7 +188,7 @@ GSP_EXPORT id
 objc_alloc_init(Class cls)
 {
   NEXT(id, "objc_alloc_init", (Class));
-  id obj = real ? GSP_REAL(real(cls)) : NULL;
+  id obj = real ? GSP_REAL_CHECKED(real(cls)) : NULL;
   tag_object(obj);
   return obj;
 }
@@ -226,7 +226,7 @@ objc_retain(id obj)
 {
   NEXT(id, "objc_retain", (id));
   record_refcount(obj, GSP_RC_RETAIN);
-  return GSP_REAL(real(obj));
+  return GSP_REAL_CHECKED(real(obj));
 }
 
 GSP_EXPORT void
@@ -234,7 +234,7 @@ objc_release(id obj)
 {
   NEXT(void, "objc_release", (id));
   record_refcount(obj, GSP_RC_RELEASE);
-  GSP_REAL_VOID(real(obj));
+  GSP_REAL_CHECKED_VOID(real(obj));
 }
 
 GSP_EXPORT id
@@ -242,7 +242,7 @@ objc_autorelease(id obj)
 {
   NEXT(id, "objc_autorelease", (id));
   record_refcount(obj, GSP_RC_AUTORELEASE);
-  return GSP_REAL(real(obj));
+  return GSP_REAL_CHECKED(real(obj));
 }
 
 /* ------------------------------------------------------------------ */
@@ -273,7 +273,7 @@ GSLogZombie(id obj, SEL sel)
       gsp_in_agent--;
     }
   if (real)
-    GSP_REAL_VOID(real(obj, sel));
+    GSP_REAL_CHECKED_VOID(real(obj, sel));
 }
 
 /* ------------------------------------------------------------------ */

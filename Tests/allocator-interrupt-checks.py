@@ -32,10 +32,13 @@ shim.mkdir()
 run([cc, *flags, '-shared', '-fPIC', str(ROOT / 'Tests/fixtures/allocating-unwinder.c'),
      '-o', str(shim / 'libunwind.so.8')])
 # The unguarded control rebuilds gsp_unwind.c with the test-only switch that
-# ignores the allocator depth; every other object is the release build.
+# ignores the allocator depth, and without the v0.1.19 real-call and
+# agent-work frames, which walk allocator samples with frame pointers before
+# the depth is consulted; every other object is the release build.
 unguarded_obj = out / 'gsp_unwind-unguarded.o'
 run([cc, '-O2', '-g', '-std=gnu11', '-fPIC', '-fvisibility=hidden', '-fno-omit-frame-pointer',
-     '-D_GNU_SOURCE', '-DGSP_TEST_IGNORE_ALLOCATOR_DEPTH', '-I' + str(ROOT / 'Runtime/include'),
+     '-D_GNU_SOURCE', '-DGSP_TEST_IGNORE_ALLOCATOR_DEPTH', '-DGSP_TEST_NO_REAL_CALL_FRAME',
+     '-I' + str(ROOT / 'Runtime/include'),
      '-c', str(ROOT / 'Runtime/gsp_unwind.c'), '-o', str(unguarded_obj)])
 
 

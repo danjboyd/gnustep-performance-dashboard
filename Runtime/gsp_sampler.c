@@ -37,6 +37,8 @@ sample_handler(int sig, siginfo_t *info, void *uc)
   /* A signal-context unwind can allocate while extending libunwind's cache.
      Those allocations belong to the agent: tracing them would enter the
      allocation unwinder recursively, while libunwind is already active.  */
+  gsp_unwind_in_agent = gsp_in_agent || gsp_is_internal;
+  gsp_unwind_cpu = sig == GSP_SIG_CPU;
   gsp_in_agent++;
   n = gsp_unwind_signal(t, uc, buf + 1, gsp_cfg.max_frames);
   fp->count = n;
