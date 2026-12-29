@@ -38,6 +38,12 @@
   has no event stream, which made libs-base 1.31 log "Open ((null)) attempt
   failed" in the unit tests.
 
+## 0.1.17
+
+- The bundled updater now matches gnustep-packager v0.1.21. The
+  update-chain check builds its fixture feeds the way current feeds are
+  signed.
+
 ## 0.1.16
 
 - Local packages refuse a bundled GNUstep library that was rebuilt or

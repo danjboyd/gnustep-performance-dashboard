@@ -109,16 +109,27 @@ change was policy: the CSD builder's apt reads snapshot.debian.org serial
 the glibc of the unchanged libc table (2.41-12+deb13u6). Its release push's
 aarch64 stress run compared against v0.1.14 (`e163158`) as its before arm.
 
-The v0.1.16 integration derives its product identity (0.1.16) from the package
-manifest and selects `packaging/linux/v0116-review-inputs.json` in both release
-selection and `csd-ci-inputs.json`. It adds no packaging input and changes no
+The v0.1.16 integration derived its product identity (0.1.16) from the package
+manifest and selected `packaging/linux/v0116-review-inputs.json` in both release
+selection and `csd-ci-inputs.json`. It added no packaging input and changed no
 file the record binds, so the record equals v0.1.15's apart from its texts; a
 test pins v0.1.15's record by SHA-256 with the earlier ones. The arm64 libc
 table and the pinned glibc runtimes that CI binds for the libc e2e
 (`packaging/linux/libc-symbols-arm64.json`, `ci-libc-runtime.json`,
 `ci-libc-runtime-arm64.json`) are CI inputs, not packaged, and no record
-binds them. The snapshot serial is unchanged. The release push's aarch64
-stress run compares against v0.1.15 (`f13b9ba`) as its before arm.
+binds them. The snapshot serial was unchanged. Its release push's aarch64
+stress run compared against v0.1.15 (`f13b9ba`) as its before arm.
+
+v0.1.17 is a fix-only release on the v0.1.16 tag: the bundled updater now
+matches gnustep-packager v0.1.21. It derives its product identity (0.1.17)
+from the package manifest and selects `packaging/linux/v0117-review-inputs.json`
+in both release selection and `csd-ci-inputs.json`. It adds no packaging
+input and changes no file the record binds (no record binds the updater's
+sources), so the record equals v0.1.16's apart from its texts; a test pins
+v0.1.16's record by SHA-256 with the earlier ones. The snapshot serial is
+unchanged. The release push's aarch64 stress run compares against v0.1.16
+(`bd9b255`) as its before arm. See the
+[v0.1.17 release notes](releases/v0.1.17.md).
 
 The v0.1.18 integration derives its product identity (0.1.18) from the package
 manifest and selects `packaging/linux/v0118-review-inputs.json` in both release

@@ -140,6 +140,16 @@ class ReviewChecks(unittest.TestCase):
             record.pop('applicationReview')
         self.assertEqual(current, old)
 
+    def test_v0117_retains_the_v0116_inputs(self):
+        # v0.1.17 is v0.1.16 with the bundled updater updated; no record
+        # binds the updater sources, so only the record's texts differ.
+        old = json.loads((ROOT / 'packaging/linux/v0116-review-inputs.json').read_text())
+        current = json.loads((ROOT / 'packaging/linux/v0117-review-inputs.json').read_text())
+        for record in (old, current):
+            record.pop('note')
+            record.pop('applicationReview')
+        self.assertEqual(current, old)
+
     def test_v0118_retains_the_v0116_inputs_except_libs_base(self):
         # v0.1.18 moves libs-base to base-1_32_0 (15dd3752, soname 1.32):
         # Base's eight carry patches are upstream there and drop, the lock
