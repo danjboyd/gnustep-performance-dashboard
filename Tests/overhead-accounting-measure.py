@@ -19,9 +19,17 @@ allocations, `--runs` times each, and prints per-run and median figures:
       over samples with no agent frame.
   overhead  <Recording Overhead> self share of process CPU (information).
 
+With --aa, a second Allocations-off set is recorded (arm "aa") as an A/A
+control: its deltas against the first set show the run-to-run noise.
+--instrument, --funcs and --fixture-args measure another fixture and hook,
+such as io-mix with file-activity (--funcs io_loop,busy --fixture-args 2).
+Function names match with any compiler suffix (.constprop.0) removed.
+
 Each trace is deleted after its numbers are taken; the top tables stay.
 Usage: overhead-accounting-measure.py GSTRACE TARGET OUTDIR LABEL
-       [--runs 5] [--seconds 2] [--mallocs 400] [--max-trace-mb 500]
+       [--runs 5] [--seconds 2] [--mallocs 400] [--max-trace-mb 500] [--aa]
+       [--instrument allocations] [--funcs busy_a,busy_b,busy_c,alloc_loop]
+       [--fixture-args 'SECONDS MALLOCS']
 """
 import argparse
 import json
@@ -70,8 +78,8 @@ def raw_counts(trace, target):
     nm = subprocess.run(['nm', '-S', '--defined-only', str(target)], capture_output=True, text=True).stdout
     for line in nm.splitlines():
         parts = line.split()
-        if len(parts) == 4 and parts[3] in FUNCS:
-            syms[parts[3]] = (int(parts[0], 16), int(parts[1], 16))
+        if len(parts) == 4 and parts[3].split('.')[0] in FUNCS:
+            syms[parts[3].split('.')[0]] = (int(parts[0], 16), int(parts[1], 16))
     total = unwind_leaf = unwind_leaf_agent = 0
     app = 0
     holds = dict.fromkeys(FUNCS, 0)
@@ -114,8 +122,8 @@ def report_counts(top):
             unwind += self_ms
         if name == '<Recording Overhead>':
             overhead += self_ms
-        if name in totals:
-            totals[name] = float(tv) * unit[tu]
+        if name.split('.')[0] in totals:
+            totals[name.split('.')[0]] += float(tv) * unit[tu]
     return {'cpu_ms': cpu, 'unwind_ms': unwind, 'overhead_ms': overhead, 'totals_ms': totals}
 
 
@@ -129,18 +137,27 @@ def main():
     ap.add_argument('--seconds', default='2')
     ap.add_argument('--mallocs', default='400')
     ap.add_argument('--max-trace-mb', type=float, default=500)
+    ap.add_argument('--aa', action='store_true')
+    ap.add_argument('--instrument', default='allocations')
+    ap.add_argument('--funcs', default=','.join(FUNCS))
+    ap.add_argument('--fixture-args', default=None)
     a = ap.parse_args()
+    FUNCS[:] = a.funcs.split(',')
+    fixture_args = (a.fixture_args.split() if a.fixture_args is not None
+                    else [a.seconds, a.mallocs])
     out = Path(a.outdir)
     out.mkdir(parents=True, exist_ok=True)
     results = []
-    for alloc in (False, True):
+    arms = ['off'] + (['aa'] if a.aa else []) + ['alloc']
+    for arm in arms:
+        alloc = arm == 'alloc'
         for run in range(1, a.runs + 1):
-            name = '%s-%s-%d' % (a.label, 'alloc' if alloc else 'off', run)
+            name = '%s-%s-%d' % (a.label, arm, run)
             trace = out / (name + '.gstrace')
             cmd = [a.gstrace, 'record', '--output', str(trace), '--instrument', 'time-profiler']
             if alloc:
-                cmd += ['--instrument', 'allocations']
-            cmd += ['--launch', a.target, a.seconds, a.mallocs]
+                cmd += ['--instrument', a.instrument]
+            cmd += ['--launch', a.target, *fixture_args]
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
             (out / (name + '.log')).write_text(r.stdout + r.stderr)
             if r.returncode != 0:
@@ -149,7 +166,8 @@ def main():
             top = subprocess.run([a.gstrace, 'report', str(trace), 'top', '--limit', '1000'],
                                  capture_output=True, text=True, check=True).stdout
             (out / (name + '-top.txt')).write_text(top)
-            row = {'name': name, 'alloc': alloc, 'run': run, 'trace_mb': round(mb, 1)}
+            row = {'name': name, 'arm': arm, 'alloc': alloc, 'run': run, 'trace_mb': round(mb, 1),
+                   'funcs': FUNCS, 'instrument': a.instrument}
             row.update(report_counts(top))
             row.update(raw_counts(trace, a.target))
             shutil.rmtree(trace)
