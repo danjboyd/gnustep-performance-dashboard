@@ -15,10 +15,10 @@
   bound no longer applies to the method dump. The name pool counts toward
   `--max-size`: when it would not fit, it is withheld and the names come
   from the image files when the trace is read.
-- Older readers (v0.1.16 and earlier) skip the new records and show such
+- Older readers (v0.1.17 and earlier) skip the new records and show such
   traces with "ObjC methods: 0". In a trace that also has METHOD records,
   they credit a method named only by reference to the nearest named method
-  below its address; open those traces with v0.1.17 or later.
+  below its address; open those traces with v0.1.18 or later.
 
 - Reading a file that is truncated while it is read now returns empty data
   instead of raising NSMallocException (libs-base b00e5aa28).

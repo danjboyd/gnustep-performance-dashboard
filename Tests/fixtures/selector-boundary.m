@@ -16,7 +16,7 @@
    through selector_list, located with SELECTOR_LIST_OFFSET (its address
    minus sel_getName's, from libobjc's symbol table).
 
-   From v0.1.17 the agent names compiled methods without sel_getName, so
+   From v0.1.18 the agent names compiled methods without sel_getName, so
    the window above never opens on a current agent.  "production" checks
    that: it fills the vector to the boundary, arms the shim, registers the
    reallocating 131,073rd selector, then loads the late class so the next

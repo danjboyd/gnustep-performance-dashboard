@@ -5,7 +5,7 @@ libobjc2's sel_getName reads its entry after releasing the selector table's
 lock, and the table's vector reallocates when it fills: at 131,072 entries
 (65,536 reserved slots plus 65,536 registered selectors), then at each
 doubling.  Up to v0.1.16 the method dump named compiled methods through
-sel_getName, so docs/profiling.md bounded it at that capacity.  From v0.1.17
+sel_getName, so docs/profiling.md bounded it at that capacity.  From v0.1.18
 the agent records a compiled method's selector entry instead
 (GSP_REC_SELECTOR_REF) and the recorder reads the name from the image file,
 so the dump never takes the table's lock.
@@ -19,7 +19,7 @@ writer never entered the table's lock (the shim reports
 trace names -[SelectorBoundaryLate selectorBoundaryLateMethod] from its
 selector-names.bin pool.
 
-The fixture's at/past modes reproduce the old fault against a pre-v0.1.17
+The fixture's at/past modes reproduce the old fault against a pre-v0.1.18
 agent; this check no longer runs them, since a current agent never opens
 the window they wait for.  It needs clang, gnustep-config, nm and a libobjc
 whose symbol table still names selector_list and selector_table_lock (a

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes selector-references.gstrace: the baseline compatibility stream plus
-a v0.1.17 SELECTOR_IMAGE (27) and SELECTOR_REF (26) record and the bundle's
-selector-names.bin pool.  A v0.1.17 reader names the referenced method from
+a v0.1.18 SELECTOR_IMAGE (27) and SELECTOR_REF (26) record and the bundle's
+selector-names.bin pool.  A v0.1.18 reader names the referenced method from
 the pool.  Earlier readers skip both record types and keep the METHOD name;
 v0.1.13-v0.1.15 were observed (2026-12-20) to attribute the referenced
 method's sample to that METHOD name, the nearest one below its address,

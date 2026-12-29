@@ -140,12 +140,12 @@ class ReviewChecks(unittest.TestCase):
             record.pop('applicationReview')
         self.assertEqual(current, old)
 
-    def test_v0117_retains_the_v0116_inputs_except_libs_base(self):
-        # v0.1.17 moves libs-base to base-1_32_0 (15dd3752, soname 1.32):
+    def test_v0118_retains_the_v0116_inputs_except_libs_base(self):
+        # v0.1.18 moves libs-base to base-1_32_0 (15dd3752, soname 1.32):
         # Base's eight carry patches are upstream there and drop, the lock
         # and the backend dependency policy (new soname) change; every other
         # input is the v0.1.16 record's.
-        self.assertEqual(ACTIVE_REVIEW, 'packaging/linux/v0117-review-inputs.json')
+        self.assertEqual(ACTIVE_REVIEW, 'packaging/linux/v0118-review-inputs.json')
         old = json.loads((ROOT / 'packaging/linux/v0116-review-inputs.json').read_text())
         current = json.loads((ROOT / ACTIVE_REVIEW).read_text())
         lock_path = ROOT / 'packaging/linux' / current['toolchainLock']['path']

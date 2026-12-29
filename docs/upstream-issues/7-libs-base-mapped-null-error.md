@@ -18,7 +18,7 @@ date from 7474ed7e (2025-05-27, "NSData: Improve error handling and new
 initialiser", per `git log -S NSFileReadNoSuchFileError`).
 
 **Our workaround meanwhile:** Performance Dashboard maps files through
-GSPMapFile() (v0.1.17), which passes a real error pointer.
+GSPMapFile() (v0.1.18), which passes a real error pointer.
 
 ---
 

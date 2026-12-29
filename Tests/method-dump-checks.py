@@ -11,7 +11,7 @@ from selector_names import method_names
 out = Path(sys.argv[1])
 
 def methods(mode):
-    # METHOD records and, from v0.1.17, selector references named from the
+    # METHOD records and, from v0.1.18, selector references named from the
     # trace's capture-time pool.
     return method_names(out / ('method-race-' + mode + '.gstrace'))[0]
 

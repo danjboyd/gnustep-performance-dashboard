@@ -123,7 +123,7 @@ NSMallocException ("Default zone has run out of memory") on libs-base
 before b00e5aa28 (getContentsOfFile shrinks its buffer with a realloc to 0,
 which default_realloc treated as an allocation failure); fixed in
 base-1_32_0 (NSZoneRealloc calls realloc directly for the default zone).
-The SDK pin d898f703 (1.31.1) predated the fix; v0.1.17 pins base-1_32_0
+The SDK pin d898f703 (1.31.1) predated the fix; v0.1.18 pins base-1_32_0
 (15dd3752). Nothing to report upstream; the httpish fixture no longer shares
 files between workers (v0.1.16 candidate 2d).
 
@@ -139,7 +139,7 @@ the GNU runtime, and on base-1_32_0; base-1_31_1 returns nil.
 and `-initWithContentsOfFile:options:NSDataReadingMappedAlways error:NULL`
 crash with SIGSEGV on a missing file (or a directory) instead of returning
 nil: `getContentsOfFile()` (`Source/NSData.m`) writes `*error` without
-checking for NULL, since 7474ed7e (2025-05-27). Found in v0.1.17's
+checking for NULL, since 7474ed7e (2025-05-27). Found in v0.1.18's
 integration run, when the selector-name reader resolved a missing image.
 
 Workaround: `GSPMapFile()` (`GSPerformance/GSPFileMap.m`) passes a real
@@ -158,11 +158,11 @@ into `sun_path` with `strncpy`, cutting a longer one without an error, so
 every port after the first fails to bind. libs-base 1.32 takes
 `NSTemporaryDirectory()` from TMPDIR, so a TMPDIR longer than about 75 bytes
 (57 when not private) is enough. In the app, services registration fails at
-launch with an alert. Found when v0.1.17's CSD review run failed the GUI
+launch with an alert. Found when v0.1.18's CSD review run failed the GUI
 config gate, whose TMPDIR was 108 bytes.
 
 Workaround: the GUI config gate gives each case a short private TMPDIR;
-the v0.1.17 release notes list a long TMPDIR as a known limit.
+the v0.1.18 release notes list a long TMPDIR as a known limit.
 
 ## Lead: quitting under the Sombre theme recurses until the stack overflows
 

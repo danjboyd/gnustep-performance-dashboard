@@ -16,7 +16,7 @@ base-1_32_0 changes NSMessagePort only for #911 and #913, which leave the
 `strncpy` into `sun_path` as it was.
 
 **Our workaround meanwhile:** the GUI config gate gives each case a short
-private TMPDIR (v0.1.17); the release notes list it as a known limit.
+private TMPDIR (v0.1.18); the release notes list it as a known limit.
 
 ---
 

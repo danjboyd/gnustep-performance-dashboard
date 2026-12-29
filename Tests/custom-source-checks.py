@@ -127,7 +127,7 @@ class CustomSources(unittest.TestCase):
             collector.select_custom(self.args)
 
     def test_missing_altered_and_reordered_patch(self):
-        # libs-back: Base carries no patches from base-1_32_0 (v0.1.17).
+        # libs-back: Base carries no patches from base-1_32_0 (v0.1.18).
         index = [c['name'] for c in self.lock['components']].index('libs-back')
         entry = self.lock['components'][index]['patches'][0]
         path = self.lock_path.parent / entry['path']

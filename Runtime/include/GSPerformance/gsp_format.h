@@ -99,8 +99,8 @@ enum gsp_record_type
   GSP_REC_THREAD_NAME = 25, /* tid renamed; payload = new name (NUL-terminated).
                                Readers before v0.1.11 skip it and keep the
                                name from the thread's GSP_REC_THREAD. */
-  GSP_REC_SELECTOR_REF = 26,   /* gsp_selector_ref_payload (v0.1.17+) */
-  GSP_REC_SELECTOR_IMAGE = 27, /* gsp_selector_image_payload + spans (v0.1.17+) */
+  GSP_REC_SELECTOR_REF = 26,   /* gsp_selector_ref_payload (v0.1.18+) */
+  GSP_REC_SELECTOR_IMAGE = 27, /* gsp_selector_image_payload + spans (v0.1.18+) */
   GSP_REC_TYPE_COUNT
 };
 
@@ -315,7 +315,7 @@ typedef struct gsp_zombie_payload
   uint32_t reserved;
 } gsp_zombie_payload;
 
-/* Compiled method names without the runtime's selector table (v0.1.17+).
+/* Compiled method names without the runtime's selector table (v0.1.18+).
 
    A SELECTOR_REF names one compiled method by where its selector entry
    lives, not by its name: the IMP, the image (a SELECTOR_IMAGE handle in the

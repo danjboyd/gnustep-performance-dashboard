@@ -178,7 +178,7 @@ typedef struct pending_ref
   uint32_t _interval, _wallInterval;
   uint64_t _dropped;
   NSMutableArray *_diagnostics;
-  /* Compiled methods recorded as selector references (v0.1.17+).  */
+  /* Compiled methods recorded as selector references (v0.1.18+).  */
   NSMutableDictionary *_selectorImages;   /* NSNumber handle -> GSPSelectorImage */
   gsp_selector_ref_payload *_selectorRefs;
   NSUInteger _selectorRefCount, _selectorRefCap;

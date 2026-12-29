@@ -6,7 +6,7 @@ their digests): forward-compatible ones, where records a reader does not know
 come before, between and after the definitions, and must be skipped by their
 encoded size with the METHOD name intact; malformed ones (truncated envelope,
 truncated payload, bad size), where the reader must stop safely at the bad
-record; and selector-references, a v0.1.17 stream whose compiled method is
+record; and selector-references, a v0.1.18 stream whose compiled method is
 named from the bundle's selector-names.bin pool.  Published readers were run
 on the same bytes separately; this check is the current reader only.
 

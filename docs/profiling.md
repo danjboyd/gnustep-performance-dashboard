@@ -402,14 +402,14 @@ names first and the image file only if it is still there with the same build
 ID. A method whose name cannot be read that way stays unnamed, and `gstrace
 info` counts it under "compiled method names" with the reason: for example
 an image without a build ID, a relocation type the reader does not handle,
-or an image file that has been replaced. Traces from v0.1.17 opened in
-v0.1.16 or earlier show these methods by address.
+or an image file that has been replaced. Traces from v0.1.18 opened in
+v0.1.17 or earlier show these methods by address.
 
 **Known limitation.** libobjc2 2.3's `sel_getName` reads its selector-table
 entry after releasing the table's lock, and the table's vector is
 reallocated when it fills (at 65,536 registered selectors beyond 65,536
-reserved slots, then at each doubling). Up to v0.1.16 the method dump named
-compiled methods through `sel_getName` and was exposed to that; from v0.1.17
+reserved slots, then at each doubling). Up to v0.1.17 the method dump named
+compiled methods through `sel_getName` and was exposed to that; from v0.1.18
 it is not, and `Tests/selector-boundary-checks.py` records a process across
 the reallocation. In zombie mode the agent still calls `sel_getName` for the
 selector sent to a zombie, with the same exposure. Selectors registered only

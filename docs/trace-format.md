@@ -181,7 +181,7 @@ recorded no ALLOC, FREE, leak or zombie records, and the text names the runtime.
 The main-wall Hangs interpretation is unchanged. See
 [blocked stack design](v019-blocked-stacks.md) for cache/lifetime constraints.
 
-## Selector references and the name pool (from v0.1.17)
+## Selector references and the name pool (from v0.1.18)
 
 On libobjc2 the agent no longer asks the runtime for a compiled method's
 selector name (`sel_getName`, whose table can be reallocated under it; see
@@ -246,14 +246,14 @@ pool. The recorder rewrites `Info.plist` after this decision (to record
 toward the limit, as before. A trace opened while it is still being recorded finds no pool and uses
 the image files; that reader does not re-read the pool once it appears.
 
-**Older readers and mixed traces.** v0.1.16 and earlier readers skip both
+**Older readers and mixed traces.** v0.1.17 and earlier readers skip both
 records. A trace from a current agent carries no METHOD records for compiled
 libobjc2 methods, so those readers show "ObjC methods: 0" and fall back to
 the image's own symbol table, as for any unnamed function. In a trace that
 mixes METHOD records with reference-only methods (only a synthetic fixture
 does so today), the address-only lookup of those readers credits a
 reference-only method to the nearest METHOD name below its address. Open
-such traces with v0.1.17 or later; no marker record warns older readers.
+such traces with v0.1.18 or later; no marker record warns older readers.
 
 ## Optional Linux IMAGE identity suffix
 

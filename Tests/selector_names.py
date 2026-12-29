@@ -1,6 +1,6 @@
 """Method names in a trace bundle, read independently of the framework.
 
-Names come from METHOD records (type 15) and, from v0.1.17, from
+Names come from METHOD records (type 15) and, from v0.1.18, from
 SELECTOR_REF records (26) resolved through SELECTOR_IMAGE records (27) and
 the bundle's selector-names.bin pool.  Little endian throughout; the layouts
 are documented in Runtime/include/GSPerformance/gsp_format.h and

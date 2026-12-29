@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* GSPSelectorNames.h - names for compiled methods recorded as selector
-   references (GSP_REC_SELECTOR_REF, v0.1.17+).
+   references (GSP_REC_SELECTOR_REF, v0.1.18+).
 
    The agent names a compiled method by its selector entry's image-relative
    address; the name itself is read here, from the image file, after its
