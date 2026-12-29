@@ -252,18 +252,15 @@ GSP_HIDDEN uint32_t gsp_current_stack_id(gsp_thread *t);
 
 /* The real function behind an interposer (v0.1.19).  While an interposer
    forwards to the function it wraps (libc's malloc, read, poll, the ObjC
-   runtime's retain...), gsp_real_frame holds the interposer's own frame
-   record and gsp_real_ra / gsp_real_caller_fp copies of the two words in it
-   (the caller's return address and frame pointer).  A sample taken then is
+   runtime's retain...), gsp_real_frame holds the address of the
+   interposer's own frame record (the caller's frame pointer and return
+   address).  A sample taken then is
    written as [pc, gsp_real_call + 1, caller's return address, caller's
    frames...]: readers keep it with the caller, while any other sample with
    the agent near its leaf is the agent's own work and shows as recording
-   overhead.  Zero when no real call is running or the interposer was
-   reached from inside the agent.  Initial-exec TLS, like
+   overhead.  Zero when no real call is running.  Initial-exec TLS, like
    gsp_allocator_depth, so the signal handler's reads cannot allocate.  */
 GSP_HIDDEN extern GSP_TLS volatile uintptr_t gsp_real_frame;
-GSP_HIDDEN extern GSP_TLS volatile uintptr_t gsp_real_ra;
-GSP_HIDDEN extern GSP_TLS volatile uintptr_t gsp_real_caller_fp;
 /* Marker only: never called; its address + 1 is frame 1 of such samples. */
 GSP_HIDDEN void gsp_real_call(void);
 /* Marker only: frame 1 of a sample taken in an allocator interposer's own
@@ -273,17 +270,12 @@ GSP_HIDDEN void gsp_agent_work(void);
 
 typedef struct gsp_real_saved
 {
-  uintptr_t frame, ra, caller_fp;
+  uintptr_t frame;
 } gsp_real_saved;
 
 static inline __attribute__((always_inline)) void
 gsp_real_leave(gsp_real_saved *saved)
 {
-  atomic_signal_fence(memory_order_seq_cst);
-  gsp_real_frame = 0;
-  atomic_signal_fence(memory_order_seq_cst);
-  gsp_real_ra = saved->ra;
-  gsp_real_caller_fp = saved->caller_fp;
   atomic_signal_fence(memory_order_seq_cst);
   gsp_real_frame = saved->frame;
   atomic_signal_fence(memory_order_seq_cst);
@@ -291,10 +283,21 @@ gsp_real_leave(gsp_real_saved *saved)
 
 /* Use in the interposer's own body (not a helper): it records that body's
    frame.  Nested real calls (libc calling back into an interposer) save and
-   restore the outer one; only the innermost counts.  The scope ends at the
-   end of the enclosing block, on every return and, since the agent is built
-   with -fexceptions, when an exception unwinds through it.  */
-#define GSP_REAL_SCOPE_ENTER(saved)                                          do {                                                                         (saved).frame = gsp_real_frame;                                            (saved).ra = gsp_real_ra;                                                  (saved).caller_fp = gsp_real_caller_fp;                                    gsp_real_frame = 0;                                                        atomic_signal_fence(memory_order_seq_cst);                                 if (!gsp_in_agent && !gsp_is_internal)                                       {                                                                            uintptr_t *_gsp_rec = (uintptr_t *)__builtin_frame_address(0);             gsp_real_caller_fp = _gsp_rec[0];                                          gsp_real_ra = _gsp_rec[1];                                                 atomic_signal_fence(memory_order_seq_cst);                                 gsp_real_frame = (uintptr_t)_gsp_rec;                                      atomic_signal_fence(memory_order_seq_cst);                               }                                                                      } while (0)
+   restore the outer one; only the innermost counts.  A call made for the
+   agent itself is told apart in the signal handler (gsp_in_agent or
+   gsp_is_internal set when it interrupted), which keeps this path to one
+   load and two stores of TLS.  The scope ends at the end of the enclosing block,
+   on every return and, since the agent is built with -fexceptions, when an
+   exception unwinds through it.  The frame record stays live (and is only
+   read by this thread's signal handler) for the whole scope, so its two
+   words need no copy.  */
+#define GSP_REAL_SCOPE_ENTER(saved) \
+  do { \
+    (saved).frame = gsp_real_frame; \
+    atomic_signal_fence(memory_order_seq_cst); \
+    gsp_real_frame = (uintptr_t)__builtin_frame_address(0); \
+    atomic_signal_fence(memory_order_seq_cst); \
+  } while (0)
 
 /* EXPR is the real call, evaluated exactly once; yields its value.  */
 #define GSP_REAL(EXPR)                                                       ({ gsp_real_saved _gsp_real __attribute__((cleanup(gsp_real_leave)));         GSP_REAL_SCOPE_ENTER(_gsp_real);                                           (EXPR); })

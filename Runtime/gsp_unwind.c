@@ -75,8 +75,6 @@ GSP_TLS volatile sig_atomic_t gsp_unwind_alloc_fallback;
 /* Set by gsp_unwind_signal when frame 1 of that sample came from LR. */
 GSP_TLS volatile sig_atomic_t gsp_unwind_lr_frame;
 GSP_TLS volatile uintptr_t gsp_real_frame;
-GSP_TLS volatile uintptr_t gsp_real_ra;
-GSP_TLS volatile uintptr_t gsp_real_caller_fp;
 
 /* Its address marks samples taken inside an interposer's real call; see
    gsp_internal.h.  The body exists only so the function has a symbol and
@@ -372,11 +370,17 @@ real_call_frames(gsp_thread *t, uintptr_t pc, uintptr_t sp, uint64_t *frames,
   uintptr_t rec = gsp_real_frame;
   if (rec == 0 || max < 3)
     return 0;
-  atomic_signal_fence(memory_order_seq_cst);
-  uintptr_t ra = gsp_real_ra, caller_fp = gsp_real_caller_fp;
-  if ((rec & 7) != 0 || !in_stack(t, rec, sp)
-      || ((uintptr_t *)rec)[0] != caller_fp || ((uintptr_t *)rec)[1] != ra
-      || gsp_strip_return_address(ra) < 4096)
+  /* An interposer reached from inside the agent (the sampler raised
+     gsp_in_agent once for this signal): the agent's own work, not a real
+     call of the target's.  */
+  if (gsp_in_agent > 1 || gsp_is_internal)
+    return 0;
+  /* The interposer's own frame record, live on this thread's stack while
+     the scope lasts.  */
+  if ((rec & 7) != 0 || !in_stack(t, rec, sp))
+    return 0;
+  uintptr_t caller_fp = ((uintptr_t *)rec)[0], ra = ((uintptr_t *)rec)[1];
+  if (gsp_strip_return_address(ra) < 4096)
     return 0;
   frames[0] = gsp_strip_return_address(pc);
   frames[1] = (uint64_t)(uintptr_t)gsp_real_call + 1;
