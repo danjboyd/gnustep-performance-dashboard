@@ -133,14 +133,14 @@ unchanged. The release push's aarch64 stress run compares against v0.1.16
 
 The v0.1.18 integration derives its product identity (0.1.18) from the package
 manifest and selects `packaging/linux/v0118-review-inputs.json` in both release
-selection and `csd-ci-inputs.json`. Its record differs from v0.1.16's in the
+selection and `csd-ci-inputs.json`. Its record differs from v0.1.17's in the
 SDK lock (libs-base base-1_32_0, 15dd3752, with no patches, so the record
 reviews 8 SDK patches and 9 in all) and in the backend dependency policy,
-which names `libgnustep-base.so.1.32`. v0.1.16's record is unchanged and
+which names `libgnustep-base.so.1.32`. v0.1.17's record is unchanged and
 pinned by SHA-256 with the earlier ones, and a test requires v0.1.18's to keep
-every other v0.1.16 input. The libc table and the snapshot serial are
-unchanged. The release push's aarch64 stress run compares against v0.1.16
-(`bd9b255`) as its before arm. See the
+every other v0.1.17 input. The libc table and the snapshot serial are
+unchanged. The release push's aarch64 stress run compares against v0.1.17
+(`1d814be`) as its before arm. See the
 [v0.1.18 release notes](releases/v0.1.18.md) for feature scope and limitations.
 
 ### Debian snapshot serial
