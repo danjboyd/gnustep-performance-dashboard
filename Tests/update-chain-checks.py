@@ -3,8 +3,8 @@
 
 Fresh throwaway key and shell payloads only; no AppImage build, product key,
 network, real installation or GUI-relaunch acceptance. Requires make's built
-GPUpdaterCore and gp-update-helper. Metadata/rollback observations deliberately
-document the current asset-only signature boundary rather than fixing it.
+GPUpdaterCore and gp-update-helper. The signed-older-payload case deliberately
+documents that the helper does not compare payload versions.
 """
 import argparse
 import base64
@@ -20,6 +20,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = ROOT / "third_party/gnustep-packager-updater/objc/GPUpdaterCore"
+# The id the feed's version signatures cover; the client's must match it.
+PACKAGE_ID = "io.github.danjboyd.UpdateChainFixture"
 
 
 def run(args, **kwargs):
@@ -79,7 +81,7 @@ def main():
             payload.write_bytes(data)
             asset = {"backend": "appimage", "platform": "linux-x64", "name": payload.name,
                      "url": payload.as_uri(), "sizeBytes": len(data), "sha256": digest(data)}
-            feed = {"formatVersion": 1, "channel": "stable", "releases": [
+            feed = {"formatVersion": 1, "channel": "stable", "package": {"id": PACKAGE_ID}, "releases": [
                 {"version": "0.1.6", "tag": "v0.1.6", "assets": [asset]}]}
             feed_path.write_text(json.dumps(feed))
             run([sys.executable, ROOT/"scripts/sign-update-feed.py", feed_path, work], env=environment)
@@ -113,7 +115,7 @@ def main():
                 # Genuine signature of older fixture bytes, advertised as 0.1.6.
                 feed = signed_feed(old)
             feed_path.write_text(json.dumps(feed))
-            config = {"package": {"id": "io.github.danjboyd.UpdateChainFixture."+case,
+            config = {"package": {"id": PACKAGE_ID,
                       "name": "UpdateChainFixture", "version": "0.1.5", "backend": "appimage"},
                       "updates": {"channel": "stable", "feedUrl": feed_path.as_uri()},
                       "execution": {"workingRoot": str(directory),
@@ -127,18 +129,21 @@ def main():
             p = subprocess.run([str(helper), "--mode", "prepare", "--plan", str(plan_path),
                                 "--state-file", str(state)], env=environment, capture_output=True)
             status = json.loads(state.read_text())
-            refused = case.startswith("tampered-") or case == "missing-feed-signature"
+            # The version signature covers the package id, version, channel,
+            # platform and SHA-256, so a version edited after signing is refused.
+            # A client without a public key refuses before downloading.
+            refused = (case.startswith("tampered-") or case == "missing-feed-signature"
+                       or case in ("metadata-only-edit", "legacy-no-key-tool"))
             assert (p.returncode != 0) == refused, (case, p.returncode, status)
             assert status["status"] == ("failed" if refused else "readyToApply"), (case, status)
             assert current.read_bytes() == installed, case
             observation = {"case": case, "selectedVersion": plan["release"]["version"],
                            "prepare": status["status"], "installedUnchangedAfterPrepare": True}
             if refused:
-                observation["rejectedDownloadRemoved"] = not (directory/"downloads"/payload.name).exists()
-                # Hash-mismatch downloads are currently retained, unlike
-                # signature failures. Installed bytes must remain untouched.
-                if case != "tampered-asset":
-                    assert observation["rejectedDownloadRemoved"], case
+                downloads = directory/"downloads"
+                observation["rejectedDownloadRemoved"] = not downloads.exists() or not any(
+                    p.is_file() for p in downloads.rglob("*"))
+                assert observation["rejectedDownloadRemoved"], case
             elif case in ("valid", "signed-older-payload"):
                 run([helper, "--mode", "apply", "--plan", plan_path, "--state-file", state], env=environment)
                 assert json.loads(state.read_text())["status"] == "completed", case
@@ -147,23 +152,15 @@ def main():
                 observation["apply"] = "completed"
                 observation["installedSHA256"] = digest(current.read_bytes())
                 observation["payloadFixtureVersion"] = "0.1.4-test" if case == "signed-older-payload" else "0.1.6-test"
-            elif case == "legacy-no-key-tool":
-                assert status["apply"]["mode"] == "appimage-update", status
-                p = subprocess.run([str(helper), "--mode", "apply", "--plan", str(plan_path),
-                                    "--state-file", str(state)], env=environment, capture_output=True)
-                assert p.returncode != 0 and json.loads(state.read_text())["status"] == "failed"
-                assert marker.exists() and current.read_bytes() == installed
-                observation["apply"] = "tool failed; installed unchanged; no download fallback"
-            if case != "legacy-no-key-tool":
-                assert not marker.exists(), "keyed helper must skip alternate tool"
+            assert not marker.exists(), "the helper must not run the alternate tool"
             receipt["cases"].append(observation)
             print(selection.stdout.strip()+": "+case+" -> "+observation.get("apply", status["status"]))
-    receipt["limits"] = ["Asset bytes are signed; feed metadata is not authenticated.",
-        "A correctly signed older fixture advertised as new was installed; no payload-version comparison observed.",
+    receipt["limits"] = ["Asset bytes are signed, and the version signature covers the package id, version, channel, platform and SHA-256.",
+        "Older bytes signed by the publisher as a newer version were installed; no payload-version comparison observed.",
         "Synthetic shell fixtures, not an actual candidate AppImage or GUI relaunch acceptance."]
     if args.receipt:
         args.receipt.write_text(json.dumps(receipt, indent=2)+"\n")
-    print("All 8 local update-chain scenarios matched the recorded behavior; metadata/rollback limits remain.")
+    print("All 8 local update-chain scenarios matched the recorded behavior; the signed-older-payload limit remains.")
 
 
 if __name__ == "__main__":
