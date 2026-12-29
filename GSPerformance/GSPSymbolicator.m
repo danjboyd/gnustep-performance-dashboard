@@ -54,6 +54,7 @@ typedef struct elf_sym
 - (const elf_sym *) symbolFor: (uint64_t)vaddr;
 - (const elf_sym *) precedingExportedSymbol: (uint64_t)vaddr;
 - (NSString *) nameOf: (const elf_sym *)s;
+- (BOOL) hasSymbolNamed: (const char *)want;
 @end
 
 static int
@@ -634,6 +635,16 @@ file_stamp(NSString *path)
   return [NSString stringWithUTF8String: (const char *)[names bytes] + s->name];
 }
 
+- (BOOL) hasSymbolNamed: (const char *)want
+{
+  const char *blob = [names bytes];
+  NSUInteger size = [names length];
+  for (NSUInteger i = 0; i < count; i++)
+    if (syms[i].name < size && strcmp(blob + syms[i].name, want) == 0)
+      return YES;
+  return NO;
+}
+
 @end
 
 /* ------------------------------------------------------------------ */
@@ -780,6 +791,8 @@ static NSMutableDictionary *packagedTables;
   NSArray *_embeddedImages;        /* v2 snapshot image identities */
   NSMutableDictionary *_stackSymbols;   /* NSNumber stack -> NSArray or NSNull */
   NSMutableDictionary *_stackAddresses;
+  NSMutableIndexSet *_cpuOnlyStacks;    /* stacks only CPU samples use */
+  NSUInteger _cpuOnlyStacksSamples;     /* sample count they were built from */
   NSUInteger _methodCountSeen;
 }
 
@@ -891,6 +904,7 @@ static char *(*cxa_demangle)(const char *, char *, size_t *, int *);
       [_cache removeAllObjects];
       [_stackSymbols removeAllObjects];
       [_stackAddresses removeAllObjects];
+      _cpuOnlyStacks = nil;
       free(_imps);
       _imps = NULL;
       _impCount = 0;
@@ -1350,6 +1364,59 @@ is_agent(GSPSymbol *s)
   return [[s imageName] hasPrefix: @"libgsperf-agent"];
 }
 
+/* Whether the agent image holding `address` writes the gsp_real_call
+   marker (v0.1.19 and later).  The file must still be the recorded build
+   (same build ID); otherwise the answer is no.  Cached per path and build.  */
+- (BOOL) agentMarksRealCalls: (uint64_t)address
+{
+  static NSMutableDictionary *marks;
+  GSPImage *image = [self imageFor: address];
+  if (image.path == nil)
+    return NO;
+  NSString *path = image.path;
+  NSString *cacheKey = [NSString stringWithFormat: @"%@\n%@", path, image.buildID ?: [NSData data]];
+  NSNumber *known;
+  @synchronized ([GSPELFFile class])
+    {
+      if (marks == nil)
+        marks = [NSMutableDictionary new];
+      known = [marks objectForKey: cacheKey];
+    }
+  if (known == nil)
+    {
+      GSPELFFile *elf = [GSPELFFile fileAtPath: path expectedBuildID: image.buildID];
+      known = [NSNumber numberWithBool: elf != nil && [elf hasSymbolNamed: "gsp_real_call"]];
+      @synchronized ([GSPELFFile class])
+        {
+          [marks setObject: known forKey: cacheKey];
+        }
+    }
+  return [known boolValue];
+}
+
+/* Whether only CPU samples use `stack`.  A blocked or wall sample is
+   captured inside the wait interposer itself, without a marker, and keeps
+   the earlier rule (charged to the caller), so the v0.1.19 overhead rule
+   applies only to stacks that no other sample shares.  Rebuilt when the
+   sample count changes.  */
+- (BOOL) stackIsCPUOnly: (uint32_t)stack
+{
+  GSPProcess *process = _process;
+  NSUInteger count = process.sampleCount;
+  if (_cpuOnlyStacks == nil || _cpuOnlyStacksSamples != count)
+    {
+      const GSPSample *samples = process.samples;
+      NSMutableIndexSet *cpu = [NSMutableIndexSet indexSet];
+      NSMutableIndexSet *other = [NSMutableIndexSet indexSet];
+      for (NSUInteger i = 0; i < count; i++)
+        [gsp_sample_is_cpu(samples[i].kind) ? cpu : other addIndex: samples[i].stack];
+      [cpu removeIndexes: other];
+      _cpuOnlyStacks = cpu;
+      _cpuOnlyStacksSamples = count;
+    }
+  return [_cpuOnlyStacks containsIndex: stack];
+}
+
 - (void) computeStack: (uint32_t)stack
 {
   NSNumber *key = [NSNumber numberWithUnsignedInt: stack];
@@ -1367,17 +1434,52 @@ is_agent(GSPSymbol *s)
     }
   /* Leading run: a sample taken while the agent was working starts with a
      few libunwind/libc frames and then the agent itself.  Agent frames any
-     deeper are interposers (objc_alloc_init...) inside real call paths.  */
-  NSUInteger lead = 0;
+     deeper are interposers (objc_alloc_init...) inside real call paths.
+     From v0.1.19 (docs/trace-format.md):
+     - a run whose leaf-most frame is the gsp_real_call marker is a sample
+       inside an interposer's real call (libc's malloc or read, the ObjC
+       runtime...): the frames above the run are kept and the sample is
+       charged to the interposer's caller, as when no agent was there;
+     - any other run in a CPU sample is the agent's own work: recording
+       overhead.  */
+  NSUInteger first = NSNotFound, lead = 0;
+  BOOL keepLeaf = NO;
   for (NSUInteger k = 0; k < n && k < 6; k++)
     if (is_agent([self symbolForFrame: f[k] index: k]))
       {
+        first = k;
         lead = k + 1;
         sawAgent = YES;
         while (lead < n && is_agent([self symbolForFrame: f[lead] index: lead]))
           lead++;
         break;
       }
+  /* The rules need the agent's symbol names; when its file cannot be read
+     (another machine, a cleared runtime directory) or it predates the
+     markers, the earlier rule stays: the run is dropped and the sample is
+     charged to the caller.  That never hides a real call as overhead.  The
+     same holds for stacks that are not CPU samples' alone (blocked waits,
+     event stacks).  */
+  GSPSymbol *leafAgent = sawAgent ? [self symbolForFrame: f[first] index: first] : nil;
+  if (sawAgent && [self agentMarksRealCalls: f[first]] && [self stackIsCPUOnly: stack])
+    {
+      if ([leafAgent.name isEqualToString: @"gsp_real_call"])
+        keepLeaf = YES;
+      else
+        {
+          /* That agent never leaves a real call unmarked, so a run of
+             interposer frames alone is its bookkeeping, inlined into the
+             interposer: overhead, like the rest of its work.  */
+          [_stackSymbols setObject: [NSNull null] forKey: key];
+          [_stackAddresses setObject: [NSNull null] forKey: key];
+          return;
+        }
+    }
+  for (i = 0; keepLeaf && i < first; i++)
+    {
+      [syms addObject: [self symbolForFrame: f[i] index: i]];
+      [addrs addObject: [NSNumber numberWithUnsignedLongLong: i > 0 && f[i] > 0 ? f[i] - 1 : f[i]]];
+    }
   for (i = sawAgent ? lead : 0; i < n; i++)
     {
       GSPSymbol *s = [self symbolForFrame: f[i] index: i];

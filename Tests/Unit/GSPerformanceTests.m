@@ -3803,12 +3803,13 @@ elf_symbol_value(NSString *path, const char *want)
 
 /* A sample taken while the agent's own libunwind call runs: the agent puts
    an address inside gsp_unwind_here at frame 1 (libunwind has no frame
-   records, so nothing else of the agent appears).  Readers must drop the
-   libunwind leaf and that frame and charge the allocating function, and a
-   libunwind leaf without it must stay as it was.  Uses the real agent
-   library and the address the agent stores (function + 1), so the caller
-   lookup at address - 1 is proved to land on an agent symbol.  */
-- (void) testAgentUnwindWorkFrameFoldsLibunwindIntoTheCaller
+   records, so nothing else of the agent appears).  It is the agent's own
+   work, so from v0.1.19 readers show it as recording overhead (before, they
+   charged the allocating function), and a libunwind leaf without it must
+   stay as it was.  Uses the real agent library and the address the agent
+   stores (function + 1), so the caller lookup at address - 1 is proved to
+   land on an agent symbol.  */
+- (void) testAgentUnwindWorkFrameFoldsLibunwindIntoRecordingOverhead
 {
 #if defined(__linux__)
   NSString *agent = [GSPRecorder agentLibraryPath];
@@ -3836,15 +3837,94 @@ elf_symbol_value(NSString *path, const char *want)
   XCTAssertEqualObjects(work.name, @"gsp_unwind_here");
   XCTAssertTrue([work.imageName hasPrefix: @"libgsperf-agent"], @"%@", work.imageName);
 
-  NSArray *folded = [sym symbolsForStack: p.samples[0].stack];
-  XCTAssertEqual([folded count], (NSUInteger)3, @"%@", folded);
-  XCTAssertEqualObjects([[folded firstObject] name], @"helper");
-  XCTAssertEqualObjects([[folded lastObject] name], @"main");
+  XCTAssertNil([sym symbolsForStack: p.samples[0].stack], @"agent work must be recording overhead");
 
   NSArray *kept = [sym symbolsForStack: p.samples[1].stack];
   XCTAssertEqual([kept count], (NSUInteger)4, @"%@", kept);
   XCTAssertEqualObjects([[kept firstObject] imageName], @"libunwind.so.8");
   XCTAssertEqualObjects([[kept objectAtIndex: 1] name], @"helper");
+#endif
+}
+
+/* v0.1.19: a sample inside an interposer's real call has the gsp_real_call
+   marker at frame 1 and the interposer's caller at frame 2; readers keep the
+   frames above the marker (libc's malloc or write) and charge the caller.
+   Any other run of agent frames near the leaf is the agent's own work and is
+   recording overhead: the gsp_agent_work marker, the agent's own functions,
+   and, for an agent that marks its real calls, an unmarked interposer frame
+   (its inlined bookkeeping).  Agent frames deeper in the stack (interposer
+   trampolines inside a real call path) stay transparent, and blocked-wait
+   samples, captured inside the interposer, keep the earlier rule.  Real agent
+   library, real symbol addresses.  */
+- (void) testRealCallMarkerKeepsTheCallerAndAgentWorkIsOverhead
+{
+#if defined(__linux__)
+  NSString *agent = [GSPRecorder agentLibraryPath];
+  const char *names[] = { "gsp_real_call", "gsp_agent_work", "gsp_unwind_here", "malloc", "write",
+                          "record_alloc", "objc_retain" };
+  uint64_t at[7];
+  for (int i = 0; i < 7; i++)
+    {
+      at[i] = elf_symbol_value(agent, names[i]);
+      XCTAssertNotEqual(at[i], (uint64_t)0, @"no %s symbol in %@", names[i], agent);
+      if (at[i] == 0)
+        return;
+    }
+  const uint64_t agentBase = 0x7f0000000000ULL, libc = 0x9000000;
+  const uint64_t real = agentBase + at[0] + 1, work = agentBase + at[1] + 1,
+    unwindHere = agentBase + at[2] + 1, mallocI = agentBase + at[3] + 0x10,
+    writeI = agentBase + at[4] + 0x10, record = agentBase + at[5] + 0x10,
+    retainI = agentBase + at[6] + 0x10;
+  TraceBuilder *b = named_builder();
+  [b image: "/missing/libc.so.6" base: libc start: libc end: libc + 0x10000];
+  [b image: [agent fileSystemRepresentation] base: agentBase start: agentBase
+       end: agentBase + 0x1000000];
+  const uint64_t inMalloc[] = { libc + 0x40, real, A_HELPER + 0x10, A_RUN + 0x10, A_MAIN + 0x10 };
+  const uint64_t inWrite[] = { libc + 0x80, real, writeI, A_HELPER + 0x10, A_RUN + 0x10, A_MAIN + 0x10 };
+  const uint64_t bookkeeping[] = { libc + 0x40, work, A_HELPER + 0x10, A_RUN + 0x10, A_MAIN + 0x10 };
+  const uint64_t unwinding[] = { libc + 0x40, unwindHere, record, mallocI, A_HELPER + 0x10, A_MAIN + 0x10 };
+  const uint64_t agentLeaf[] = { record, mallocI, A_HELPER + 0x10, A_RUN + 0x10, A_MAIN + 0x10 };
+  const uint64_t unmarked[] = { libc + 0x40, mallocI, A_HELPER + 0x10, A_RUN + 0x10, A_MAIN + 0x10 };
+  const uint64_t deep[] = { A_COMPUTE + 0x10, A_HELPER + 0x10, A_RUN + 0x10, A_MAIN + 0x20, 0x810,
+                            0x820, retainI, A_MAIN + 0x10 };
+  const uint64_t *stacks[] = { inMalloc, inWrite, bookkeeping, unwinding, agentLeaf, unmarked, deep };
+  const NSUInteger counts[] = { 5, 6, 5, 6, 5, 5, 8 };
+  for (int i = 0; i < 7; i++)
+    [b sampleAt: b.start + (uint64_t)(i + 1) * MS tid: 4242 kind: GSP_SAMPLE_CPU weight: 1
+         frames: stacks[i] count: counts[i]];
+  /* A wall sample of a thread blocked in write: captured inside the
+     interposer, without a marker.  */
+  const uint64_t blocked[] = { libc + 0x90, writeI, A_HELPER + 0x10, A_MAIN + 0x10 };
+  [b sampleAt: b.start + 8 * MS tid: 4242 kind: GSP_SAMPLE_WALL weight: 1 frames: blocked count: 4];
+  [b end: b.start + 9 * MS];
+  GSPTrace *t = [self traceFrom: b name: @"real-call-marker" instruments: nil];
+  GSPProcess *p = t.targetProcess;
+  GSPSymbolicator *sym = p.symbolicator;
+  XCTAssertEqual(p.sampleCount, (NSUInteger)8);
+  XCTAssertEqualObjects([sym symbolForFrame: real index: 1].name, @"gsp_real_call");
+  XCTAssertEqualObjects([sym symbolForFrame: work index: 1].name, @"gsp_agent_work");
+
+  /* Real calls: libc's frame stays as the leaf, then the caller.  */
+  for (int i = 0; i < 2; i++)
+    {
+      NSArray *kept = [sym symbolsForStack: p.samples[i].stack];
+      XCTAssertEqual([kept count], (NSUInteger)4, @"sample %d: %@", i, kept);
+      XCTAssertEqualObjects([[kept firstObject] imageName], @"libc.so.6", @"sample %d", i);
+      XCTAssertEqualObjects([[kept objectAtIndex: 1] name], @"helper", @"sample %d", i);
+      XCTAssertEqualObjects([[kept lastObject] name], @"main", @"sample %d", i);
+    }
+  /* The agent's own work: recording overhead.  */
+  for (int i = 2; i < 6; i++)
+    XCTAssertNil([sym symbolsForStack: p.samples[i].stack], @"sample %d must be recording overhead", i);
+  /* A deep interposer frame (beyond the leaf run) leaves the sample alone.  */
+  NSArray *deepSyms = [sym symbolsForStack: p.samples[6].stack];
+  XCTAssertNotNil(deepSyms, @"a deep interposer frame must not make the sample overhead");
+  XCTAssertGreaterThanOrEqual([deepSyms count], (NSUInteger)7, @"%@", deepSyms);
+  XCTAssertEqualObjects([[deepSyms firstObject] name], @"-[Worker compute]");
+  /* The blocked wait keeps the earlier rule: charged to the caller.  */
+  NSArray *wait = [sym symbolsForStack: p.samples[7].stack];
+  XCTAssertEqual([wait count], (NSUInteger)2, @"%@", wait);
+  XCTAssertEqualObjects([[wait firstObject] name], @"helper");
 #endif
 }
 

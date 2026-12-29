@@ -404,8 +404,8 @@ malloc(size_t size)
 {
   GSP_ALLOCATOR_SCOPE;
   if (sanitizer_mode())
-    return NEXT_OR(malloc, __libc_malloc)(size);
-  void *p = __libc_malloc(size);
+    return GSP_REAL(NEXT_OR(malloc, __libc_malloc)(size));
+  void *p = GSP_REAL(__libc_malloc(size));
   if (p && should_track())
     record_alloc(p, size, NULL);
   return p;
@@ -416,8 +416,8 @@ calloc(size_t n, size_t size)
 {
   GSP_ALLOCATOR_SCOPE;
   if (sanitizer_mode())
-    return NEXT_OR(calloc, __libc_calloc)(n, size);
-  void *p = __libc_calloc(n, size);
+    return GSP_REAL(NEXT_OR(calloc, __libc_calloc)(n, size));
+  void *p = GSP_REAL(__libc_calloc(n, size));
   if (p && should_track())
     record_alloc(p, n * size, NULL);
   return p;
@@ -429,14 +429,14 @@ free(void *p)
   GSP_ALLOCATOR_SCOPE;
   if (sanitizer_mode())
     {
-      sanitizer_free(p);
+      GSP_REAL_VOID(sanitizer_free(p));
       return;
     }
   if (p && should_track())
     record_free(p);
   else if (p && gsp_in_agent && live_enabled())
     forget_block(p);   /* keep the live table sound for frees inside the agent */
-  __libc_free(p);
+  GSP_REAL(__libc_free(p));
 }
 
 GSP_EXPORT void *
@@ -446,7 +446,7 @@ realloc(void *old, size_t size)
   void *p;
 
   if (sanitizer_mode())
-    return sanitizer_realloc(old, size);
+    return GSP_REAL(sanitizer_realloc(old, size));
   if (old == NULL)
     return malloc(size);
   if (!should_track())
@@ -462,7 +462,7 @@ realloc(void *old, size_t size)
             saved = *b;
           live_remove((uint64_t)(uintptr_t)old);
           pthread_mutex_unlock(&live_mutex);
-          p = __libc_realloc(old, size);
+          p = GSP_REAL(__libc_realloc(old, size));
           if (saved.address)
             {
               pthread_mutex_lock(&live_mutex);
@@ -474,7 +474,7 @@ realloc(void *old, size_t size)
             }
           return p;
         }
-      return __libc_realloc(old, size);
+      return GSP_REAL(__libc_realloc(old, size));
     }
   if (size == 0)
     {
@@ -493,7 +493,7 @@ realloc(void *old, size_t size)
       pthread_mutex_unlock(&live_mutex);
     }
   gsp_in_agent--;
-  p = __libc_realloc(old, size);
+  p = GSP_REAL(__libc_realloc(old, size));
   if (p == NULL)
     {
       /* The old block is still valid: put it back as it was.  */
@@ -529,8 +529,8 @@ memalign(size_t align, size_t size)
 {
   GSP_ALLOCATOR_SCOPE;
   if (sanitizer_mode())
-    return NEXT_OR(memalign, __libc_memalign)(align, size);
-  void *p = __libc_memalign(align, size);
+    return GSP_REAL(NEXT_OR(memalign, __libc_memalign)(align, size));
+  void *p = GSP_REAL(__libc_memalign(align, size));
   if (p && should_track())
     record_alloc(p, size, NULL);
   return p;
@@ -541,7 +541,7 @@ aligned_alloc(size_t align, size_t size)
 {
   GSP_ALLOCATOR_SCOPE;
   if (sanitizer_mode())
-    return NEXT_OR(aligned_alloc, __libc_memalign)(align, size);
+    return GSP_REAL(NEXT_OR(aligned_alloc, __libc_memalign)(align, size));
   return memalign(align, size);
 }
 
@@ -552,10 +552,10 @@ posix_memalign(void **out, size_t align, size_t size)
   void *p;
 
   if (sanitizer_mode())
-    return sanitizer_posix_memalign(out, align, size);
+    return GSP_REAL(sanitizer_posix_memalign(out, align, size));
   if (align < sizeof(void *) || (align & (align - 1)) != 0)
     return EINVAL;
-  p = __libc_memalign(align, size);
+  p = GSP_REAL(__libc_memalign(align, size));
   if (p == NULL)
     return ENOMEM;
   if (should_track())
@@ -569,8 +569,8 @@ valloc(size_t size)
 {
   GSP_ALLOCATOR_SCOPE;
   if (sanitizer_mode())
-    return NEXT_OR(valloc, __libc_valloc)(size);
-  void *p = __libc_valloc(size);
+    return GSP_REAL(NEXT_OR(valloc, __libc_valloc)(size));
+  void *p = GSP_REAL(__libc_valloc(size));
   if (p && should_track())
     record_alloc(p, size, NULL);
   return p;
@@ -581,8 +581,8 @@ pvalloc(size_t size)
 {
   GSP_ALLOCATOR_SCOPE;
   if (sanitizer_mode())
-    return NEXT_OR(pvalloc, __libc_pvalloc)(size);
-  void *p = __libc_pvalloc(size);
+    return GSP_REAL(NEXT_OR(pvalloc, __libc_pvalloc)(size));
+  void *p = GSP_REAL(__libc_pvalloc(size));
   if (p && should_track())
     record_alloc(p, size, NULL);
   return p;

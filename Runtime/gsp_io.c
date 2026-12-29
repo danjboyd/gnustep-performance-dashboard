@@ -336,13 +336,13 @@ open_needs_mode(int flags)
       }                                                                \
     if (!active())                                                     \
       {                                                                \
-        int fd = real_##name(path, flags, mode);                       \
+        int fd = GSP_REAL(real_##name(path, flags, mode));                       \
         if (fd >= 0)                                                   \
           set_kind(fd, FD_UNKNOWN);                                    \
         return fd;                                                     \
       }                                                                \
     uint64_t start = gsp_now();                                        \
-    return after_open(real_##name(path, flags, mode), path, flags, start); \
+    return after_open(GSP_REAL(real_##name(path, flags, mode)), path, flags, start); \
   }
 
 OPEN_HOOK(open)
@@ -363,13 +363,13 @@ OPEN_HOOK(open64)
       }                                                                \
     if (!active())                                                     \
       {                                                                \
-        int fd = real_##name(dirfd, path, flags, mode);                \
+        int fd = GSP_REAL(real_##name(dirfd, path, flags, mode));                \
         if (fd >= 0)                                                   \
           set_kind(fd, FD_UNKNOWN);                                    \
         return fd;                                                     \
       }                                                                \
     uint64_t start = gsp_now();                                        \
-    return after_open(real_##name(dirfd, path, flags, mode), path, flags, start); \
+    return after_open(GSP_REAL(real_##name(dirfd, path, flags, mode)), path, flags, start); \
   }
 
 OPENAT_HOOK(openat)
@@ -382,13 +382,13 @@ __open_2(const char *path, int flags)
   REAL(__open_2, int, (const char *, int));
   if (!active())
     {
-      int fd = real___open_2(path, flags);
+      int fd = GSP_REAL(real___open_2(path, flags));
       if (fd >= 0)
         set_kind(fd, FD_UNKNOWN);
       return fd;
     }
   uint64_t start = gsp_now();
-  return after_open(real___open_2(path, flags), path, flags, start);
+  return after_open(GSP_REAL(real___open_2(path, flags)), path, flags, start);
 }
 
 GSP_EXPORT int
@@ -397,13 +397,13 @@ __open64_2(const char *path, int flags)
   REAL(__open64_2, int, (const char *, int));
   if (!active())
     {
-      int fd = real___open64_2(path, flags);
+      int fd = GSP_REAL(real___open64_2(path, flags));
       if (fd >= 0)
         set_kind(fd, FD_UNKNOWN);
       return fd;
     }
   uint64_t start = gsp_now();
-  return after_open(real___open64_2(path, flags), path, flags, start);
+  return after_open(GSP_REAL(real___open64_2(path, flags)), path, flags, start);
 }
 
 GSP_EXPORT int
@@ -412,13 +412,13 @@ __openat_2(int dirfd, const char *path, int flags)
   REAL(__openat_2, int, (int, const char *, int));
   if (!active())
     {
-      int fd = real___openat_2(dirfd, path, flags);
+      int fd = GSP_REAL(real___openat_2(dirfd, path, flags));
       if (fd >= 0)
         set_kind(fd, FD_UNKNOWN);
       return fd;
     }
   uint64_t start = gsp_now();
-  return after_open(real___openat_2(dirfd, path, flags), path, flags, start);
+  return after_open(GSP_REAL(real___openat_2(dirfd, path, flags)), path, flags, start);
 }
 
 GSP_EXPORT int
@@ -427,13 +427,13 @@ creat(const char *path, mode_t mode)
   REAL(creat, int, (const char *, mode_t));
   if (!active())
     {
-      int fd = real_creat(path, mode);
+      int fd = GSP_REAL(real_creat(path, mode));
       if (fd >= 0)
         set_kind(fd, FD_UNKNOWN);
       return fd;
     }
   uint64_t start = gsp_now();
-  return after_open(real_creat(path, mode), path, O_CREAT | O_WRONLY | O_TRUNC, start);
+  return after_open(GSP_REAL(real_creat(path, mode)), path, O_CREAT | O_WRONLY | O_TRUNC, start);
 }
 
 GSP_EXPORT int
@@ -443,11 +443,11 @@ close(int fd)
   if (!active())
     {
       set_kind(fd, FD_UNKNOWN);
-      return real_close(fd);
+      return GSP_REAL(real_close(fd));
     }
   int k = kind_of(fd);
   uint64_t start = gsp_now();
-  int r = real_close(fd);
+  int r = GSP_REAL(real_close(fd));
   int saved = errno;
   set_kind(fd, FD_UNKNOWN);
   if ((k == FD_FILE && atomic_load(&files_on)) || (k == FD_SOCKET && atomic_load(&net_on)))
@@ -463,8 +463,8 @@ close(int fd)
 #define DATA_HOOK(name, is_write, kind, params, call)                  \
   static __attribute__((noinline)) ssize_t blocked_##name params    \
   {                                                                  \
-    if (is_write) return real_##name call;                            \
-    return GSP_WAIT_CALL(kind, real_##name call);                      \
+    if (is_write) return GSP_REAL(real_##name call);                            \
+    return GSP_WAIT_CALL(kind, GSP_REAL(real_##name call));                      \
   }                                                                  \
   GSP_EXPORT ssize_t                                                 \
   name params                                                        \
@@ -505,9 +505,9 @@ DATA_HOOK(recvmsg, false, GSP_WAIT_RECV, (int fd, struct msghdr *m, int fl), (fd
   {                                                                    \
     REAL(name, int, (int));                                            \
     if (!active() || !atomic_load(&files_on))                          \
-      return real_##name(fd);                                          \
+      return GSP_REAL(real_##name(fd));                                          \
     uint64_t start = gsp_now();                                        \
-    int r = real_##name(fd);                                           \
+    int r = GSP_REAL(real_##name(fd));                                           \
     int saved = errno;                                                 \
     if (kind_of(fd) == FD_FILE)                                        \
       emit(GSP_IO_SYNC, fd, r < 0 ? -(int64_t)saved : 0, start, gsp_now(), NULL, 0); \
@@ -525,7 +525,7 @@ GSP_EXPORT int
 socket(int domain, int type, int protocol)
 {
   REAL(socket, int, (int, int, int));
-  int fd = real_socket(domain, type, protocol);
+  int fd = GSP_REAL(real_socket(domain, type, protocol));
   if (fd >= 0)
     set_kind(fd, FD_SOCKET);
   return fd;
@@ -534,7 +534,7 @@ socket(int domain, int type, int protocol)
 static __attribute__((noinline)) int
 blocked_connect(int fd, const struct sockaddr *addr, socklen_t len)
 {
-  return GSP_WAIT_CALL(GSP_WAIT_CONNECT, real_connect(fd, addr, len));
+  return GSP_WAIT_CALL(GSP_WAIT_CONNECT, GSP_REAL(real_connect(fd, addr, len)));
 }
 
 GSP_EXPORT int
@@ -581,7 +581,7 @@ after_accept(int fd, struct sockaddr *addr, socklen_t *len, uint64_t start)
 static __attribute__((noinline)) int
 blocked_accept(int fd, struct sockaddr *addr, socklen_t *len)
 {
-  return GSP_WAIT_CALL(GSP_WAIT_ACCEPT, real_accept(fd, addr, len));
+  return GSP_WAIT_CALL(GSP_WAIT_ACCEPT, GSP_REAL(real_accept(fd, addr, len)));
 }
 
 GSP_EXPORT int
@@ -599,7 +599,7 @@ accept(int fd, struct sockaddr *addr, socklen_t *len)
 static __attribute__((noinline)) int
 blocked_accept4(int fd, struct sockaddr *addr, socklen_t *len, int flags)
 {
-  return GSP_WAIT_CALL(GSP_WAIT_ACCEPT, real_accept4(fd, addr, len, flags));
+  return GSP_WAIT_CALL(GSP_WAIT_ACCEPT, GSP_REAL(real_accept4(fd, addr, len, flags)));
 }
 
 GSP_EXPORT int
@@ -625,13 +625,13 @@ accept4(int fd, struct sockaddr *addr, socklen_t *len, int flags)
     REAL(name, FILE *, (const char *, const char *));                  \
     if (!active() || !atomic_load(&files_on))                          \
       {                                                                \
-        FILE *f = real_##name(path, mode);                             \
+        FILE *f = GSP_REAL(real_##name(path, mode));                             \
         if (f)                                                         \
           set_kind(fileno(f), FD_UNKNOWN);                             \
         return f;                                                      \
       }                                                                \
     uint64_t start = gsp_now();                                        \
-    FILE *f = real_##name(path, mode);                                 \
+    FILE *f = GSP_REAL(real_##name(path, mode));                                 \
     int saved = errno;                                                 \
     int fd = f ? fileno(f) : -1;                                       \
     if (fd >= 0)                                                       \
@@ -654,11 +654,11 @@ fclose(FILE *f)
   if (!active() || fd < 0)
     {
       set_kind(fd, FD_UNKNOWN);
-      return real_fclose(f);
+      return GSP_REAL(real_fclose(f));
     }
   int k = kind_of(fd);
   uint64_t start = gsp_now();
-  int r = real_fclose(f);
+  int r = GSP_REAL(real_fclose(f));
   int saved = errno;
   set_kind(fd, FD_UNKNOWN);
   if (k == FD_FILE && atomic_load(&files_on))
@@ -672,9 +672,9 @@ fread(void *buf, size_t size, size_t n, FILE *f)
 {
   REAL(fread, size_t, (void *, size_t, size_t, FILE *));
   if (!active() || !atomic_load(&files_on))
-    return real_fread(buf, size, n, f);
+    return GSP_REAL(real_fread(buf, size, n, f));
   uint64_t start = gsp_now();
-  size_t r = real_fread(buf, size, n, f);
+  size_t r = GSP_REAL(real_fread(buf, size, n, f));
   int saved = errno;
   int fd = fileno(f);
   if (fd >= 0 && kind_of(fd) == FD_FILE)
@@ -688,9 +688,9 @@ fwrite(const void *buf, size_t size, size_t n, FILE *f)
 {
   REAL(fwrite, size_t, (const void *, size_t, size_t, FILE *));
   if (!active() || !atomic_load(&files_on))
-    return real_fwrite(buf, size, n, f);
+    return GSP_REAL(real_fwrite(buf, size, n, f));
   uint64_t start = gsp_now();
-  size_t r = real_fwrite(buf, size, n, f);
+  size_t r = GSP_REAL(real_fwrite(buf, size, n, f));
   int saved = errno;
   int fd = fileno(f);
   if (fd >= 0 && kind_of(fd) == FD_FILE)
@@ -706,7 +706,7 @@ GSP_EXPORT int
 dup(int fd)
 {
   REAL(dup, int, (int));
-  int r = real_dup(fd);
+  int r = GSP_REAL(real_dup(fd));
   if (r >= 0)
     set_kind(r, FD_UNKNOWN);
   return r;
@@ -716,7 +716,7 @@ GSP_EXPORT int
 dup2(int fd, int fd2)
 {
   REAL(dup2, int, (int, int));
-  int r = real_dup2(fd, fd2);
+  int r = GSP_REAL(real_dup2(fd, fd2));
   if (r >= 0)
     set_kind(r, FD_UNKNOWN);
   return r;
@@ -726,7 +726,7 @@ GSP_EXPORT int
 dup3(int fd, int fd2, int flags)
 {
   REAL(dup3, int, (int, int, int));
-  int r = real_dup3(fd, fd2, flags);
+  int r = GSP_REAL(real_dup3(fd, fd2, flags));
   if (r >= 0)
     set_kind(r, FD_UNKNOWN);
   return r;

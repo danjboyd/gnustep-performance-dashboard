@@ -167,16 +167,16 @@ pthread_create(pthread_t *thread, const pthread_attr_t *attr,
   if (gsp_real_pthread_create == NULL)
     gsp_real_pthread_create = dlsym(RTLD_NEXT, "pthread_create");
   if (!atomic_load(&gsp_recording) || gsp_is_internal)
-    return gsp_real_pthread_create(thread, attr, fn, arg);
+    return GSP_REAL(gsp_real_pthread_create(thread, attr, fn, arg));
   {
     GSP_ALLOCATOR_SCOPE;
     tr = __libc_malloc(sizeof(*tr));
   }
   if (tr == NULL)
-    return gsp_real_pthread_create(thread, attr, fn, arg);
+    return GSP_REAL(gsp_real_pthread_create(thread, attr, fn, arg));
   tr->fn = fn;
   tr->arg = arg;
-  int r = gsp_real_pthread_create(thread, attr, thread_trampoline, tr);
+  int r = GSP_REAL(gsp_real_pthread_create(thread, attr, thread_trampoline, tr));
   if (r != 0)
     {
       GSP_ALLOCATOR_SCOPE;

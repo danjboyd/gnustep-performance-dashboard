@@ -74,6 +74,24 @@ static _Atomic unsigned long allocator_fallbacks;
 GSP_TLS volatile sig_atomic_t gsp_unwind_alloc_fallback;
 /* Set by gsp_unwind_signal when frame 1 of that sample came from LR. */
 GSP_TLS volatile sig_atomic_t gsp_unwind_lr_frame;
+GSP_TLS volatile uintptr_t gsp_real_frame;
+GSP_TLS volatile uintptr_t gsp_real_ra;
+GSP_TLS volatile uintptr_t gsp_real_caller_fp;
+
+/* Its address marks samples taken inside an interposer's real call; see
+   gsp_internal.h.  The body exists only so the function has a symbol and
+   a distinct address.  */
+__attribute__((noinline, used)) void
+gsp_real_call(void)
+{
+  __asm__ volatile("" ::: "memory");
+}
+
+__attribute__((noinline, used)) void
+gsp_agent_work(void)
+{
+  __asm__ volatile("" ::: "memory");
+}
 
 #if defined(__aarch64__) || defined(GSP_TEST_VALIDATE_IP)
 #define GSP_VALIDATE_IP 1
@@ -334,6 +352,64 @@ walk_frame_pointers_lr(gsp_thread *t, uintptr_t pc, uintptr_t lr,
 }
 #endif
 
+/* Interrupted inside an interposer's real call: frames 0-2 are the PC, the
+   gsp_real_call marker and the interposer's caller, then the caller's
+   frame chain from the frame pointer saved when the real call began.  The
+   walk never goes through libc's own frames, which may have no frame
+   records.  The saved frame is used only while it is still on this stack
+   and still holds the words copied from it.  Returns 0 when not in a real
+   call.  Loads, compares and stores only.  */
+static unsigned
+real_call_frames(gsp_thread *t, uintptr_t pc, uintptr_t sp, uint64_t *frames,
+                 unsigned max, bool chain)
+{
+#ifdef GSP_TEST_NO_REAL_CALL_FRAME
+  /* Test builds only (Tests/real-call-checks.py): the control agent that
+     proves the fixtures still reach the real-call case.  */
+  (void)t; (void)pc; (void)sp; (void)frames; (void)max; (void)chain;
+  return 0;
+#else
+  uintptr_t rec = gsp_real_frame;
+  if (rec == 0 || max < 3)
+    return 0;
+  atomic_signal_fence(memory_order_seq_cst);
+  uintptr_t ra = gsp_real_ra, caller_fp = gsp_real_caller_fp;
+  if ((rec & 7) != 0 || !in_stack(t, rec, sp)
+      || ((uintptr_t *)rec)[0] != caller_fp || ((uintptr_t *)rec)[1] != ra
+      || gsp_strip_return_address(ra) < 4096)
+    return 0;
+  frames[0] = gsp_strip_return_address(pc);
+  frames[1] = (uint64_t)(uintptr_t)gsp_real_call + 1;
+  frames[2] = gsp_strip_return_address(ra);
+  if (!chain)
+    return 3;
+  return walk_chain(t, caller_fp, rec, frames, 3, max);
+#endif
+}
+
+/* Interrupted in an allocator interposer outside its real call (its
+   bookkeeping, or the leak scan's locked section): the agent's own work.
+   Such samples are walked with frame pointers (the allocator fallback), and
+   from a leaf without a frame record (vdso clock_gettime, libc) that walk
+   skips the interposer's frame and lands in its caller, so the agent would
+   not appear.  Frame 1 is the gsp_agent_work marker; readers show the
+   sample as recording overhead.  Returns 0 otherwise.  */
+static unsigned
+agent_work_frames(gsp_thread *t, uintptr_t pc, uintptr_t fp, uintptr_t sp,
+                  uint64_t *frames, unsigned max)
+{
+#ifdef GSP_TEST_NO_REAL_CALL_FRAME
+  (void)t; (void)pc; (void)fp; (void)sp; (void)frames; (void)max;
+  return 0;
+#else
+  if (!gsp_allocator_depth || gsp_real_frame != 0 || max < 2)
+    return 0;
+  frames[0] = gsp_strip_return_address(pc);
+  frames[1] = (uint64_t)(uintptr_t)gsp_agent_work + 1;
+  return walk_chain(t, fp, sp, frames, 2, max);
+#endif
+}
+
 unsigned
 gsp_unwind_signal(gsp_thread *t, void *ucontext, uint64_t *frames,
                   unsigned max)
@@ -355,6 +431,13 @@ gsp_unwind_signal(gsp_thread *t, void *ucontext, uint64_t *frames,
       frames[0] = gsp_strip_return_address(pc);
       return 1;
     }
+  {
+    unsigned n = real_call_frames(t, pc, sp, frames, max, true);
+    if (!n)
+      n = agent_work_frames(t, pc, fp, sp, frames, max);
+    if (n)
+      return n;
+  }
 #else
 #ifndef GSP_TEST_NO_AGENT_WORK_FRAME
   /* Interrupted inside the agent's own libunwind call (gsp_unwind_here for
@@ -374,6 +457,24 @@ gsp_unwind_signal(gsp_thread *t, void *ucontext, uint64_t *frames,
       return walk_chain(t, fp, sp, frames, 2, max);
     }
 #endif
+  {
+    unsigned n = real_call_frames(t, pc, sp, frames, max, true);
+    if (!n)
+      n = agent_work_frames(t, pc, fp, sp, frames, max);
+    if (n)
+      {
+        /* Still a frame-pointer walk inside the allocator: count it as the
+           allocator fallback, as before these markers.  */
+        if (have_libunwind && gsp_allocator_depth && !t->in_unwind
+            && !gsp_loader_busy())
+          {
+            atomic_fetch_add_explicit(&allocator_fallbacks, 1,
+                                      memory_order_relaxed);
+            gsp_unwind_alloc_fallback = 1;
+          }
+        return n;
+      }
+  }
   if (have_libunwind && !t->in_unwind && !gsp_loader_busy())
     {
       /* A signal may interrupt malloc while its arena lock is held. Libunwind

@@ -221,6 +221,13 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
     cat "$OUT/agent-work-frame.log"
     fail "agent: its own unwinding shows as libunwind under the target (see above)"
   fi
+  echo "== Real calls are charged to the caller; the agent's own work is overhead"
+  if python3 "$ROOT/Tests/real-call-checks.py" >"$OUT/real-call.log" 2>&1; then
+    pass "agent: $(sed -n 's/^allocations: //p' "$OUT/real-call.log"); $(sed -n 's/^file activity: //p' "$OUT/real-call.log")"
+  else
+    cat "$OUT/real-call.log"
+    fail "agent: real calls or agent work misattributed (see above)"
+  fi
 fi
 
 echo "== Symbol coverage CLI scenarios"

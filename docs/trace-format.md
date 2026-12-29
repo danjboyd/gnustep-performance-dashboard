@@ -299,13 +299,41 @@ of libunwind. With the stream bit, a missing flag means no fallback and the
 count is known (including zero); without it, older readers and traces leave
 the count unrecorded.
 
-From v0.1.19 a CPU sample that interrupts the agent's own libunwind call (for
-an allocation, I/O or refcount stack) has an address inside the agent's
-`gsp_unwind_here` as frame 1, after the interrupted PC: libunwind has no frame
-records, so without it the walk went from libunwind straight to the target.
-No flag or stream bit marks it; readers that drop a leading run of agent
-frames (as the Dashboard does) charge the sample to the target function that
-called the allocator, as they already did when the agent's frames were visible.
+From v0.1.19 the agent marks where its time goes in CPU samples, with an
+address inside one of three agent functions as frame 1, after the
+interrupted PC. Each address is the function's start + 1, so the caller
+lookup at address - 1 lands on it. No flag or stream bit marks them.
+
+- `gsp_unwind_here`: the sample interrupted the agent's own libunwind call
+  (for an allocation, I/O or refcount stack). libunwind has no frame records,
+  so without it the walk went from libunwind straight to the target.
+- `gsp_real_call`: the sample interrupted the real function an interposer
+  forwards to (the real malloc, write, pthread_mutex_lock, a wait). Frame 2 is
+  the return address of the interposer's frame and the walk continues from
+  that frame's caller, so frame 2 is the application function that called the
+  interposer, or the interposer itself when its real call is made in a helper.
+  Every interposer marks its real call except `exit`, `_exit` and `_Exit`,
+  which do not return.
+- `gsp_agent_work`: the sample interrupted an allocator interposer outside its
+  real call (its bookkeeping). Such samples are walked with frame pointers,
+  and from a leaf without a frame record that walk would skip the
+  interposer's frame.
+
+In a CPU sample's stack, readers look at the run of agent frames that starts
+within frames 0-5. When
+the agent image defines `gsp_real_call` (v0.1.19 and later; the file at the
+recorded path must have the recorded build ID), a run whose
+leaf-most agent frame is `gsp_real_call` drops only the run, keeping the
+frames below it (the real function) on top of the caller; any other run is
+the agent's own work and the sample is recording overhead. For an older agent,
+or when the agent file cannot be read, readers keep the earlier rule: the
+run and the frames below it are dropped and the sample is charged to the
+caller. That rule also stays for stacks that other samples share, such as
+blocked-wait stacks, which are captured inside the wait interposer. Earlier
+readers apply that rule to v0.1.19 traces too: they charge
+the agent's work, including its unwinding, to the caller, and drop the real
+function's frames. Traces from v0.1.18 and earlier read the same in v0.1.19:
+their agent has no `gsp_real_call`, so the earlier rule applies.
 
 From v0.1.15 AArch64 agents set `GSP_STREAM_LR_CALLER` (bit 6): SAMPLE records
 may then carry `GSP_FRAMES_LR_CALLER` (flag 8), meaning frame 1 is the

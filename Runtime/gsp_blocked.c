@@ -37,8 +37,8 @@ resolve_wait(const char *name)
     if (!real_##NAME) real_##NAME = resolve_wait(#NAME);           \
     if (!real_##NAME)                                                \
       { if (ERROR_CODE) return ENOSYS; errno = ENOSYS; return (TYPE)-1; } \
-    if (!gsp_wait_active()) return real_##NAME ARGS;                   \
-    return GSP_WAIT_CALL(KIND, real_##NAME ARGS);                      \
+    if (!gsp_wait_active()) return GSP_REAL(real_##NAME ARGS);         \
+    return GSP_WAIT_CALL(KIND, GSP_REAL(real_##NAME ARGS));            \
   }
 WAIT(poll, int, (struct pollfd *fds, nfds_t n, int ms), (fds, n, ms), GSP_WAIT_POLL, false)
 WAIT(ppoll, int, (struct pollfd *fds, nfds_t n, const struct timespec *t, const sigset_t *mask), (fds, n, t, mask), GSP_WAIT_POLL, false)
@@ -62,12 +62,12 @@ pthread_mutex_lock(pthread_mutex_t *mutex)
 {
   if (!real_mutex_lock) real_mutex_lock = resolve_wait("pthread_mutex_lock");
   if (!real_mutex_lock) return ENOSYS;
-  if (!gsp_wait_active()) return real_mutex_lock(mutex);
+  if (!gsp_wait_active()) return GSP_REAL(real_mutex_lock(mutex));
   int saved = errno;
-  int result = real_mutex_trylock(mutex);
+  int result = GSP_REAL(real_mutex_trylock(mutex));
   errno = saved;
   if (result != EBUSY) return result;
-  return GSP_WAIT_CALL(GSP_WAIT_MUTEX, real_mutex_lock(mutex));
+  return GSP_WAIT_CALL(GSP_WAIT_MUTEX, GSP_REAL(real_mutex_lock(mutex)));
 }
 
 void

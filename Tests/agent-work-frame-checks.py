@@ -7,14 +7,14 @@ With Allocations on, the allocation hook walks each stack with libunwind
 pointers, and libunwind has none, so before v0.1.19 the walk went straight
 from libunwind to the target's frames: readers showed the hook's work as a
 libunwind leaf under the allocating function. The agent now puts an address
-inside gsp_unwind_here at frame 1 of such a sample, and readers drop the
-libunwind leaf and the agent frame as they do whenever the agent is visible.
+inside gsp_unwind_here at frame 1 of such a sample, and readers show it as
+recording overhead, like the rest of the agent's own work.
 
 This check records the allocstorm fixture with time-profiler + allocations
 twice: with the release agent, where libunwind must stay at or below 0.5% self,
 and with a control agent rebuilt with the test-only
-GSP_TEST_NO_AGENT_WORK_FRAME switch, where it must be above 0.5%, so the
-fixture still reaches the case. x86_64 only: the AArch64 agent does not call
+GSP_TEST_NO_AGENT_WORK_FRAME and GSP_TEST_NO_REAL_CALL_FRAME switches, where it
+must be above 0.5%, so the fixture still reaches the case. x86_64 only: the AArch64 agent does not call
 libunwind for allocation stacks.
 """
 import os
@@ -45,7 +45,10 @@ printed = run(['make', '-s', '--no-print-directory', '-C', str(ROOT / 'Runtime')
 build = dict(line.split('=', 1) for line in printed.splitlines() if '=' in line)
 cc = shlex.split(build['CC'])
 unwind_obj = out / 'gsp_unwind-no-work-frame.o'
-run([*cc, *shlex.split(build['CFLAGS']), '-DGSP_TEST_NO_AGENT_WORK_FRAME', '-c', 'gsp_unwind.c',
+# Without the v0.1.19 real-call and agent-work markers too: the agent-work
+# marker would otherwise mark these samples as the agent's own work.
+run([*cc, *shlex.split(build['CFLAGS']), '-DGSP_TEST_NO_AGENT_WORK_FRAME',
+     '-DGSP_TEST_NO_REAL_CALL_FRAME', '-c', 'gsp_unwind.c',
      '-o', str(unwind_obj)], cwd=str(ROOT / 'Runtime'))
 objects = [str(p) for p in sorted((ROOT / 'Runtime/obj').glob('gsp_*.o'))
            if p.name not in ('gsp_signpost_api.o', 'gsp_unwind.o')]

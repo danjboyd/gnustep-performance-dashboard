@@ -107,15 +107,21 @@
   150 MB/s on a busy server: a web server under load wrote 1.02 GB in 6.9 s.
   The window suggests a duration; the command line suggests `--max-size`.
 
-- With Allocations on, the agent's own stack unwinding no longer shows as
-  libunwind time under the allocating function. A CPU sample taken while the
-  allocation hook ran libunwind went from the libunwind frame straight to
-  the target's frames, so the Time Profiler charged it to libunwind (about
-  a third of the CPU time in an allocation-heavy test, 7% in a web server).
-  The agent now records an address inside its own unwinder as the
-  sample's second frame, and the sample is charged to the allocating
-  function, as when the agent's frames were visible. No trace format
-  change; older readers apply the same rule.
+- With Allocations, File Activity or Network on, the Time Profiler now
+  shows the recorder's own work as Recording Overhead, and charges the
+  application only for the calls it made. Before, samples taken while the
+  allocation hook ran libunwind showed as libunwind time under the
+  allocating function (about a third of the CPU time in an
+  allocation-heavy test, 7% in a web server), and samples in the hooks'
+  bookkeeping were charged to the function that called malloc or write.
+  In a test with a fixed workload, the allocating function's share of the
+  application's CPU time went from 1% to 17% with Allocations on; it now
+  stays within half a point. Time spent in the real malloc, write, lock or
+  wait is still charged to the caller. The agent marks those calls in the
+  sample's frames; traces recorded with earlier versions keep the earlier
+  attribution, and earlier readers show a v0.1.19 trace as before, except
+  that samples in the agent's own unwinding are charged to the allocating
+  function.
 
 - A separate debug file (from a `.build-id` directory, a debug link or
   `GSP_DEBUG_ROOTS`) is now mapped rather than read into memory, as the

@@ -306,6 +306,13 @@ background work and scans, **not a calibrated slowdown factor**. The combined
 run's latest conservative scan reported zero leaked blocks; that does not
 remove its tracking cost. See [the workload and limits](v0.1.3-dogfood.md).
 
+With Allocations, File Activity or Network on, the Time Profiler shows the
+recorder's own work in the target (its hooks' bookkeeping and stack walks) as
+`<Recording Overhead>`, and charges the application only for the calls the
+hooks forward, such as the real malloc or write. Shares of the application's
+CPU time therefore stay close to a CPU-only recording; the overhead row says
+how much CPU the recorder itself took.
+
 To measure recording overhead, repeat a fixed workload unrecorded, CPU-only,
 and with one additional recording type at a time. Compare externally measured
 elapsed time, throughput/latency and peak resident memory; keep input, build,
