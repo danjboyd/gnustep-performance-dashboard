@@ -5,7 +5,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 OUT=${PD_GUI_OUTPUT_ROOT:-"$ROOT/Tests/out/investigations"}
 mkdir -p "$OUT"
-for tool in timeout import xdotool Xvfb; do
+for tool in timeout xwd xwininfo xdotool Xvfb; do
   command -v "$tool" >/dev/null || { echo "investigation GUI checks require $tool" >&2; exit 1; }
 done
 clang $(gnustep-config --objc-flags) -fobjc-arc -Wno-protocol -I. -IRuntime/include \
@@ -62,14 +62,14 @@ for theme in Adwaita Sombre; do
   xdotool windowfocus --sync "$main" key ctrl+g
   window_id '^Allocation Generations$' >/dev/null
   sleep .5
-  import -window root "$OUT/$theme/generations-menu.png"
+  python3 "$ROOT/Tests/screen-capture.py" "$OUT/$theme/generations-menu.png" >/dev/null
   # With no window manager, focusing X alone does not change AppKit's key
   # window after opening an auxiliary panel. Activate the trace by clicking.
   xdotool windowraise "$main" mousemove --window "$main" 500 70 click 1
   xdotool windowfocus --sync "$main" key ctrl+d
   window_id '^Compare Recordings$' >/dev/null
   sleep .5
-  import -window root "$OUT/$theme/comparison-menu.png"
+  python3 "$ROOT/Tests/screen-capture.py" "$OUT/$theme/comparison-menu.png" >/dev/null
   kill -TERM "$app_pid"
   wait "$app_pid"
   app_pid=

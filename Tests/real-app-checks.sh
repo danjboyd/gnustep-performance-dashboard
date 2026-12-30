@@ -5,7 +5,7 @@ set -euo pipefail
 screenshot_app=$(realpath "$1")
 lindirstat_app=$(realpath "$2")
 [ -x "$screenshot_app" ] && [ -x "$lindirstat_app" ]
-command -v import >/dev/null || { echo "real-app checks require import (ImageMagick)" >&2; exit 1; }
+command -v xwd >/dev/null && command -v xwininfo >/dev/null || { echo "real-app checks require xwd and xwininfo" >&2; exit 1; }
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out=${GSP_TEST_OUTPUT:-$root/Tests/out/real-apps}
 mkdir -p "$out/defaults" "$out/tree"
@@ -48,7 +48,7 @@ for name in ScreenshotTool LinDirStat; do
     "$gst" record --template "$template" --time-limit 8s --env "GNUSTEP_CONFIG_FILE=$out/GNUstep.conf" -o "$trace" --launch "$app" "$input" >"$out/$name-$label-record.log" 2>&1 &
     record_pid=$!
     sleep 5
-    import -window root "$out/$name-$label.png"
+    python3 "$root/Tests/screen-capture.py" "$out/$name-$label.png" >/dev/null
     wait "$record_pid"
     record_pid=""
     "$gst" info "$trace" >"$out/$name-$label-info.txt" 2>&1

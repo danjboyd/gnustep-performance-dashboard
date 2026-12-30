@@ -744,6 +744,8 @@ cc -O2 -I"$ROOT/Runtime/include" "$ROOT/Tests/fixtures/drift.c" -o "$OUT/drift" 
 # minute.  They take a host-wide lock (another suite timing at once holds
 # it) and look for other recordings before and after (timing-host-lock.py);
 # found before, the checks are skipped, never passed; found after, they fail.
+check "screen-capture.py captures 32-bit windows by id, not from the root alone" \
+  "sh '$ROOT/Tests/screen-capture-checks.sh' >'$OUT/screen-capture.log' 2>&1"
 check "wm-stacking.py reads stacking from the window manager's list, else the X server" \
   "sh '$ROOT/Tests/wm-stacking-checks.sh' >'$OUT/wm-stacking.log' 2>&1"
 check "timing-host-lock.py reports a recording outside the suite's process tree only" \
@@ -1528,11 +1530,9 @@ if [ "${SKIP_GUI:-0}" != 1 ] && command -v Xvfb >/dev/null 2>&1; then
     # diagnose <name>: the screen, the windows and the app's log, kept in
     # Tests/out (CI uploads them when the suite fails).
     diagnose() {
-      if command -v import >/dev/null 2>&1; then
-        DISPLAY=$DISP import -window root "$OUT/gui-$1.png" 2>/dev/null
-      elif command -v xwd >/dev/null 2>&1; then
-        DISPLAY=$DISP xwd -root -silent -out "$OUT/gui-$1.xwd" 2>/dev/null
-      fi
+      # 32-bit windows are captured by id (screen-capture.py), never from
+      # the root alone.
+      DISPLAY=$DISP python3 "$ROOT/Tests/screen-capture.py" "$OUT/gui-$1.png" >/dev/null 2>&1
       # Stacking comes from the window manager or the X server, not from the
       # picture: xwd cannot capture 32-bit windows.
       { echo "== stacking (bottom to top)"; DISPLAY=$DISP python3 "$ROOT/Tests/wm-stacking.py" list 2>&1
@@ -1632,9 +1632,7 @@ if [ "${SKIP_GUI:-0}" != 1 ] && command -v Xvfb >/dev/null 2>&1; then
       env "$APPENV" DISPLAY=$DISP XAUTHORITY= "$APP" $KEYS -GSFilePath "$SAMPLE" -GSTheme $theme >"$OUT/gui-$theme.log" 2>&1 &
       APID=$!
       W=$(window_id "objcwork — Custom")
-      if command -v import >/dev/null 2>&1; then
-        DISPLAY=$DISP import -window root "$OUT/gui-$theme.png"
-      fi
+      DISPLAY=$DISP python3 "$ROOT/Tests/screen-capture.py" "$OUT/gui-$theme.png" >/dev/null 2>&1
       [ -n "$W" ] && key "$W" ctrl+q
       wait_app $APID
       check "app ($theme): Quit exits with status 0 ($STATUS)" "[ $STATUS = 0 ]"
@@ -1649,9 +1647,7 @@ if [ "${SKIP_GUI:-0}" != 1 ] && command -v Xvfb >/dev/null 2>&1; then
       APID=$!
       W=$(window_id "cburn — Leaks")
       check "app ($theme): unavailable scan trace opens" "[ -n '$W' ]"
-      if command -v import >/dev/null 2>&1; then
-        DISPLAY=$DISP import -window root "$OUT/gui-warning-$theme.png"
-      fi
+      DISPLAY=$DISP python3 "$ROOT/Tests/screen-capture.py" "$OUT/gui-warning-$theme.png" >/dev/null 2>&1
       kill -TERM $APID
       wait_app $APID
       check "app ($theme): warning trace closes cleanly ($STATUS)" "[ $STATUS = 0 ]"

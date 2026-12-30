@@ -201,7 +201,8 @@ PYEDIT
     echo "test-appimage-update: $name: payload refused ($(helper_field "$state" error)), installed AppImage unchanged"
   fi
   cp "$state" "$work/state-$name.json" 2>/dev/null || true
-  import -window root "$work/screen-$name.png" 2>/dev/null || true
+  # 32-bit windows by id, never from the root alone (Tests/screen-capture.py).
+  python3 "$repo_root/Tests/screen-capture.py" "$work/screen-$name.png" >/dev/null 2>&1 || true
   stop_app || true
 }
 
