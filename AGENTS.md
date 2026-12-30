@@ -42,6 +42,23 @@ GUI changes: run the app under a private Xvfb display (never another
 session's display) and look at screenshots; check at least Adwaita and one
 other theme (Sombre). Use standard controls and theme colours (`PDTheme`).
 
+### Quick tests
+
+A build may go to Daniel once its quick tests pass; the full `make check`
+runs alongside it, and whatever it finds goes into the next build. Pick by
+what changed (times measured on Linux with an incremental build):
+
+| When | Command | Time |
+|---|---|---|
+| every build | `make -s all && (cd Tests/Unit && make -s check)` | ~3 s |
+| anything outside `Dashboard/` | `SKIP_GUI=1 sh Tests/run.sh` (adds every end-to-end recording without a display) | ~4 min |
+| `Dashboard/` | `sh Tests/run.sh`, i.e. `make check` (needs Xvfb and xdotool) | ~5 min |
+
+Only a new failure blocks a build; name any known host-only failures in the
+report. Timing-sensitive checks (the real-call sample floor, the bench CPU
+gates) can fail on a loaded host: rerun such a failure with nothing else
+running before counting it.
+
 ## Conventions
 
 - C code: GNU style as in the existing files; signal handlers must not lock
@@ -49,7 +66,9 @@ other theme (Sombre). Use standard controls and theme colours (`PDTheme`).
 - Objective-C: ARC in GSPerformance, gstrace, Dashboard and tests; GNU
   brace style; match the surrounding code.
 - Commits as Daniel Boyd <danieljboyd@icloud.com>. Releases follow
-  docs/release.md; every tag and publish needs Dan's approval in-session.
+  docs/release.md. The project's owner merges to main and tags and
+  publishes a release once all checks pass, then tells Daniel; anything
+  security-sensitive goes to Daniel first.
 - Anything sent to another project (issues, pull requests, patches,
   comments) follows docs/upstream-policy.md: nothing leaves without Dan's
   sign-off on the exact hash, recorded in docs/upstream-signoff.md.
