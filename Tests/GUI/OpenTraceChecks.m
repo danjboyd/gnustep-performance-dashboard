@@ -166,10 +166,8 @@ int main(int argc, const char **argv)
     {
       [NSApplication sharedApplication];
       PDAppController *controller = [PDAppController new];
-      /* Layout mode: one check, then exit.  v0.1.17 GUI QA reported the
-         trace window's detail controls clipped under Thread States lanes at
-         1280x800.  PD_OPEN_TRACE_LAYOUT_XFAIL=1 records a known failure as
-         expected; a pass then fails, so the mark goes with the fix.  */
+      /* Layout mode: one check, then exit (the script runs it at 1280x800
+         in both themes, on traces with few and many Thread States lanes).  */
       const char *layout = getenv("PD_OPEN_TRACE_LAYOUT_TRACE");
       if (layout && *layout)
         {
@@ -202,16 +200,8 @@ int main(int argc, const char **argv)
               [[rep representationUsingType: NSPNGFileType properties: @{}]
                 writeToFile: [NSString stringWithUTF8String: png] atomically: YES];
             }
-          BOOL xfail = getenv("PD_OPEN_TRACE_LAYOUT_XFAIL") && atoi(getenv("PD_OPEN_TRACE_LAYOUT_XFAIL"));
-          if (ok && xfail)
-            printf("XPASS: trace window detail controls fully visible (%s); remove the expected failure\n", [why UTF8String]);
-          else if (ok)
-            printf("ok: trace window detail controls fully visible (%s)\n", [why UTF8String]);
-          else if (xfail)
-            printf("xfail: trace window detail controls fully visible (%s)\n", [why UTF8String]);
-          else
-            printf("FAIL: trace window detail controls fully visible (%s)\n", [why UTF8String]);
-          exit(ok == !xfail ? 0 : 1);
+          printf("%s: trace window detail controls fully visible (%s)\n", ok ? "ok" : "FAIL", [why UTF8String]);
+          exit(ok ? 0 : 1);
         }
       NSString *sample = [NSString stringWithUTF8String: getenv("PD_OPEN_TRACE_SAMPLE")];
       readGate = [NSCondition new];
