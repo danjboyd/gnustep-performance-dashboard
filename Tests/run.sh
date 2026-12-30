@@ -744,6 +744,8 @@ cc -O2 -I"$ROOT/Runtime/include" "$ROOT/Tests/fixtures/drift.c" -o "$OUT/drift" 
 # minute.  They take a host-wide lock (another suite timing at once holds
 # it) and look for other recordings before and after (timing-host-lock.py);
 # found before, the checks are skipped, never passed; found after, they fail.
+check "wm-stacking.py reads stacking from the window manager's list, else the X server" \
+  "sh '$ROOT/Tests/wm-stacking-checks.sh' >'$OUT/wm-stacking.log' 2>&1"
 check "timing-host-lock.py reports a recording outside the suite's process tree only" \
   "python3 '$ROOT/Tests/timing-host-lock-checks.py' >'$OUT/timing-host-lock.log' 2>&1"
 TIMING_LOCK=${PD_TIMING_LOCK:-/tmp/gsperf-timing.lock}
@@ -1531,7 +1533,10 @@ if [ "${SKIP_GUI:-0}" != 1 ] && command -v Xvfb >/dev/null 2>&1; then
       elif command -v xwd >/dev/null 2>&1; then
         DISPLAY=$DISP xwd -root -silent -out "$OUT/gui-$1.xwd" 2>/dev/null
       fi
-      { echo "== windows"; DISPLAY=$DISP xdotool search --name '.' getwindowname %@ 2>/dev/null
+      # Stacking comes from the window manager or the X server, not from the
+      # picture: xwd cannot capture 32-bit windows.
+      { echo "== stacking (bottom to top)"; DISPLAY=$DISP python3 "$ROOT/Tests/wm-stacking.py" list 2>&1
+        echo "== windows"; DISPLAY=$DISP xdotool search --name '.' getwindowname %@ 2>/dev/null
         echo "== focus"; DISPLAY=$DISP xdotool getwindowfocus getwindowname 2>/dev/null
         echo "== app log"; tail -40 "$OUT/gui.log"; } >"$OUT/gui-$1.txt" 2>&1
     }
