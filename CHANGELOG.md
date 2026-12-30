@@ -116,12 +116,13 @@
   bookkeeping were charged to the function that called malloc or write.
   In a test with a fixed workload, the allocating function's share of the
   application's CPU time went from 1% to 17% with Allocations on; it now
-  stays within half a point. Time spent in the real malloc, write, lock or
-  wait is still charged to the caller. The agent marks those calls in the
-  sample's frames; traces recorded with earlier versions keep the earlier
-  attribution, and earlier readers show a v0.1.19 trace as before, except
-  that samples in the agent's own unwinding are charged to the allocating
-  function.
+  stays within half a point, inside the run-to-run noise (medians of 10
+  runs: 2.3% with Allocations off, 1.7% with it on). Time spent in the
+  real malloc, write, lock or wait is still charged to the caller. The
+  agent marks those calls in the sample's frames; traces recorded with
+  earlier versions keep the earlier attribution, and earlier readers show a
+  v0.1.19 trace as before, except that samples in the agent's own
+  unwinding are charged to the allocating function.
 
 - A separate debug file (from a `.build-id` directory, a debug link or
   `GSP_DEBUG_ROOTS`) is now mapped rather than read into memory, as the
