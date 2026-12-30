@@ -156,7 +156,7 @@ gstrace record --attach 4242 --time-limit 10s         # System Time Profiler
 gstrace info trace.gstrace
 gstrace report trace.gstrace top                       # Top Functions
 gstrace report trace.gstrace calltree --invert --hide-system --min-percent 1
-gstrace report trace.gstrace hangs --lines             # with source lines
+gstrace report trace.gstrace hangs [--limit n] [--lines]  # each hang by function, with its call tree command
 gstrace report trace.gstrace allocations [--by-stack --persistent]
 # live-heap growth per call site, per request (Points of Interest intervals)
 gstrace report trace.gstrace growth --cycle Request [--message /list] [--skip 1]

@@ -252,6 +252,32 @@ base_symbol(NSString *name)
   return tree;
 }
 
+- (GSPCallTree *) busyTreeForHang: (GSPHang *)hang options: (NSUInteger)options
+{
+  NSMutableDictionary *stacks = [NSMutableDictionary dictionary];
+  const GSPSample *s = _process.samples;
+  for (NSUInteger i = 0; i < _process.sampleCount; i++)
+    {
+      if (s[i].kind != GSP_SAMPLE_WALL || s[i].tid != _mainTid
+          || s[i].time < hang.startTime || s[i].time >= hang.endTime
+          || [self isIdleStack: s[i].stack])
+        continue;
+      NSNumber *key = @(s[i].stack);
+      stacks[key] = @([stacks[key] unsignedLongLongValue] + 1);
+    }
+  GSPWeightedStack *input = calloc(stacks.count + 1, sizeof(*input));
+  NSUInteger count = 0;
+  for (NSNumber *key in stacks)
+    input[count++] = (GSPWeightedStack){ key.unsignedIntValue, _mainTid,
+      [stacks[key] unsignedLongLongValue] };
+  GSPCallTree *tree = [[GSPCallTree alloc] initWithProcess: _process];
+  tree.options = options;
+  tree.weightUnit = @"wall samples";
+  [tree buildFromStacks: input count: count];
+  free(input);
+  return tree;
+}
+
 - (NSArray *) hangs { return _hangs; }
 - (BOOL) runLoopDetected { return _runLoop; }
 - (BOOL) hasWallSamples { return _hasWall; }

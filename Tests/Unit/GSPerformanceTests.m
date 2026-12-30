@@ -3659,6 +3659,69 @@ limited_map_calloc(size_t count, size_t size)
   XCTAssertEqual(hang.severity, GSPHangHang);
 }
 
+/* A hang's most common stack can stand for a minority of its samples:
+   here 12 of 30, while one function reached through two other stacks has
+   11.  The busy tree counts every main-thread sample of the hang and
+   nothing else: not the run-loop wait that ends it, not another thread's
+   samples, not CPU samples.  */
+- (void) testHangBreakdownCountsEveryBusySample
+{
+  TraceBuilder *b = named_builder();
+  [b thread: 77 name: "worker" main: NO at: b.start];
+  uint64_t idle[] = { A_POLL + 0x10, A_RUNLOOP + 0x10, A_MAIN + 0x10 };
+  uint64_t hot[] = { A_COMPUTE + 0x10, A_RUN + 0x10, A_RUNLOOP + 0x10, A_MAIN + 0x10 };
+  uint64_t helperA[] = { A_HELPER + 0x10, A_RUN + 0x10, A_RUNLOOP + 0x10, A_MAIN + 0x10 };
+  uint64_t helperB[] = { A_HELPER + 0x10, A_COMPUTE + 0x20, A_RUN + 0x10, A_RUNLOOP + 0x10, A_MAIN + 0x10 };
+  uint64_t rec[] = { A_RECURSE + 0x10, A_RUN + 0x10, A_RUNLOOP + 0x10, A_MAIN + 0x10 };
+  uint64_t t = b.start;
+  for (int i = 0; i < 10; i++, t += 10 * MS)
+    [b sampleAt: t tid: 4242 kind: GSP_SAMPLE_WALL weight: 1 frames: idle count: 3];
+  uint64_t hangStart = t;
+  /* 30 samples, interleaved: hot 12, helperA 6, helperB 5, rec 7.  */
+  const char *order = "HAHRHBHAHRHBHAHRHBHAHRHBARBRAR";
+  for (int i = 0; i < 30; i++, t += 10 * MS)
+    {
+      const uint64_t *f = hot;
+      unsigned n = 4;
+      switch (order[i])
+        {
+        case 'A': f = helperA; break;
+        case 'B': f = helperB; n = 5; break;
+        case 'R': f = rec; break;
+        }
+      [b sampleAt: t tid: 4242 kind: GSP_SAMPLE_WALL weight: 1 frames: f count: n];
+    }
+  [b sampleAt: hangStart + 5 * MS tid: 77 kind: GSP_SAMPLE_WALL weight: 1 frames: hot count: 4];
+  [b sampleAt: hangStart + 5 * MS tid: 4242 kind: GSP_SAMPLE_CPU weight: 9 frames: rec count: 4];
+  for (int i = 0; i < 10; i++, t += 10 * MS)
+    [b sampleAt: t tid: 4242 kind: GSP_SAMPLE_WALL weight: 1 frames: idle count: 3];
+  [b end: t];
+  GSPTrace *trace = [self traceFrom: b name: @"hang-breakdown" instruments: nil];
+  GSPHangAnalysis *h = [[GSPHangAnalysis alloc] initWithProcess: trace.targetProcess
+                                                thresholdSeconds: 0.25];
+  XCTAssertEqual([h.hangs count], (NSUInteger)1);
+  GSPHang *hang = [h.hangs objectAtIndex: 0];
+  XCTAssertEqual(hang.startTime, (GSPTime)hangStart);
+  XCTAssertEqual(hang.endTime, (GSPTime)(hangStart + 300 * MS));
+  XCTAssertEqual(hang.sampleCount, (NSUInteger)30);
+  XCTAssertEqual([[h evidenceForHang: hang][@"stacks"][@(hang.representativeStack)]
+                   unsignedIntegerValue], (NSUInteger)12);
+
+  GSPCallTree *tree = [h busyTreeForHang: hang options: GSPCallTreeTopFunctions];
+  XCTAssertEqual(tree.totalWeight, (uint64_t)30);
+  XCTAssertEqual(child(tree.root, @"-[Worker compute]").selfWeight, (uint64_t)12);
+  XCTAssertEqual(child(tree.root, @"-[Worker compute]").totalWeight, (uint64_t)17);
+  XCTAssertEqual(child(tree.root, @"helper").selfWeight, (uint64_t)11);
+  XCTAssertEqual(child(tree.root, @"recurse").selfWeight, (uint64_t)7);
+  XCTAssertEqual(child(tree.root, @"-[Worker run]").selfWeight, (uint64_t)0);
+  XCTAssertEqual(child(tree.root, @"-[Worker run]").totalWeight, (uint64_t)30);
+  XCTAssertNil(child(tree.root, @"poll"));
+  /* The plain call tree of the hang also counts the wait sample at its
+     end time, which is why the breakdown uses its own.  */
+  XCTAssertEqual([h wallTreeForHang: hang options: 0].totalWeight, (uint64_t)31);
+  XCTAssertEqual([h busyTreeForHang: hang options: 0].totalWeight, (uint64_t)30);
+}
+
 #if defined(__linux__)
 - (void) checkRuntimeDebugSymbolsWithID: (NSData *)candidateID
                                imageID: (NSData *)imageID

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `gstrace report hangs` breaks each hang down by all of its main-thread
+  samples: the top functions (`--limit`, default 5) with their self and
+  total share of the hang, and a `gstrace report calltree --kind wall
+  --range` command that shows the same samples as a call tree. The stack
+  it then shows is labelled as the most common single stack, with the
+  number of the hang's samples it stands for, which can be a small part
+  of the hang.
+
 - File exports remove temporary output if writing or finalizing the file
   fails, including out-of-memory exceptions during close-error or rename
   handling. Failed exports do not replace the destination.

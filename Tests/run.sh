@@ -1491,6 +1491,19 @@ if [ "${SKIP_GUI:-0}" != 1 ] && command -v Xvfb >/dev/null 2>&1; then
   check "hangapp: hang 700 ms" "grep -E -q '^Hang at .*, (69[0-9]|70[0-9]|71[0-9])\\.[0-9]+ ms' '$OUT/hang.txt'"
   check "hangapp: severe hang 2.2 s" "grep -E -q '^Severe Hang at .*, 2\\.2[0-9] s' '$OUT/hang.txt'"
   check "hangapp: hang stack shows the busy loop" "grep -q 'HangController tick:' '$OUT/hang.txt'"
+  # Each hang is broken down by all of its samples, not shown as one stack.
+  check "hangapp: each hang lists its samples, top functions and most common stack" \
+    "[ \$(grep -c 'main-thread sample(s) in the hang; top functions, share of the hang:' '$OUT/hang.txt') -eq 3 ] && [ \$(grep -c '^  Most common single stack ([0-9]* of [0-9]* samples):' '$OUT/hang.txt') -eq 3 ] && grep -E -q '^ +[0-9.]+ (ms|s) +[0-9.]+% +[0-9.]+ (ms|s) +[0-9.]+%  busy  \(hangapp\)' '$OUT/hang.txt'"
+  # The printed call tree command holds exactly the severe hang's samples.
+  hang_tree_cmd=$(sed -n 's/^  Call tree of the hang: gstrace //p' "$OUT/hang.txt" | sed -n 3p)
+  severe_duration=$(sed -n 's/^Severe Hang at .*, //p' "$OUT/hang.txt")
+  if [ -n "$hang_tree_cmd" ]; then
+    eval "\"\$GSTRACE\" $hang_tree_cmd" >"$OUT/hang-tree.txt" 2>/dev/null
+  else
+    : >"$OUT/hang-tree.txt"
+  fi
+  check "hangapp: the severe hang's call tree command shows its $severe_duration" \
+    "[ -n '$severe_duration' ] && grep -q '^Wall samples: $severe_duration of sampled thread wall time' '$OUT/hang-tree.txt'"
   DISPLAY=$DISP XAUTHORITY= record hangleaks --template Leaks --launch "$OUT/hangapp"
   "$GSTRACE" report "$OUT/hangleaks.gstrace" leaks >"$OUT/hangleaks.txt" 2>/dev/null
   check "GUI app leak check stays small (< 100 blocks, no GSCInlineString)" "[ \$(leak_count '$OUT/hangleaks.txt') -lt 100 ] && ! grep -q '^GSCInlineString' '$OUT/hangleaks.txt'"
@@ -1697,6 +1710,13 @@ if [ "$(uname -s):$(uname -m)" = Linux:x86_64 ]; then
 
 else
   echo "== full blocked-stack native checks skipped (requires Linux x86_64)"
+fi
+
+if python3 Tests/hang-breakdown-checks.py >"$OUT/hang-breakdown.log" 2>&1; then
+  pass "hangs report: each hang's functions by share of all its samples, its call tree command, its most common stack labelled"
+else
+  cat "$OUT/hang-breakdown.log"
+  fail "hangs report breakdown"
 fi
 
 if python3 Tests/report-kind-checks.py >"$OUT/report-kinds.log" 2>&1; then

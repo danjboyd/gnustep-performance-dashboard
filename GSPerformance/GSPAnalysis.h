@@ -45,6 +45,13 @@ typedef NS_ENUM(NSInteger, GSPHangSeverity)
    Wall samples are not scheduler states or proof of lock ownership. */
 - (NSDictionary *) evidenceForHang: (GSPHang *)hang;
 - (GSPCallTree *) wallTreeForHang: (GSPHang *)hang options: (NSUInteger)options;
+/* The hang's own main-thread wall samples, from its start to before its
+   end, leaving out samples waiting in the run loop: the hang's sampleCount
+   samples, weighted 1 each.  With GSPCallTreeTopFunctions the root's
+   children are functions, self weight where a sample's leaf is the
+   function and total weight where it is anywhere in the stack, so each
+   function's share of the hang is its weight over the tree's total.  */
+- (GSPCallTree *) busyTreeForHang: (GSPHang *)hang options: (NSUInteger)options;
 @end
 
 /* ------------------------------------------------------------------ */

@@ -1331,8 +1331,21 @@ report_calltree(GSPTrace *t, GSPProcess *p, report_opts *o, BOOL top)
   return 0;
 }
 
+/* An argument for a command line the user can paste: quoted only when it
+   holds anything but plain path characters.  */
+static NSString *
+paste_arg(NSString *s)
+{
+  NSCharacterSet *plain = [NSCharacterSet characterSetWithCharactersInString:
+    @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./+-:,@%="];
+  if ([s length] > 0 && [s rangeOfCharacterFromSet: [plain invertedSet]].location == NSNotFound)
+    return s;
+  return [NSString stringWithFormat: @"'%@'",
+    [s stringByReplacingOccurrencesOfString: @"'" withString: @"'\\''"]];
+}
+
 static int
-report_hangs(GSPTrace *t, GSPProcess *p, report_opts *o)
+report_hangs(GSPTrace *t, GSPProcess *p, report_opts *o, NSString *path, NSUInteger runIndex)
 {
   GSPHangAnalysis *h = [[GSPHangAnalysis alloc] initWithProcess: p thresholdSeconds: 0.25];
   if (!h.hasWallSamples)
@@ -1348,11 +1361,58 @@ report_hangs(GSPTrace *t, GSPProcess *p, report_opts *o)
     }
   out([NSString stringWithFormat: @"%lu hang(s) of 250 ms or longer\n\n",
        (unsigned long)[h.hangs count]]);
+  double interval = (p.wallIntervalMicroseconds ?: 10000) / 1e6;
+  uint32_t mainTid = p.mainThread ? p.mainThread.tid : (uint32_t)p.pid;
+  NSUInteger limit = o->limit ? o->limit : 5;
   for (GSPHang *hang in h.hangs)
     {
       out([NSString stringWithFormat: @"%@ at %.3fs, %@\n", hang.severityName,
            [t relativeTime: hang.startTime], GSPFormatDuration(hang.duration)]);
+      /* Where the hang's time went: every main-thread sample inside it, not
+         one stack, which can stand for a small part of a hang.  */
+      GSPCallTree *tree = [h busyTreeForHang: hang options: GSPCallTreeTopFunctions];
+      uint64_t total = tree.totalWeight;
+      out([NSString stringWithFormat: @"  %llu main-thread sample(s) in the hang; top functions, share of the hang:\n",
+           (unsigned long long)total]);
+      NSArray *kids = [tree.root.children sortedArrayUsingComparator:
+        ^NSComparisonResult(GSPCallTreeNode *a, GSPCallTreeNode *b) {
+          if (a.selfWeight != b.selfWeight)
+            return a.selfWeight > b.selfWeight ? NSOrderedAscending : NSOrderedDescending;
+          if (a.totalWeight != b.totalWeight)
+            return a.totalWeight > b.totalWeight ? NSOrderedAscending : NSOrderedDescending;
+          return [a.name compare: b.name];
+        }];
+      out([NSString stringWithFormat: @"    %10@ %6@ %10@ %6@  %@\n", @"Self", @"", @"Total", @"", @"Symbol"]);
+      NSUInteger shown = 0;
+      for (GSPCallTreeNode *nd in kids)
+        {
+          if (shown++ >= limit)
+            break;
+          out([NSString stringWithFormat: @"    %10@ %5.1f%% %10@ %5.1f%%  %@  (%@)\n",
+               GSPFormatDuration(nd.selfWeight * interval), total ? 100.0 * nd.selfWeight / total : 0.0,
+               GSPFormatDuration(nd.totalWeight * interval), total ? 100.0 * nd.totalWeight / total : 0.0,
+               nd.name, nd.imageName ?: @"?"]);
+        }
+      if ([kids count] > limit)
+        out([NSString stringWithFormat: @"    ... %lu more (--limit n shows more)\n",
+             (unsigned long)([kids count] - limit)]);
+      /* The same samples as a call tree: from the hang's first sample to
+         half a sample period after its last, so the run-loop wait that
+         ended it stays out.  */
+      double from = floor([t relativeTime: hang.startTime] * 1e6) / 1e6;
+      double to = floor(([t relativeTime: hang.endTime] - interval / 2) * 1e6) / 1e6;
+      NSMutableString *cmd = [NSMutableString stringWithFormat: @"gstrace report %@ calltree", paste_arg(path)];
+      if (runIndex)
+        [cmd appendFormat: @" --run %lu", (unsigned long)runIndex];
+      if ([t.processes count] > 1)
+        [cmd appendFormat: @" --pid %d", p.pid];
+      [cmd appendFormat: @" --kind wall --thread %u --range %.6f-%.6f", mainTid, from, to];
+      out([NSString stringWithFormat: @"  Call tree of the hang: %@\n", cmd]);
+      NSNumber *repCount = [h evidenceForHang: hang][@"stacks"][@(hang.representativeStack)];
+      out([NSString stringWithFormat: @"  Most common single stack (%llu of %llu samples):\n",
+           [repCount unsignedLongLongValue], (unsigned long long)total]);
       out(stack_text(p, hang.representativeStack, @"    ", o->lines));
+      out(@"\n");
     }
   return 0;
 }
@@ -2095,7 +2155,7 @@ cmd_report(NSArray *args)
   if ([kind isEqual: @"top"])
     return report_calltree(t, p, &o, YES);
   if ([kind isEqual: @"hangs"])
-    return report_hangs(t, p, &o);
+    return report_hangs(t, p, &o, path, runIndex);
   if ([kind isEqual: @"allocations"])
     return report_allocations(t, p, &o);
   if ([kind isEqual: @"growth"])
