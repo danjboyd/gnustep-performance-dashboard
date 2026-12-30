@@ -33,6 +33,9 @@
 - (void) tagAt: (uint64_t)t address: (uint64_t)a classString: (uint32_t)sid;
 - (void) signpostAt: (uint64_t)t kind: (uint32_t)kind spid: (uint64_t)spid
                name: (uint32_t)nameID category: (uint32_t)catID message: (const char *)msg;
+- (void) signpostAt: (uint64_t)t kind: (uint32_t)kind spid: (uint64_t)spid
+          subsystem: (uint32_t)subsystemID name: (uint32_t)nameID
+           category: (uint32_t)catID message: (const char *)msg;
 - (void) leakSnapshot: (uint32_t)ordinal at: (uint64_t)t leaks: (NSArray *)leaks; /* @[@[addr,size,stack,class]] */
 - (void) ioAt: (uint64_t)time duration: (uint64_t)duration tid: (uint32_t)tid;
 - (void) stateAt: (uint64_t)t first: (uint64_t)first tid: (uint32_t)tid state: (uint32_t)state polls: (uint32_t)polls;

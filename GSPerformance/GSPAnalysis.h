@@ -376,6 +376,10 @@ NSString *GSPFormatCPUSampleSummary(double cpuSeconds, uint64_t weightTicks,
    [start,end) contribute; diagnostics describe the whole process. Arrays
    contain dictionaries with raw ns, call counts and requested rect area. */
 @interface GSPDisplayAnalysis : NSObject
+/* GNUstep NSEventType names; nil for an unknown value. No AppKit dependency. */
++ (NSString *) nameForEventType: (uint64_t)type;
+/* Latency rows retain their raw event message and add event_label, optional
+   event_name/event_type, gap_ns, mostly_gap and process-relative offset_ms. */
 @property (nonatomic, readonly) NSArray *latencies;
 @property (nonatomic, readonly) NSArray *passes;
 @property (nonatomic, readonly) NSArray *viewClasses;

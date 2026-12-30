@@ -774,7 +774,22 @@ are suppressed. The optional companion closes intervals and restores its
 recursion state even when a draw throws an Objective-C exception.
 
 The report lists worst latencies with event type, event handling and display
-time, view display calls, invalidations and requested area. Per-class totals
+time, view display calls, invalidations and requested area. Event details
+include names such as `LeftMouseUp(2)`; unknown types say `type 99`.
+Latency rows keep their raw `event={v1 type=2 ...}` fields and add the name,
+`gap_ns`, `mostly_gap` and `offset_ms`. The offset is milliseconds from this
+process's recorded start, with three decimals; `begin_ns` remains unchanged.
+Display-pass rows also carry `offset_ms`. Changing `--range` does not reset
+the time origin.
+
+`gap_ns` is latency minus event-handling and display-pass time, floored at
+zero. A row is marked `gap` only when those two activities total strictly less
+than 10% of latency and the gap is at least 50 ms. The main thread wasn't
+handling this event or painting for most of that interval: it may have been
+waiting or doing other work, so this is not proof of idle time. A legend and
+count describe the worst rows actually shown, after `--limit`.
+
+Per-class totals
 include inclusive and exclusive display time; passes show their redraw work.
 A pass's invalidations are the requests on its thread since the previous
 pass on that thread ended (or the selection start), through its own end:

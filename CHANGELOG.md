@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The Display Cycle report names GNUstep event types and adds process-relative
+  millisecond offsets. Rows dominated by time outside event handling and the
+  subsequent display pass are marked `gap` (activity below 10%, gap at least
+  50 ms), meaning waiting or other work rather than proven idle time. Existing
+  nanosecond fields and raw event types remain available.
+
 - `gstrace report hangs` breaks each hang down by all of its main-thread
   samples: the top functions (`--limit`, default 5) by self time and by
   total time, each with its self and total share of the hang (the total

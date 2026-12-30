@@ -3,6 +3,34 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+
+static const uint64_t DisplayGapMinimumNS = 50000000;
+static const uint64_t DisplayGapActivityDenominator = 10;
+
+static double
+offset_ms(GSPTime time, GSPTime origin)
+{
+  return time >= origin ? (double)(time - origin) / 1e6 : -(double)(origin - time) / 1e6;
+}
+
+static void
+event_details(NSMutableDictionary *row, NSString *message)
+{
+  row[@"event_label"] = @"unknown";
+  if (![message hasPrefix: @"v1 type="]) return;
+  const char *text = message.UTF8String + 8;
+  if (*text < '0' || *text > '9') return;
+  char *end;
+  errno = 0;
+  uint64_t type = strtoull(text, &end, 10);
+  if (errno == ERANGE || (*end && *end != ' ')) return;
+  NSString *name = [GSPDisplayAnalysis nameForEventType: type];
+  row[@"event_type"] = @(type);
+  if (name) row[@"event_name"] = name;
+  row[@"event_label"] = name ? [NSString stringWithFormat: @"%@(%llu)", name, (unsigned long long)type]
+    : [NSString stringWithFormat: @"type %llu", (unsigned long long)type];
+}
 
 typedef struct display_point
 {
@@ -62,6 +90,22 @@ add_metrics(NSMutableDictionary *row, NSData *data, uint64_t start, uint64_t end
 }
 
 @implementation GSPDisplayAnalysis
++ (NSString *) nameForEventType: (uint64_t)type
+{
+  /* Checked against AppKit/NSEvent.h by the unit suite. Keep gaps unknown. */
+  static const char *names[] = {
+    NULL, "LeftMouseDown", "LeftMouseUp", "RightMouseDown", "RightMouseUp",
+    "MouseMoved", "LeftMouseDragged", "RightMouseDragged", "MouseEntered", "MouseExited",
+    "KeyDown", "KeyUp", "FlagsChanged", "AppKitDefined", "SystemDefined", "ApplicationDefined",
+    "Periodic", "CursorUpdate", "Rotate", "BeginGesture", "EndGesture", NULL,
+    "ScrollWheel", "TabletPoint", "TabletProximity", "OtherMouseDown", "OtherMouseUp",
+    "OtherMouseDragged", NULL, "Gesture", "Magnify", "Swipe", "SmartMagnify", "QuickLook",
+    "Pressure", NULL, NULL, "DirectTouch", "ChangeMode"
+  };
+  return type < sizeof(names) / sizeof(*names) && names[type]
+    ? [NSString stringWithUTF8String: names[type]] : nil;
+}
+
 - (instancetype) initWithProcess: (GSPProcess *)process from: (GSPTime)start
                              to: (GSPTime)end threads: (NSSet *)threads
 {
@@ -142,6 +186,7 @@ add_metrics(NSMutableDictionary *row, NSData *data, uint64_t start, uint64_t end
             {
               NSMutableDictionary *row = [@{ @"begin_ns": @(post.beginTime), @"end_ns": @(post.endTime),
                 @"duration_ns": @(post.duration), @"tid": tid, @"attributed": @NO } mutableCopy];
+              row[@"offset_ms"] = @(offset_ms(post.beginTime, process.startTime));
               [passes addObject: row];
               NSMutableArray *list = passThreads[tid];
               if (!list) { list = [NSMutableArray array]; passThreads[tid] = list; }
@@ -186,6 +231,16 @@ add_metrics(NSMutableDictionary *row, NSData *data, uint64_t start, uint64_t end
       NSMutableDictionary *row = [@{ @"begin_ns": @(event.beginTime), @"end_ns": @(endTime),
         @"duration_ns": @(endTime - event.beginTime), @"event_ns": @(event.duration),
         @"display_ns": pass[@"duration_ns"], @"event": event.beginMessage ?: @"?" } mutableCopy];
+      uint64_t duration = endTime - event.beginTime, gap = duration;
+      gap = event.duration >= gap ? 0 : gap - event.duration;
+      uint64_t paint = [pass[@"duration_ns"] unsignedLongLongValue];
+      gap = paint >= gap ? 0 : gap - paint;
+      row[@"gap_ns"] = @(gap);
+      /* activity * 10 < duration, without overflow or rounding at 10%. */
+      row[@"mostly_gap"] = @(duration > 0 && gap >= DisplayGapMinimumNS
+        && duration - gap <= (duration - 1) / DisplayGapActivityDenominator);
+      row[@"offset_ms"] = @(offset_ms(event.beginTime, process.startTime));
+      event_details(row, event.beginMessage);
       add_metrics(row, points[@(mainTID)], event.beginTime, endTime);
       pass[@"attributed"] = @YES;
       [latencies addObject: row];

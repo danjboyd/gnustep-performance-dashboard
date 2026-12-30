@@ -207,7 +207,14 @@
 - (void) signpostAt: (uint64_t)t kind: (uint32_t)kind spid: (uint64_t)spid
                name: (uint32_t)nameID category: (uint32_t)catID message: (const char *)msg
 {
-  gsp_signpost_payload p = { spid, 0, catID, nameID, msg ? (uint32_t)strlen(msg) : 0 };
+  [self signpostAt: t kind: kind spid: spid subsystem: 0 name: nameID category: catID message: msg];
+}
+
+- (void) signpostAt: (uint64_t)t kind: (uint32_t)kind spid: (uint64_t)spid
+          subsystem: (uint32_t)subsystemID name: (uint32_t)nameID
+           category: (uint32_t)catID message: (const char *)msg
+{
+  gsp_signpost_payload p = { spid, subsystemID, catID, nameID, msg ? (uint32_t)strlen(msg) : 0 };
   [self record: GSP_REC_SIGNPOST aux: kind time: t tid: (uint32_t)_pid
              a: &p alen: sizeof(p) b: msg ? msg : "" blen: msg ? strlen(msg) + 1 : 1];
 }

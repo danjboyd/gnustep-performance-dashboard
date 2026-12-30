@@ -2,6 +2,7 @@
    tools-xctest (`make check` in this directory).  */
 
 #import <XCTest/XCTest.h>
+#import <AppKit/NSEvent.h>  /* enum constants only: no GUI library link */
 #import <GSPerformance/GSPerformance.h>
 #import "TraceBuilder.h"
 #import "Dashboard/PDRecordingStatus.h"
@@ -1389,6 +1390,77 @@ rethrow_probe(void)
   GSPCallTreeNode *rec = child(child(flat.root, @"main"), @"recurse");
   XCTAssertEqual(rec.selfWeight, (uint64_t)2);
   XCTAssertEqual([rec.children count], (NSUInteger)0);
+}
+
+- (void) testDisplayEventNamesMatchGNUstepEventTypes
+{
+#define CHECK_EVENT(name) XCTAssertEqualObjects([GSPDisplayAnalysis nameForEventType: NSEventType##name], @#name)
+  CHECK_EVENT(LeftMouseDown); CHECK_EVENT(LeftMouseUp); CHECK_EVENT(RightMouseDown); CHECK_EVENT(RightMouseUp);
+  CHECK_EVENT(MouseMoved); CHECK_EVENT(LeftMouseDragged); CHECK_EVENT(RightMouseDragged);
+  CHECK_EVENT(MouseEntered); CHECK_EVENT(MouseExited); CHECK_EVENT(KeyDown); CHECK_EVENT(KeyUp);
+  CHECK_EVENT(FlagsChanged); CHECK_EVENT(AppKitDefined); CHECK_EVENT(SystemDefined);
+  CHECK_EVENT(ApplicationDefined); CHECK_EVENT(Periodic); CHECK_EVENT(CursorUpdate);
+  CHECK_EVENT(Rotate); CHECK_EVENT(BeginGesture); CHECK_EVENT(EndGesture); CHECK_EVENT(ScrollWheel);
+  CHECK_EVENT(TabletPoint); CHECK_EVENT(TabletProximity); CHECK_EVENT(OtherMouseDown);
+  CHECK_EVENT(OtherMouseUp); CHECK_EVENT(OtherMouseDragged); CHECK_EVENT(Gesture); CHECK_EVENT(Magnify);
+  CHECK_EVENT(Swipe); CHECK_EVENT(SmartMagnify); CHECK_EVENT(QuickLook); CHECK_EVENT(Pressure);
+  CHECK_EVENT(DirectTouch); CHECK_EVENT(ChangeMode);
+#undef CHECK_EVENT
+  for (NSNumber *type in @[@0, @21, @28, @35, @36, @99, @(UINT64_MAX)])
+    XCTAssertNil([GSPDisplayAnalysis nameForEventType: type.unsignedLongLongValue]);
+}
+
+- (void) testDisplayReportGapAndOffsetsFromSyntheticTrace
+{
+  /* Real long-row values plus representative short and threshold controls.
+     The final case would overflow a naive activity * 10 comparison. */
+  const uint64_t cases[][4] = {
+    {2654906657, 17765, 1285, 2}, {417000000, 17000, 640000, 2},
+    {179000000, 16000, 600000, 2}, {100000000, 77000000, 1000000, 1},
+    {33000000, 10000, 3000000, 13}, {32000000, 16000, 600000, 12},
+    {100000000, 9000000, 1000000, 2}, {100000000, 8999999, 1000000, 2},
+    {50000000, 0, 0, 99}, {49999999, 0, 0, 99}, {0, 0, 0, 99},
+    {8000000000000000000ull, 7000000000000000000ull, 0, 2}
+  };
+  TraceBuilder *b = [[TraceBuilder alloc] initWithPID: 4242];
+  [b thread: 4242 name: "main" main: YES at: b.start];
+  [b string: 1 value: "gsperf.display"]; [b string: 2 value: "event-handling"];
+  [b string: 3 value: "display-pass"]; [b string: 4 value: "sendEvent"];
+  [b string: 5 value: "displayIfNeeded"];
+  uint64_t begin = b.start + 123456789, finalEnd = begin;
+  NSMutableArray *begins = [NSMutableArray array];
+  for (NSUInteger i = 0; i < sizeof(cases) / sizeof(*cases); i++)
+    {
+      [begins addObject: @(begin)];
+      uint64_t eventEnd = begin + cases[i][1], passEnd = begin + cases[i][0];
+      NSString *message = [NSString stringWithFormat: @"v1 type=%llu", (unsigned long long)cases[i][3]];
+      [b signpostAt: begin kind: GSP_SIGNPOST_BEGIN spid: i*2+1 subsystem: 1 name: 4 category: 2 message: message.UTF8String];
+      [b signpostAt: eventEnd kind: GSP_SIGNPOST_END spid: i*2+1 subsystem: 1 name: 4 category: 2 message: ""];
+      [b signpostAt: passEnd-cases[i][2] kind: GSP_SIGNPOST_BEGIN spid: i*2+2 subsystem: 1 name: 5 category: 3 message: ""];
+      [b signpostAt: passEnd kind: GSP_SIGNPOST_END spid: i*2+2 subsystem: 1 name: 5 category: 3 message: ""];
+      finalEnd = passEnd; begin = passEnd + 1000000;
+    }
+  [b end: finalEnd + 1];
+  GSPTrace *trace = [self traceFrom: b name: @"display-report-details" instruments: nil];
+  GSPProcess *process = trace.targetProcess;
+  GSPDisplayAnalysis *analysis = [[GSPDisplayAnalysis alloc] initWithProcess: process from: 0 to: 0 threads: nil];
+  XCTAssertEqual(analysis.latencies.count, sizeof(cases) / sizeof(*cases));
+  NSMutableDictionary *rows = [NSMutableDictionary dictionary];
+  for (NSDictionary *row in analysis.latencies) rows[row[@"begin_ns"]] = row;
+  for (NSUInteger i = 0; i < begins.count; i++)
+    {
+      NSDictionary *row = rows[begins[i]];
+      uint64_t gap = cases[i][0] - cases[i][1] - cases[i][2];
+      BOOL expected = gap >= 50000000 && (long double)cases[i][1] + cases[i][2] < (long double)cases[i][0] / 10;
+      XCTAssertEqualObjects(row[@"gap_ns"], @(gap));
+      XCTAssertEqual([row[@"mostly_gap"] boolValue], expected);
+      XCTAssertEqualObjects(row[@"event_type"], @(cases[i][3]));
+      XCTAssertEqualWithAccuracy([row[@"offset_ms"] doubleValue],
+        (double)([begins[i] unsignedLongLongValue] - process.startTime) / 1e6, .0001);
+    }
+  XCTAssertEqualObjects(rows[begins[0]][@"event_label"], @"LeftMouseUp(2)");
+  XCTAssertEqualObjects(rows[begins[8]][@"event_label"], @"type 99");
+  XCTAssertEqualObjects(rows[begins[0]][@"event"], @"v1 type=2");
 }
 
 - (void) testDisplayAnalysisCorrelatesEventsAndSeparatesNestedViewWork

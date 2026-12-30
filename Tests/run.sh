@@ -231,6 +231,12 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
 fi
 
 echo "== Symbol coverage CLI scenarios"
+if python3 "$ROOT/Tests/display-report-checks.py" >"$OUT/display-report.log" 2>&1; then
+  pass "display report: names, gap thresholds, process offsets and additive fields"
+else
+  cat "$OUT/display-report.log"
+  fail "display report semantics"
+fi
 if python3 "$ROOT/Tests/symbol-summary-checks.py" >"$OUT/symbol-summary.log" 2>&1; then
   pass "symbol coverage: allocation-only, CPU-weighted, embedding and CSV scenarios"
 else

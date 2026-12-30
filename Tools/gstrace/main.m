@@ -1786,13 +1786,21 @@ report_display(GSPTrace *trace, GSPProcess *process, report_opts *options)
   if (!analysis.eventHookObserved)
     out(@"unattributed: no event-dispatch hook in this run (no main-thread sendEvent: recorded, as in a headless display loop), so every main-thread pass is unattributed and event_to_paint is empty\n");
   out(@"\nWorst event-to-paint latencies (ns; view display calls are a draw-work proxy):\n");
+  out(@"gap: the main thread wasn't handling this event or painting for most of this interval (waiting, or other work); activity <10% and gap >=50 ms.\n");
   NSUInteger limit = options->limit ?: NSUIntegerMax;
+  NSUInteger gapRows = 0;
   for (NSDictionary *row in analysis.latencies)
     {
       if (!limit--) break;
-      out([NSString stringWithFormat: @"latency begin_ns=%@ duration_ns=%@ event_ns=%@ display_ns=%@ view_display_calls=%@ invalidations=%@ requested_area=%@ event={%@}\n",
-        row[@"begin_ns"], row[@"duration_ns"], row[@"event_ns"], row[@"display_ns"], row[@"view_display_calls"], row[@"invalidations"], row[@"requested_area"], row[@"event"]]);
+      BOOL gap = [row[@"mostly_gap"] boolValue];
+      gapRows += gap;
+      NSString *event = row[@"event_name"] ? [row[@"event"] stringByAppendingFormat: @" name=%@", row[@"event_name"]] : row[@"event"];
+      out([NSString stringWithFormat: @"latency begin_ns=%@ duration_ns=%@ event_ns=%@ display_ns=%@ view_display_calls=%@ invalidations=%@ requested_area=%@ event={%@} gap_ns=%@ mostly_gap=%u offset_ms=%.3f\n",
+        row[@"begin_ns"], row[@"duration_ns"], row[@"event_ns"], row[@"display_ns"], row[@"view_display_calls"], row[@"invalidations"], row[@"requested_area"], event,
+        row[@"gap_ns"], gap ? 1u : 0u, [row[@"offset_ms"] doubleValue]]);
+      out([NSString stringWithFormat: @"  event=%@%@\n", row[@"event_label"], gap ? @" gap" : @""]);
     }
+  out([NSString stringWithFormat: @"%lu of the worst rows are mostly gap\n", (unsigned long)gapRows]);
   out(@"\nView classes (all selected threads, ordered by exclusive display time):\n");
   limit = options->limit ?: NSUIntegerMax;
   for (NSDictionary *row in analysis.viewClasses)
@@ -1807,8 +1815,8 @@ report_display(GSPTrace *trace, GSPProcess *process, report_opts *options)
   for (NSDictionary *row in analysis.passes)
     {
       if (!limit--) break;
-      out([NSString stringWithFormat: @"pass begin_ns=%@ duration_ns=%@ tid=%@ attributed=%@ view_display_calls=%@ invalidations=%@ requested_area=%@\n",
-        row[@"begin_ns"], row[@"duration_ns"], row[@"tid"], row[@"attributed"], row[@"view_display_calls"], row[@"invalidations"], row[@"requested_area"]]);
+      out([NSString stringWithFormat: @"pass begin_ns=%@ duration_ns=%@ tid=%@ attributed=%@ view_display_calls=%@ invalidations=%@ requested_area=%@ offset_ms=%.3f\n",
+        row[@"begin_ns"], row[@"duration_ns"], row[@"tid"], row[@"attributed"], row[@"view_display_calls"], row[@"invalidations"], row[@"requested_area"], [row[@"offset_ms"] doubleValue]]);
     }
   return 0;
 }
