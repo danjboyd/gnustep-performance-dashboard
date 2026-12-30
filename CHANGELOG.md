@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `gstrace info` and `report --symbol-summary` give one local-symbol lookup
+  hint per unresolved module, based on its recorded image identity. Missing
+  names alone are not diagnosed as stripping or JIT code; existing frame
+  labels, coverage counts and export formats are unchanged.
+
 ## 0.1.18
 
 - Carries v0.1.17's bundled updater, which matches gnustep-packager

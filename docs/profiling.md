@@ -326,6 +326,17 @@ primary denominator. Unused stack definitions and transparent agent frames
 are excluded. The summary is process-wide, even when requested alongside a
 filtered report with `gstrace report TRACE allocations --symbol-summary`.
 
+Each unresolved module has one `hint:` line. A missing recorded build ID means
+local image identity is unverified; keep the exact original binary and its
+debug symbols. With a recorded ID, obtain matching symbols from the library's
+producer, your distribution's debug-symbol package or a debuginfod server you
+trust, and put them in `/usr/lib/debug` or a `GSP_DEBUG_ROOTS` directory. PD
+does not download them. Invalid or ambiguous identities require a clean capture
+and matching image first. Frames outside recorded images may be generated/JIT
+code or missing image metadata; a library debug-symbol package may not help.
+The hints describe the available evidence, not a definitive diagnosis that a
+binary was stripped or that an address belongs to JIT code.
+
 For traces with CPU samples, a separate CPU-sample-weighted line counts those
 frame entries using each sample's overrun weight (zero means one); wall samples
 are excluded. It is omitted for Allocations-only traces. CSV export and normal

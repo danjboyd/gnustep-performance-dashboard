@@ -858,6 +858,8 @@ report_symbols(GSPProcess *process)
           [[row objectForKey: @"frames"] unsignedLongLongValue],
           row[@"buildID"] ? [NSString stringWithFormat: @" [build-id %@]", row[@"buildID"]]
             : [NSString stringWithFormat: @" [identity %@]", row[@"identityStatus"]]]);
+        if (row[@"symbolHint"])
+          out([NSString stringWithFormat: @"      hint: %@\n", row[@"symbolHint"]]);
       }
   /* Frames a packaged table of unexported functions named (counted as
      resolved above), by module and the source version it was built from.  */
