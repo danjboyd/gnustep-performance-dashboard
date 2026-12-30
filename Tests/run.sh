@@ -382,7 +382,8 @@ fi
 record() {   # record <name> <args...>
   name=$1; shift
   rm -rf "$OUT/$name.gstrace"
-  "$GSTRACE" record --output "$OUT/$name.gstrace" "$@" >"$OUT/$name.log" 2>&1
+  # 9>&-: a daemon a recording starts must not inherit the timing lock.
+  "$GSTRACE" record --output "$OUT/$name.gstrace" "$@" >"$OUT/$name.log" 2>&1 9>&-
 }
 
 if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
@@ -738,12 +739,26 @@ check "an unknown --group-by is a usage error" "[ $? = 2 ]"
 # sequential run sets leave about +5%.
 cc -O2 -I"$ROOT/Runtime/include" "$ROOT/Tests/fixtures/drift.c" -o "$OUT/drift" \
   -L"$ROOT/Runtime/obj" -lgsperf -Wl,-rpath,"$ROOT/Runtime/obj" || exit 1
+# The timing checks below refuse to time beside another recording: a drift
+# check once failed because a QA recording ran on the same host in the same
+# minute.  They take a host-wide lock (another suite timing at once holds
+# it) and look for other recordings before and after (timing-host-lock.py);
+# found before, the checks are skipped, never passed; found after, they fail.
+check "timing-host-lock.py reports a recording outside the suite's process tree only" \
+  "python3 '$ROOT/Tests/timing-host-lock-checks.py' >'$OUT/timing-host-lock.log' 2>&1"
+TIMING_LOCK=${PD_TIMING_LOCK:-/tmp/gsperf-timing.lock}
+timing_busy=
+if ! { exec 9>>"$TIMING_LOCK" && flock -n 9; } 2>/dev/null; then
+  timing_busy="another timing suite holds $TIMING_LOCK"
+elif ! others=$(python3 "$ROOT/Tests/timing-host-lock.py" --exclude-tree $$); then
+  timing_busy="another recording runs on this host: $(echo "$others" | head -3 | tr '\n' ';')"
+fi
 bench_drift() {   # bench_drift <name> <bench options...> -- <before> --vs <after>
   bench_name=$1; shift
   rm -f "$OUT/drift-$bench_name.count"
   "$GSTRACE" bench --pairs 5 --warmup 0 --force --output "$OUT/bench-$bench_name" \
     --instrument points-of-interest --kind signposts --env DRIFT_FILE="$OUT/drift-$bench_name.count" "$@" \
-    >"$OUT/bench-$bench_name.txt" 2>"$OUT/bench-$bench_name.err"
+    >"$OUT/bench-$bench_name.txt" 2>"$OUT/bench-$bench_name.err" 9>&-
 }
 work_pct() { grep 'drift / PointsOfInterest / Work' "$1" | grep -o -E -- '-?[0-9.]+%' | tail -1 | tr -d '%'; }
 # The drift checks use 20 Work intervals per run, not the default 3.
@@ -775,16 +790,18 @@ work_spread() {
          if (m > 0 && d >= 0) printf "%.2f\n", 100 * d / m; exit }' "$1"
 }
 spread=$(work_spread "$OUT/bench-abba.txt")
-noisy_host() { awk -v s="${spread:-x}" 'BEGIN { exit !(s + 0 == s && s > 1.1) }'; }
+noisy_host() { [ -n "$timing_busy" ] || awk -v s="${spread:-x}" 'BEGIN { exit !(s + 0 == s && s > 1.1) }'; }
+# noise_note: why a timing check was skipped.
+noise_note() { if [ -n "$timing_busy" ]; then echo "$timing_busy"; else echo "noisy host: the null bench spread ${spread}% of its median; limit 1.1%"; fi; }
 if noisy_host; then
-  skip "bench --order abba: a steady 1%/run drift cancels (noisy host: the null bench spread ${spread}% of its median; limit 1.1%)"
+  skip "bench --order abba: a steady 1%/run drift cancels ($(noise_note))"
 else
   check "bench --order abba: a steady 1%/run drift cancels (paired change within 0.4%)" \
     "grep -q '^Paired comparison' '$OUT/bench-abba.txt' && awk -v p=\$(work_pct '$OUT/bench-abba.txt') 'BEGIN { exit !(p > -0.4 && p < 0.4) }'"
 fi
 bench_drift alternate --order alternate --env DRIFT_INTERVALS=20 -- "$OUT/drift" --vs "$OUT/drift"
 if noisy_host; then
-  skip "bench --order alternate: the same drift leaves about +1% (noisy host: the null bench spread ${spread}% of its median; limit 1.1%)"
+  skip "bench --order alternate: the same drift leaves about +1% ($(noise_note))"
 else
   check "bench --order alternate: the same drift leaves about +1%" \
     "awk -v p=\$(work_pct '$OUT/bench-alternate.txt') 'BEGIN { exit !(p > 0.6 && p < 1.4) }'"
@@ -795,9 +812,9 @@ for side in before after; do
     --env DRIFT_FILE="$OUT/drift-seq.count" --env DRIFT_INTERVALS=20 --launch "$OUT/drift"
 done
 "$GSTRACE" diff "$OUT/drift-seq-before.gstrace" "$OUT/drift-seq-after.gstrace" --kind signposts \
-  >"$OUT/drift-seq.txt" 2>/dev/null
+  >"$OUT/drift-seq.txt" 2>/dev/null 9>&-
 if noisy_host; then
-  skip "two sequential run sets show the drift, about +5% (noisy host: the null bench spread ${spread}% of its median; limit 1.1%)"
+  skip "two sequential run sets show the drift, about +5% ($(noise_note))"
 else
   check "two sequential run sets show the drift, about +5%" \
     "awk -v p=\$(work_pct '$OUT/drift-seq.txt') 'BEGIN { exit !(p > 4 && p < 6) }'"
@@ -833,7 +850,9 @@ sys.exit(0 if ok else 1)
 # failures the null bench let through (null spreads 0.98% here, beside 3 busy
 # loops, and 0.96% on a second host) had planted spreads of 1.22% and 1.45%.
 moved=$(work_pct "$OUT/bench-abba.txt")
-if awk -v s="${spread:-x}" -v m="${moved:-x}" 'BEGIN { exit !((s + 0 == s && s > 1.1) || (m + 0 == m && (m >= 0.4 || m <= -0.4))) }'; then
+if [ -n "$timing_busy" ]; then
+  skip "bench gates a 3% slowdown under drift ($timing_busy)"
+elif awk -v s="${spread:-x}" -v m="${moved:-x}" 'BEGIN { exit !((s + 0 == s && s > 1.1) || (m + 0 == m && (m >= 0.4 || m <= -0.4))) }'; then
   skip "bench gates a 3% slowdown under drift (noisy host: the null bench spread ${spread}% of its median and moved ${moved}%; limits 1.1% and 0.4%)"
 else
   bench_drift slow --order abba --env DRIFT_INTERVALS=20 --fail-above 2 -- "$OUT/drift" --vs /usr/bin/env DRIFT_SLOWDOWN_PERCENT=3 "$OUT/drift"
@@ -851,6 +870,12 @@ else
     fi
   fi
 fi
+if [ -z "$timing_busy" ]; then
+  others=$(python3 "$ROOT/Tests/timing-host-lock.py" --exclude-tree $$)
+  check "no other recording started on this host during the timing checks${others:+ ($(echo "$others" | head -3 | tr '\n' ';'))}" \
+    "[ -z \"\$others\" ]"
+fi
+exec 9>&-
 bench_drift rand1 --order random --seed 7 --pairs 4 -- "$OUT/drift" --vs "$OUT/drift"
 bench_drift rand2 --order random --seed 7 --pairs 4 -- "$OUT/drift" --vs "$OUT/drift"
 check "bench --order random --seed: the order is recorded and reproducible" "python3 -c '
