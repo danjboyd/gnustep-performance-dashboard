@@ -145,6 +145,15 @@ push's aarch64 stress run compares against v0.1.17 (`1d814be`) as its before
 arm. See the
 [v0.1.18 release notes](releases/v0.1.18.md) for feature scope and limitations.
 
+The v0.1.19 integration derives its product identity (0.1.19) from the package
+manifest and is planned on v0.1.18's packaging inputs. ❓ Its review-inputs
+record and the test that pins v0.1.18's record by SHA-256 are added once
+v0.1.18 is published, and the release push's aarch64 stress run will compare
+against v0.1.18 as its before arm (the commit is filled in then). Push CI also
+checks that the vendored updater equals gnustep-packager's newest release plus
+the relaunch commits it carries, and runs the update-chain checks. See the
+[v0.1.19 release notes](releases/v0.1.19.md) for feature scope and limitations.
+
 ### Debian snapshot serial
 
 From v0.1.15 the CSD builder no longer reads the live Debian archive.
