@@ -1372,9 +1372,31 @@ report_hangs(GSPTrace *t, GSPProcess *p, report_opts *o, NSString *path, NSUInte
          one stack, which can stand for a small part of a hang.  */
       GSPCallTree *tree = [h busyTreeForHang: hang options: GSPCallTreeTopFunctions];
       uint64_t total = tree.totalWeight;
-      out([NSString stringWithFormat: @"  %llu main-thread sample(s) in the hang; top functions, share of the hang:\n",
+      out([NSString stringWithFormat: @"  %llu main-thread sample(s) in the hang; share of the hang by function:\n",
            (unsigned long long)total]);
-      NSArray *kids = [tree.root.children sortedArrayUsingComparator:
+      void (^table)(NSString *, NSArray *, NSString *) = ^(NSString *title, NSArray *rows, NSString *none) {
+        out([NSString stringWithFormat: @"  Top functions %@:\n", title]);
+        if ([rows count] == 0)
+          {
+            out([NSString stringWithFormat: @"    (%@)\n", none]);
+            return;
+          }
+        out([NSString stringWithFormat: @"    %10@ %6@ %10@ %6@  %@\n", @"Self", @"", @"Total", @"", @"Symbol"]);
+        NSUInteger shown = 0;
+        for (GSPCallTreeNode *nd in rows)
+          {
+            if (shown++ >= limit)
+              break;
+            out([NSString stringWithFormat: @"    %10@ %5.1f%% %10@ %5.1f%%  %@  (%@)\n",
+                 GSPFormatDuration(nd.selfWeight * interval), total ? 100.0 * nd.selfWeight / total : 0.0,
+                 GSPFormatDuration(nd.totalWeight * interval), total ? 100.0 * nd.totalWeight / total : 0.0,
+                 nd.name, nd.imageName ?: @"?"]);
+          }
+        if ([rows count] > limit)
+          out([NSString stringWithFormat: @"    ... %lu more (--limit n shows more)\n",
+               (unsigned long)([rows count] - limit)]);
+      };
+      NSArray *bySelf = [tree.root.children sortedArrayUsingComparator:
         ^NSComparisonResult(GSPCallTreeNode *a, GSPCallTreeNode *b) {
           if (a.selfWeight != b.selfWeight)
             return a.selfWeight > b.selfWeight ? NSOrderedAscending : NSOrderedDescending;
@@ -1382,20 +1404,27 @@ report_hangs(GSPTrace *t, GSPProcess *p, report_opts *o, NSString *path, NSUInte
             return a.totalWeight > b.totalWeight ? NSOrderedAscending : NSOrderedDescending;
           return [a.name compare: b.name];
         }];
-      out([NSString stringWithFormat: @"    %10@ %6@ %10@ %6@  %@\n", @"Self", @"", @"Total", @"", @"Symbol"]);
-      NSUInteger shown = 0;
-      for (GSPCallTreeNode *nd in kids)
+      table(@"by self", bySelf, @"no samples");
+      /* A cause can be a caller with little self time (a layout pass whose
+         time is in many small leaves): rank by total too, leaving out the
+         callers every sample of the hang passes through (main, the run
+         loop), which say nothing about this hang.  */
+      NSMutableArray *byTotal = [NSMutableArray array];
+      NSUInteger common = 0;
+      for (GSPCallTreeNode *nd in tree.root.children)
         {
-          if (shown++ >= limit)
-            break;
-          out([NSString stringWithFormat: @"    %10@ %5.1f%% %10@ %5.1f%%  %@  (%@)\n",
-               GSPFormatDuration(nd.selfWeight * interval), total ? 100.0 * nd.selfWeight / total : 0.0,
-               GSPFormatDuration(nd.totalWeight * interval), total ? 100.0 * nd.totalWeight / total : 0.0,
-               nd.name, nd.imageName ?: @"?"]);
+          if (nd.totalWeight >= total)
+            common++;
+          else
+            [byTotal addObject: nd];
         }
-      if ([kids count] > limit)
-        out([NSString stringWithFormat: @"    ... %lu more (--limit n shows more)\n",
-             (unsigned long)([kids count] - limit)]);
+      [byTotal sortUsingComparator: ^NSComparisonResult(GSPCallTreeNode *a, GSPCallTreeNode *b) {
+        if (a.totalWeight != b.totalWeight)
+          return a.totalWeight > b.totalWeight ? NSOrderedAscending : NSOrderedDescending;
+        return [a.name compare: b.name];
+      }];
+      table([NSString stringWithFormat: @"by total (%lu caller(s) common to every sample left out)",
+             (unsigned long)common], byTotal, @"none: every function is in every sample");
       /* The same samples as a call tree: from the hang's first sample to
          half a sample period after its last, so the run-loop wait that
          ended it stays out.  */

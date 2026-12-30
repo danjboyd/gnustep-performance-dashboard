@@ -3716,6 +3716,14 @@ limited_map_calloc(size_t count, size_t size)
   XCTAssertEqual(child(tree.root, @"-[Worker run]").selfWeight, (uint64_t)0);
   XCTAssertEqual(child(tree.root, @"-[Worker run]").totalWeight, (uint64_t)30);
   XCTAssertNil(child(tree.root, @"poll"));
+  /* The callers every sample passes through, which the report's by-total
+     list leaves out: the run, the run loop and main, nothing else.  */
+  NSMutableSet *common = [NSMutableSet set];
+  for (GSPCallTreeNode *n in tree.root.children)
+    if (n.totalWeight == tree.totalWeight)
+      [common addObject: n.name];
+  XCTAssertEqualObjects(common, ([NSSet setWithObjects: @"-[Worker run]",
+    @"-[NSRunLoop runMode:beforeDate:]", @"main", nil]));
   /* The plain call tree of the hang also counts the wait sample at its
      end time, which is why the breakdown uses its own.  */
   XCTAssertEqual([h wallTreeForHang: hang options: 0].totalWeight, (uint64_t)31);

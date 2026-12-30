@@ -3,9 +3,12 @@
 ## Unreleased
 
 - `gstrace report hangs` breaks each hang down by all of its main-thread
-  samples: the top functions (`--limit`, default 5) with their self and
-  total share of the hang, and a `gstrace report calltree --kind wall
-  --range` command that shows the same samples as a call tree. The stack
+  samples: the top functions (`--limit`, default 5) by self time and by
+  total time, each with its self and total share of the hang (the total
+  list leaves out the callers every sample passes through, such as main
+  and the run loop, and says how many), and a `gstrace report calltree
+  --kind wall --range` command that shows the same samples as a call
+  tree. The stack
   it then shows is labelled as the most common single stack, with the
   number of the hang's samples it stands for, which can be a small part
   of the hang.

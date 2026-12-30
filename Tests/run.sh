@@ -1492,8 +1492,8 @@ if [ "${SKIP_GUI:-0}" != 1 ] && command -v Xvfb >/dev/null 2>&1; then
   check "hangapp: severe hang 2.2 s" "grep -E -q '^Severe Hang at .*, 2\\.2[0-9] s' '$OUT/hang.txt'"
   check "hangapp: hang stack shows the busy loop" "grep -q 'HangController tick:' '$OUT/hang.txt'"
   # Each hang is broken down by all of its samples, not shown as one stack.
-  check "hangapp: each hang lists its samples, top functions and most common stack" \
-    "[ \$(grep -c 'main-thread sample(s) in the hang; top functions, share of the hang:' '$OUT/hang.txt') -eq 3 ] && [ \$(grep -c '^  Most common single stack ([0-9]* of [0-9]* samples):' '$OUT/hang.txt') -eq 3 ] && grep -E -q '^ +[0-9.]+ (ms|s) +[0-9.]+% +[0-9.]+ (ms|s) +[0-9.]+%  busy  \(hangapp\)' '$OUT/hang.txt'"
+  check "hangapp: each hang lists its samples, top functions by self and by total, and most common stack" \
+    "[ \$(grep -c 'main-thread sample(s) in the hang; share of the hang by function:' '$OUT/hang.txt') -eq 3 ] && [ \$(grep -c '^  Top functions by self:' '$OUT/hang.txt') -eq 3 ] && [ \$(grep -c '^  Top functions by total ([0-9]* caller(s) common to every sample left out):' '$OUT/hang.txt') -eq 3 ] && [ \$(grep -c '^  Most common single stack ([0-9]* of [0-9]* samples):' '$OUT/hang.txt') -eq 3 ] && grep -E -q '^ +[0-9.]+ (ms|s) +[0-9.]+% +[0-9.]+ (ms|s) +[0-9.]+%  busy  \(hangapp\)' '$OUT/hang.txt'"
   # The printed call tree command holds exactly the severe hang's samples.
   hang_tree_cmd=$(sed -n 's/^  Call tree of the hang: gstrace //p' "$OUT/hang.txt" | sed -n 3p)
   severe_duration=$(sed -n 's/^Severe Hang at .*, //p' "$OUT/hang.txt")
@@ -1713,7 +1713,7 @@ else
 fi
 
 if python3 Tests/hang-breakdown-checks.py >"$OUT/hang-breakdown.log" 2>&1; then
-  pass "hangs report: each hang's functions by share of all its samples, its call tree command, its most common stack labelled"
+  pass "hangs report: each hang's functions by self and by total share of all its samples, its call tree command, its most common stack labelled"
 else
   cat "$OUT/hang-breakdown.log"
   fail "hangs report breakdown"
