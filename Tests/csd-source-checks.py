@@ -167,9 +167,9 @@ class CSDSourceChecks(unittest.TestCase):
     def verify(self):
         return source.verify_tree(self.tree, COMMIT, self.lock_sha)
 
-    def test_complete_synthetic_archive_has_16_sdk_patches_and_exact_theme_builder_fallback(self):
+    def test_complete_synthetic_archive_has_8_sdk_patches_and_exact_theme_builder_fallback(self):
         result = self.verify()
-        self.assertEqual(result['patchCount'], 16)
+        self.assertEqual(result['patchCount'], 8)
         self.assertEqual(result['gitSourceCount'], 15)
         by_name = {value['name']: value for value in self.manifest['gitSources']}
         self.assertEqual(by_name['adwaita']['revision'], self.manifest['themeSource']['revision'])
@@ -227,7 +227,7 @@ class CSDSourceChecks(unittest.TestCase):
         verifier.write_checksums(work)
         result = verifier.verify_tree(work, commit, self.lock_sha)
         self.assertEqual(result['gitSourceCount'], 15)
-        self.assertEqual(result['patchCount'], 16)
+        self.assertEqual(result['patchCount'], 8)
         self.assertEqual(result['applicationCommit'], COMMIT)
         # The compatibility CLI must delegate, not acquire any sources itself.
         wrapper = (ROOT / 'scripts/collect-csd-sources.py').read_text()

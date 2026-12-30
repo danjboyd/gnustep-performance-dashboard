@@ -121,11 +121,48 @@ Workaround: `GSPTrace` maps event streams with `mmap()` itself.
 Reading a file that another thread truncates mid-read raised
 NSMallocException ("Default zone has run out of memory") on libs-base
 before b00e5aa28 (getContentsOfFile shrinks its buffer with a realloc to 0,
-which default_realloc treated as an allocation failure); fixed on master
-since base-1_32_0 (NSZoneRealloc calls realloc directly for the default
-zone). Our SDK pin (d898f703) predates the fix. Nothing to report upstream;
-the httpish fixture no longer shares files between workers (v0.1.16
-candidate 2d).
+which default_realloc treated as an allocation failure); fixed in
+base-1_32_0 (NSZoneRealloc calls realloc directly for the default zone).
+The SDK pin d898f703 (1.31.1) predated the fix; v0.1.18 pins base-1_32_0
+(15dd3752). Nothing to report upstream; the httpish fixture no longer shares
+files between workers (v0.1.16 candidate 2d).
+
+## Lead: libs-base 1.32 crashes mapping a missing file
+
+**Status:** drafted 2026-12-21, filed for Daniel's review as AIManager
+upstream report #115, not posted:
+`upstream-issues/7-libs-base-mapped-null-error.md`, reproducer
+`mapped_null_error.m`. Reproduced on master 74ffadc62 built with GCC and
+the GNU runtime, and on base-1_32_0; base-1_31_1 returns nil.
+
+`+[NSData dataWithContentsOfMappedFile:]`, `-initWithContentsOfMappedFile:`
+and `-initWithContentsOfFile:options:NSDataReadingMappedAlways error:NULL`
+crash with SIGSEGV on a missing file (or a directory) instead of returning
+nil: `getContentsOfFile()` (`Source/NSData.m`) writes `*error` without
+checking for NULL, since 7474ed7e (2025-05-27). Found in v0.1.18's
+integration run, when the selector-name reader resolved a missing image.
+
+Workaround: `GSPMapFile()` (`GSPerformance/GSPFileMap.m`) passes a real
+error pointer on libs-base 1.32 and checks the path first on older releases.
+
+## Lead: libs-base 1.32 NSMessagePort fails under a long TMPDIR
+
+**Status:** drafted 2026-12-22, not posted, and not filed for review yet
+(entry 7 is waiting for Daniel's review):
+`upstream-issues/8-libs-base-message-port-long-tmpdir.md`, reproducer
+`message_port_long_tmpdir.m`. Reproduced on master 74ffadc62 built with GCC
+and the GNU runtime, and on base-1_32_0; base-1_31_1 ignores TMPDIR.
+
+`+_portWithName:listener:` (`Source/NSMessagePort.m`) copies the socket path
+into `sun_path` with `strncpy`, cutting a longer one without an error, so
+every port after the first fails to bind. libs-base 1.32 takes
+`NSTemporaryDirectory()` from TMPDIR, so a TMPDIR longer than about 75 bytes
+(57 when not private) is enough. In the app, services registration fails at
+launch with an alert. Found when v0.1.18's CSD review run failed the GUI
+config gate, whose TMPDIR was 108 bytes.
+
+Workaround: the GUI config gate gives each case a short private TMPDIR;
+the v0.1.18 release notes list a long TMPDIR as a known limit.
 
 ## Lead: quitting under the Sombre theme recurses until the stack overflows
 

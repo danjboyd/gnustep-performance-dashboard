@@ -1,0 +1,135 @@
+{
+  "bad-alignment": {
+    "category": "malformed",
+    "files": {
+      "events-4242.bin": {
+        "bytes": 441,
+        "sha256": "1cdc65527809628ec62489e36d27229249342762a5f7dc3833de24af0a401fc7"
+      }
+    },
+    "finishedCleanly": false,
+    "methodNames": [
+      "-[CompatibilityProbe survivesUnknown]"
+    ],
+    "source": "v0.1.17 B5a compatibility fixture set (scratch, 2026-12-19)"
+  },
+  "baseline": {
+    "category": "forward",
+    "files": {
+      "events-4242.bin": {
+        "bytes": 480,
+        "sha256": "a9245fe5780fe88edc04d1ded75352450afef6981d6d373b0b825adf085b5dec"
+      }
+    },
+    "finishedCleanly": true,
+    "methodNames": [
+      "-[CompatibilityProbe survivesUnknown]"
+    ],
+    "source": "v0.1.17 B5a compatibility fixture set (scratch, 2026-12-19)"
+  },
+  "multiple-unknowns": {
+    "category": "forward",
+    "files": {
+      "events-4242.bin": {
+        "bytes": 576,
+        "sha256": "46381a0a37bbf490619926b3816fb7c02aa43c045b117afa6910e19370c89053"
+      }
+    },
+    "finishedCleanly": true,
+    "methodNames": [
+      "-[CompatibilityProbe survivesUnknown]"
+    ],
+    "source": "v0.1.17 B5a compatibility fixture set (scratch, 2026-12-19)"
+  },
+  "selector-references": {
+    "category": "forward",
+    "currentReaderNames": [
+      "-[CompatibilityProbe selectorReferenced:]"
+    ],
+    "files": {
+      "events-4242.bin": {
+        "bytes": 800,
+        "sha256": "e7cd92f18cc495563393b9fc8cad972a944aaf17b288273a5275522c3780146b"
+      },
+      "selector-names.bin": {
+        "bytes": 136,
+        "sha256": "c8012fa53bcc63b37cc52edabadba6b9a645653da604344414cf8ba8cea79444"
+      }
+    },
+    "finishedCleanly": true,
+    "methodNames": [
+      "-[CompatibilityProbe survivesUnknown]"
+    ],
+    "source": "generate-selector-references.py (v0.1.17)"
+  },
+  "truncated-envelope": {
+    "category": "malformed",
+    "files": {
+      "events-4242.bin": {
+        "bytes": 428,
+        "sha256": "2956f3a49a73d335c7ad2924c2aba7e79d2b8a8cc4732579425e202021078866"
+      }
+    },
+    "finishedCleanly": false,
+    "methodNames": [
+      "-[CompatibilityProbe survivesUnknown]"
+    ],
+    "source": "v0.1.17 B5a compatibility fixture set (scratch, 2026-12-19)"
+  },
+  "truncated-payload": {
+    "category": "malformed",
+    "files": {
+      "events-4242.bin": {
+        "bytes": 447,
+        "sha256": "0a3303d0e6314233df1f20f4f243d3f6ae5dcf7318d7ded4b1f57907349fc962"
+      }
+    },
+    "finishedCleanly": false,
+    "methodNames": [
+      "-[CompatibilityProbe survivesUnknown]"
+    ],
+    "source": "v0.1.17 B5a compatibility fixture set (scratch, 2026-12-19)"
+  },
+  "unknown-after-METHOD": {
+    "category": "forward",
+    "files": {
+      "events-4242.bin": {
+        "bytes": 512,
+        "sha256": "943d301612834bf787560ad176c620e1a1b3123bab24fc7fcc9ed4fb836b6ddb"
+      }
+    },
+    "finishedCleanly": true,
+    "methodNames": [
+      "-[CompatibilityProbe survivesUnknown]"
+    ],
+    "source": "v0.1.17 B5a compatibility fixture set (scratch, 2026-12-19)"
+  },
+  "unknown-before-definitions": {
+    "category": "forward",
+    "files": {
+      "events-4242.bin": {
+        "bytes": 512,
+        "sha256": "cb1417f9053a7f5f7f063dff3f4d765e6579c4645f86a2c0e0684857f930a648"
+      }
+    },
+    "finishedCleanly": true,
+    "methodNames": [
+      "-[CompatibilityProbe survivesUnknown]"
+    ],
+    "source": "v0.1.17 B5a compatibility fixture set (scratch, 2026-12-19)"
+  },
+  "unsupported-per-record-schema": {
+    "category": "forward",
+    "files": {
+      "events-4242.bin": {
+        "bytes": 512,
+        "sha256": "a7750ea5b4519f46b261f0b8ce38305eaba56601b7d89e64a879be138c2c4f3c"
+      }
+    },
+    "finishedCleanly": true,
+    "methodNames": [
+      "-[CompatibilityProbe survivesUnknown]"
+    ],
+    "source": "v0.1.17 B5a compatibility fixture set (scratch, 2026-12-19)"
+  }
+}

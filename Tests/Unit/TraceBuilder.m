@@ -120,6 +120,12 @@
              a: value alen: strlen(value) + 1 b: NULL blen: 0];
 }
 
+- (void) record: (uint16_t)type payload: (NSData *)payload
+{
+  [self record: type aux: 0 time: _start tid: (uint32_t)_pid
+             a: payload.bytes alen: payload.length b: NULL blen: 0];
+}
+
 - (void) name: (uint64_t)address as: (NSString *)name
 {
   gsp_method_payload p = { address };

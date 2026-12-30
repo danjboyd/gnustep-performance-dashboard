@@ -97,7 +97,7 @@ def layout_refusals(usr, work):
         shutil.copy2(tree / 'runtime/lib/libgsperf.so.0', link)
 
     def extra(tree):
-        (tree / 'runtime/libgsperf/lib/libgnustep-base.so.1.31').write_bytes(b'\x7fELF')
+        (tree / 'runtime/libgsperf/lib/libgnustep-base.so.1.32').write_bytes(b'\x7fELF')
 
     def no_resources(tree):
         (tree / 'app/PerformanceDashboard.app/Resources/libgsperf.so.0').unlink()

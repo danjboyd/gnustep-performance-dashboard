@@ -143,7 +143,7 @@ class PostPrepareChecks(unittest.TestCase):
              patch.object(core.subprocess, 'check_output', side_effect=check_output), \
              patch.object(core.subprocess, 'run', side_effect=run), patch.dict(os.environ, CSD_MODE='production'):
             result = wrapper.collect(repo, '0.1.7', Path('dist/ci/csd-review'), sdk)
-        self.assertEqual(result['gitSourceCount'], 15); self.assertEqual(result['patchCount'], 16)
+        self.assertEqual(result['gitSourceCount'], 15); self.assertEqual(result['patchCount'], 8)
         self.assertEqual(checked_tools, ['apt-get', 'dpkg-query', 'dpkg-source'])
         self.assertEqual(len(fetched), 14)  # builder source comes from local git archive
         # The review record promises the libc symbol table, so glibc's

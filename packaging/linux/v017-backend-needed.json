@@ -11,7 +11,7 @@
     "libfontconfig.so.1",
     "libfreetype.so.6",
     "libgcc_s.so.1",
-    "libgnustep-base.so.1.31",
+    "libgnustep-base.so.1.32",
     "libgnustep-gui.so.0.32",
     "libm.so.6",
     "libobjc.so.4.6"
@@ -26,7 +26,7 @@
     "libfontconfig.so.1",
     "libfreetype.so.6",
     "libgcc_s.so.1",
-    "libgnustep-base.so.1.31",
+    "libgnustep-base.so.1.32",
     "libgnustep-gui.so.0.32",
     "libm.so.6",
     "libobjc.so.4.6"

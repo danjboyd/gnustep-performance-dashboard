@@ -11,8 +11,12 @@ static const char *names[] = {
   "PAD", "STRING", "THREAD", "THREAD_END", "IMAGE", "SAMPLE", "STACK",
   "ALLOC", "FREE", "OBJC_TAG", "REFCOUNT", "SIGNPOST", "LEAK_BEGIN", "LEAK",
   "LEAK_END", "METHOD", "ZOMBIE", "DROPPED", "END", "LOG", "MARK",
-  "IO", "DIAGNOSTIC", "THREAD_STATE", "BLOCKED_SAMPLE", "THREAD_NAME"
+  "IO", "DIAGNOSTIC", "THREAD_STATE", "BLOCKED_SAMPLE", "THREAD_NAME",
+  "SELECTOR_REF", "SELECTOR_IMAGE"
 };
+
+_Static_assert(sizeof(names) / sizeof(names[0]) == GSP_REC_TYPE_COUNT,
+               "a record type without a name");
 
 static const char *
 record_name(unsigned type)

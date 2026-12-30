@@ -3,6 +3,7 @@
 #import "GSPTrace.h"
 #import "GSPStackTable.h"
 #import "GSPSourceResolver.h"
+#import "GSPFileMap.h"
 
 #include "GSPELF.h"
 #include "Runtime/gsp_build_id.h"
@@ -554,7 +555,7 @@ file_stamp(NSString *path)
       if ([path isAbsolutePath]
           && [[NSFileManager defaultManager] fileExistsAtPath: path isDirectory: &isDir]
           && !isDir)
-        data = [NSData dataWithContentsOfMappedFile: path];
+        data = GSPMapFile(path, NULL);
       GSPELFFile *file = [GSPELFFile new];
       BOOL parsed = data && [file loadData: data];
       if ([expected length] && (!parsed || file->isPE || ![file->buildID isEqual: expected]))
@@ -815,7 +816,7 @@ static char *(*cxa_demangle)(const char *, char *, size_t *, int *);
       if ([cached[@"stamp"] isEqual: stamp])
         return cached[@"id"] == [NSNull null] ? nil : cached[@"id"];
       GSPELFFile *file = [GSPELFFile new];
-      NSData *data = [NSData dataWithContentsOfMappedFile: path];
+      NSData *data = GSPMapFile(path, NULL);
       NSData *identifier = data && [file loadData: data] && !file->isPE ? file->buildID : nil;
       /* Do not cache a read raced by replacement or modification. */
       if (![stamp isEqual: file_stamp(path)]) return nil;
@@ -845,10 +846,14 @@ static char *(*cxa_demangle)(const char *, char *, size_t *, int *);
       _sourceUnavailableReported = [NSMutableSet set];
       _sourceQueue = [NSOperationQueue new];
       _sourceQueue.maxConcurrentOperationCount = 2;
+      /* A process without a stream (a synthetic one) has no embedded
+         symbols; asking for a nil path makes libs-base 1.31 log
+         "Open ((null)) attempt failed".  */
       NSString *dir = [process.streamPath stringByDeletingLastPathComponent];
       NSString *embedded = [dir stringByAppendingPathComponent:
         [NSString stringWithFormat: @"symbols-%d.plist", process.pid]];
-      NSDictionary *saved = [NSDictionary dictionaryWithContentsOfFile: embedded];
+      NSDictionary *saved = embedded
+        ? [NSDictionary dictionaryWithContentsOfFile: embedded] : nil;
       if ([saved[@"FormatVersion"] isEqual: @2]
           && [saved[@"Symbols"] isKindOfClass: [NSDictionary class]]
           && [saved[@"Images"] isKindOfClass: [NSArray class]])

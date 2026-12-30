@@ -29,7 +29,15 @@ Receipts carry no account names, tokens, scopes or absolute paths: `gh auth
 status` is kept only as the configured account count, frozen hashes are
 keyed by their path within the source tree or the preparation directory,
 and every path in a command line, output or error is written relative to
-its root (<source>, <feed>, <prep>, <evidence>, <home>).  In step 5 the
+its root (<source>, <feed>, <prep>, <evidence>, <home>).  GitHub API
+output is trimmed before it is written: a release keeps its id, name, tag,
+URL, draft and prerelease flags, publication time, body hash and each
+asset's id, name, size, digest and download URL; a workflow run keeps its
+id, name, head_sha, html_url, status and conclusion.  Owner, author and uploader
+objects never reach a receipt, and any receipt that would carry a key
+naming a login or an email address is refused before it is written (the
+step then fails).  A failed command keeps its error: output it cannot trim
+that would carry such keys is written as its size and hash.  In step 5 the
 Pages receipt and the live feed gate are independent: the gate runs even if
 writing the Pages receipt fails, and the step then fails naming both.
 
@@ -85,6 +93,61 @@ def authentication_summary(text):
     return 'Authentication status checked; configured account count: ' + str(count)
 
 
+ACCOUNT_KEY = re.compile(r'login|e-?mail', re.IGNORECASE)
+ACCOUNT_KEY_TEXT = re.compile(r'"[^"]*(?:login|e-?mail)[^"]*"\s*:', re.IGNORECASE)
+
+
+def account_keys(value, where='$'):
+    """Paths of keys naming a login or an email address, also inside JSON text."""
+    found = []
+    if isinstance(value, dict):
+        for k, v in value.items():
+            here = '%s.%s' % (where, k)
+            if ACCOUNT_KEY.search(str(k)):
+                found.append(here)
+            found += account_keys(v, here)
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            found += account_keys(v, '%s[%d]' % (where, i))
+    elif isinstance(value, str):
+        parsed = None
+        if value.lstrip()[:1] in ('{', '['):
+            try:
+                parsed = json.loads(value)
+            except ValueError:
+                pass
+        if parsed is not None:
+            found += account_keys(parsed, where)
+        elif ACCOUNT_KEY_TEXT.search(value):
+            # Truncated JSON, or a JSON fragment inside other text.
+            found.append(where)
+    return found
+
+
+def withheld(text):
+    """Command output that would carry account fields, kept as size and hash."""
+    data = text.encode()
+    return 'withheld (account fields): %d bytes, sha256 %s' % (len(data), hashlib.sha256(data).hexdigest())
+
+
+def trim_release(text):
+    """A release as the receipts need it: no author or uploader objects."""
+    r = json.loads(text)
+    keep = {k: r.get(k) for k in ('id', 'name', 'tag_name', 'html_url', 'draft', 'prerelease', 'published_at')}
+    keep['bodySHA256'] = hashlib.sha256((r.get('body') or '').encode()).hexdigest()
+    keep['assets'] = [{k: a.get(k) for k in ('id', 'name', 'size', 'digest', 'browser_download_url')}
+                      for a in r.get('assets', [])]
+    return json.dumps(keep, indent=2)
+
+
+def trim_runs(text):
+    """Workflow runs as the receipts need them: no actor or head-commit author."""
+    r = json.loads(text)
+    return json.dumps({'workflow_runs': [{k: w.get(k) for k in ('id', 'name', 'head_sha', 'html_url', 'status',
+                                                                 'conclusion')}
+                                         for w in r.get('workflow_runs', [])]}, indent=2)
+
+
 def refs(text):
     return dict((line.split()[1], line.split()[0]) for line in text.splitlines() if line.strip())
 
@@ -128,8 +191,11 @@ class Run:
         return receipt
 
     def write(self, name, obj):
+        obj = self.scrub(obj)
+        found = account_keys(obj)
+        require(not found, 'Receipt %s refused: account fields %s' % (name, ', '.join(found[:5])))
         with (self.evidence / name).open('x') as f:
-            json.dump(self.scrub(obj), f, indent=2)
+            json.dump(obj, f, indent=2)
             f.write('\n')
             f.flush()
             os.fsync(f.fileno())
@@ -143,22 +209,39 @@ class Run:
         os.replace(tmp, self.ledger)
 
     # Commands -------------------------------------------------------------
-    def run(self, args, cwd=None, expected=0, env=None, auth=False):
+    def run(self, args, cwd=None, expected=0, env=None, auth=False, keep=None):
         self.counter += 1
         argv = [str(a) for a in args]
         r = subprocess.run(argv, cwd=str(cwd or self.source), env=env, capture_output=True,
                            text=True, timeout=1800)
         out, err = r.stdout, r.stderr
+        written, failed = out, r.returncode != expected
         if auth:
             out, err = authentication_summary(out + '\n' + err), ''
+            written = out
+        elif keep is not None and not failed:
+            written = keep(out)
+        elif failed:
+            # A failed command keeps its error: output that cannot be trimmed
+            # and would carry account fields is written as size and hash, so
+            # the step fails on the command, not on a refused receipt.
+            if keep is not None:
+                try:
+                    written = keep(out)
+                except (ValueError, TypeError, AttributeError, KeyError):
+                    pass
+            if account_keys(written):
+                written = withheld(out)
+            if account_keys(err):
+                err = withheld(err)
         self.write('step%d-command%02d.json' % (self.step, self.counter),
-                   dict(argv=argv, time=now(), returncode=r.returncode, stdout=out, stderr=err))
+                   dict(argv=argv, time=now(), returncode=r.returncode, stdout=written, stderr=err))
         require(r.returncode == expected,
                 'Command %d failed: exit %d: %s' % (self.counter, r.returncode, self.scrub(err[-2000:])))
         return out
 
-    def api(self, path):
-        return json.loads(self.run(['gh', 'api', 'repos/%s/%s' % (self.plan['repo'], path)]))
+    def api(self, path, keep):
+        return json.loads(self.run(['gh', 'api', 'repos/%s/%s' % (self.plan['repo'], path)], keep=keep))
 
     def verifier(self, phase):
         p = self.plan
@@ -252,8 +335,8 @@ class Run:
         self.run(['gh', 'release', 'create', 'v' + p['version'], '--repo', p['repo'], '--verify-tag', '--title', title,
                   '--notes-file', self.prep / p.get('notes', 'body.md'), '--latest', '--draft=false',
                   '--prerelease=false'] + [self.prep / 'assets' / n for n in inv['files']])
-        release = self.api('releases/tags/v' + p['version'])
-        latest = self.api('releases/latest')
+        release = self.api('releases/tags/v' + p['version'], trim_release)
+        latest = self.api('releases/latest', trim_release)
         require(release['id'] == latest['id'] and not release['draft'] and not release['prerelease']
                 and release['tag_name'] == 'v' + p['version'] and release['name'] == title, 'Release metadata mismatch')
         require(hashlib.sha256(release['body'].encode()).hexdigest() == p['bodySHA256'], 'Release body mismatch')
@@ -297,7 +380,7 @@ class Run:
                                     'databaseId,workflowName,status,conclusion,headSha,url']))
         if not runs:
             runs = [dict(databaseId=r['id'], workflowName=r['name'], headSha=r['head_sha'], url=r['html_url'])
-                    for r in self.api('actions/runs?per_page=30')['workflow_runs'] if r['head_sha'] == new]
+                    for r in self.api('actions/runs?per_page=30', trim_runs)['workflow_runs'] if r['head_sha'] == new]
         matches = [r for r in runs if r['headSha'] == new and 'pages' in r['workflowName'].lower()]
         require(len(matches) == 1, 'Missing or ambiguous Pages deployment')
         rid = matches[0]['databaseId']

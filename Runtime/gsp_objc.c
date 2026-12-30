@@ -342,10 +342,17 @@ typedef struct selector_image
   uintptr_t bias, phdr, selectors_lo, selectors_hi;
   uint8_t build_id[GSP_IMAGE_BUILD_ID_MAX];
   size_t build_id_size;
-  uint64_t no_id_epoch, withheld;
+  uint64_t no_id_epoch, withheld, no_build_id;
   enum gsp_selector_table_status status;
+  /* The SELECTOR_IMAGE record this image's SELECTOR_REFs name.  */
+  uint64_t handle, load_generation;
+  gsp_selector_span spans[GSP_SELECTOR_SPANS_MAX];
+  uint32_t span_count;
+  bool defined;
   char path[1024];
 } selector_image;
+
+static uint64_t next_selector_image_handle;
 
 typedef gsp_objc_image_range image_range;
 static selector_image *selector_images;
@@ -400,6 +407,18 @@ selector_image_for(const struct dl_phdr_info *info)
     return NULL;
   im->bias = info->dlpi_addr;
   im->phdr = (uintptr_t)info->dlpi_phdr;
+  im->handle = ++next_selector_image_handle;
+  im->load_generation = info->dlpi_adds;
+  for (unsigned j = 0; j < info->dlpi_phnum; j++)
+    {
+      const ElfW(Phdr) *load = &info->dlpi_phdr[j];
+      if (load->p_type != PT_LOAD)
+        continue;
+      if (im->span_count == GSP_SELECTOR_SPANS_MAX)
+        { im->span_count = 0; break; }   /* never a partial layout */
+      im->spans[im->span_count++] = (gsp_selector_span){
+        load->p_vaddr, load->p_memsz, load->p_flags, 0 };
+    }
   im->build_id_size = identifier_size;
   im->no_id_epoch = no_id_epoch;
   if (identifier_size) memcpy(im->build_id, identifier, identifier_size);
@@ -540,14 +559,58 @@ image_name(char *dest, const char *source, size_t capacity, bool allow_heap)
   return copy_name(dest, source, limit);
 }
 
+/* The image's SELECTOR_IMAGE record, once, before its first reference.  */
+static void
+define_selector_image(selector_image *im)
+{
+  if (im->defined)
+    return;
+  struct
+  {
+    gsp_selector_image_payload head;
+    gsp_selector_span spans[GSP_SELECTOR_SPANS_MAX];
+  } d;
+  memset(&d, 0, sizeof(d));
+  d.head.schema = GSP_SELECTOR_SCHEMA;
+  d.head.payload_bytes = (uint32_t)(sizeof(d.head) + im->span_count * sizeof(gsp_selector_span));
+  d.head.image = im->handle;
+  d.head.load_generation = im->load_generation;
+  d.head.load_bias = im->bias;
+  d.head.selectors_vaddr = im->selectors_lo - im->bias;
+  d.head.selectors_bytes = im->selectors_hi - im->selectors_lo;
+#if defined(__x86_64__)
+  d.head.machine = 62;    /* EM_X86_64 */
+#elif defined(__aarch64__)
+  d.head.machine = 183;   /* EM_AARCH64 */
+#endif
+  d.head.build_id_length = (uint16_t)im->build_id_size;
+  d.head.span_count = im->span_count;
+  memcpy(d.head.build_id, im->build_id, im->build_id_size);
+  memcpy(d.spans, im->spans, im->span_count * sizeof(gsp_selector_span));
+  gsp_writer_emit(GSP_REC_SELECTOR_IMAGE, 0, gsp_now(), 0, &d, d.head.payload_bytes,
+                  NULL, 0);
+  im->defined = true;
+}
+
+/* A compiled method is named by its selector entry's place in its image,
+   never by asking the runtime: libobjc2's sel_getName reads its selector
+   vector after unlocking it, and a dump racing the vector's growth could
+   fault (B5).  The entry must be an aligned slot of the image's compiler
+   __objc_selectors table; the recorder reads the name from the image file.  */
 static bool
-compiled_selector_name(void *selector, void *imp, char *name, size_t capacity)
+emit_selector_reference(char prefix, const char *cname, void *selector, void *imp)
 {
   const image_range *range = image_range_of((uintptr_t)selector, 16);
   selector_image *im = range ? range->image : NULL;
-  if (im && im->status == GSP_SELECTOR_UNAVAILABLE)
+  if (im && (im->status == GSP_SELECTOR_UNAVAILABLE
+             || (im->status == GSP_SELECTOR_FOUND
+                 && (!im->build_id_size || !im->span_count))))
     {
-      if (mark_dumped((uint64_t)(uintptr_t)imp)) im->withheld++;
+      if (mark_dumped((uint64_t)(uintptr_t)imp))
+        {
+          if (im->status == GSP_SELECTOR_UNAVAILABLE) im->withheld++;
+          else im->no_build_id++;
+        }
       return false;
     }
   uintptr_t p = (uintptr_t)selector;
@@ -555,18 +618,20 @@ compiled_selector_name(void *selector, void *imp, char *name, size_t capacity)
       || p < im->selectors_lo || p >= im->selectors_hi
       || im->selectors_hi - p < 16 || (p - im->selectors_lo) % 16)
     return false;
-  /* The loader registers this compiler entry before exposing its class;
-     membership, not a plausible pair of arbitrary words, permits this read. */
-  struct { uintptr_t index; const char *types; } registered;
-  if (!copy_self(&registered, selector, sizeof(registered)))
-    return false;
-  /* libobjc2 reserves its first 65536 slots and its lookup takes uint32_t. */
-  if (registered.index < 65536 || registered.index > UINT32_MAX)
-    return false;
-  if (registered.types && !image_name(NULL, registered.types, 1024, false))
-    return false;
-  const char *source = p_sel_getName(&registered);
-  return source && image_name(name, source, capacity, true) && name[0];
+  if (!mark_dumped((uint64_t)(uintptr_t)imp))
+    return true;
+  define_selector_image(im);
+  gsp_selector_ref_payload r;
+  memset(&r, 0, sizeof(r));
+  r.schema = GSP_SELECTOR_SCHEMA;
+  r.payload_bytes = sizeof(r);
+  r.imp = (uint64_t)(uintptr_t)imp;
+  r.image = im->handle;
+  r.selector_offset = p - im->bias;
+  r.class_name = cname ? gsp_intern_string(cname) : 0;
+  r.prefix = (uint8_t)prefix;
+  gsp_writer_emit(GSP_REC_SELECTOR_REF, 0, gsp_now(), 0, &r, sizeof(r), NULL, 0);
+  return true;
 }
 
 static void
@@ -655,11 +720,8 @@ dump_class_objc2(Class cls, char prefix)
             continue;
           if (was_dumped((uint64_t)(uintptr_t)method.imp))
             continue;
-          char selector_name[768];
-          if (!compiled_selector_name(method.selector, method.imp,
-                                      selector_name, sizeof(selector_name)))
-            { rejected = true; continue; }
-          emit_named_method(prefix, cname, method.imp, selector_name);
+          if (!emit_selector_reference(prefix, cname, method.selector, method.imp))
+            rejected = true;
         }
       list = h.next;
     }
@@ -807,6 +869,17 @@ gsp_objc_emit_stats(void)
         if (n > 0)
           gsp_writer_emit(GSP_REC_DIAGNOSTIC, GSP_DIAGNOSTIC_METHOD_DUMP_PARTIAL,
             gsp_now(), 0, unavailable, strnlen(unavailable, sizeof(unavailable) - 1) + 1, NULL, 0);
+      }
+  for (selector_image *im = selector_images; im; im = im->next)
+    if (im->no_build_id)
+      {
+        char unidentified[1280];
+        int n = snprintf(unidentified, sizeof(unidentified),
+          "%llu method names withheld: no build ID or load layout to identify %s",
+          (unsigned long long)im->no_build_id, im->path);
+        if (n > 0)
+          gsp_writer_emit(GSP_REC_DIAGNOSTIC, GSP_DIAGNOSTIC_METHOD_DUMP_PARTIAL,
+            gsp_now(), 0, unidentified, strnlen(unidentified, sizeof(unidentified) - 1) + 1, NULL, 0);
       }
   if (classes_left_by_last_dump)
     {

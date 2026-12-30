@@ -8,7 +8,7 @@
     "id": "io.github.danjboyd.PerformanceDashboard",
     "name": "PerformanceDashboard",
     "displayName": "Performance Dashboard",
-    "version": "0.1.17",
+    "version": "0.1.18",
     "manufacturer": "Daniel Boyd",
     "summary": "Performance analysis for GNUstep applications.",
     "description": "Performance Dashboard records a GNUstep program and shows where its time and memory go: Time Profiler, Hangs, Allocations, Leaks, Zombies, File Activity, Network and signposts, on a timeline with call trees.",
@@ -161,7 +161,7 @@
     "runtimeNotices": [
       {
         "name": "Performance Dashboard",
-        "version": "0.1.17",
+        "version": "0.1.18",
         "license": "GPL-3.0-or-later",
         "source": "Dashboard, gstrace and gstrace-helper",
         "homepage": "https://github.com/danjboyd/gnustep-performance-dashboard",
@@ -184,7 +184,7 @@
       {
         "name": "GNUstep Base",
         "license": "LGPL-2.1-or-later",
-        "source": "runtime/lib/libgnustep-base.so.1.31",
+        "source": "runtime/lib/libgnustep-base.so.1.32",
         "homepage": "https://github.com/gnustep/libs-base",
         "stageRelativePath": "metadata/licenses/GNUstep-base.txt"
       },

@@ -13,7 +13,7 @@ LIBOBJC2_TAG=v2.3
 # Match the published CLI and the immutable custom release SDK lock.
 LIBDISPATCH_REV=4ce40128f607a6eb7b58077a06b7464c1518a30d
 MAKE_TAG=make-2_9_3
-BASE_TAG=base-1_31_1
+BASE_TAG=base-1_32_0
 GUI_TAG=gui-0_32_0
 BACK_TAG=back-0_32_0
 pd_source_root=$(cd "$(dirname "$0")/../.." && pwd)

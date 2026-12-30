@@ -21,6 +21,8 @@ libGSPerformance_OBJC_FILES = \
   GSPExporter.m \
   GSPComparison.m \
   GSPRunSet.m \
+  GSPSelectorNames.m \
+  GSPFileMap.m \
   GSPSyscallNames.m
 
 libGSPerformance_HEADER_FILES = \
@@ -35,6 +37,7 @@ libGSPerformance_HEADER_FILES = \
   GSPExporter.h \
   GSPComparison.h \
   GSPRunSet.h \
+  GSPSelectorNames.h \
   GSPSyscallNames.h
 
 libGSPerformance_HEADER_FILES_INSTALL_DIR = GSPerformance

@@ -6,7 +6,13 @@ Windows remains experimental and its existing CI/build scripts are retained.
 
 ## Approval and artifacts
 
-Tags use `vX.Y.Z`, with `vX.Y.Z-rcN` for candidates. Every tag and every
+Releases are tagged `vX.Y.Z`. A candidate is a push of the
+`release/vX.Y.Z` branch, whose Release run builds the custom producer in
+production mode at the exact `package.version`. `vX.Y.Z-rcN` tags are not
+used with the custom producer: production mode requires the exact
+`package.version`, so such a tag's Release run fails at its custom job. The
+`X.Y.Z-review` and `X.Y.Z-review.N` versions are csd-review.yml's review
+mode, started only by dispatch. Every tag and every
 publication requires Daniel's approval in-session. Workflows only build and
 validate; they do not create tags or publish releases or feeds. The one
 script that does is `.github/scripts/publish-execute.py`, and only when run
@@ -114,16 +120,29 @@ table and the pinned glibc runtimes that CI binds for the libc e2e
 binds them. The snapshot serial was unchanged. Its release push's aarch64
 stress run compared against v0.1.15 (`f13b9ba`) as its before arm.
 
-v0.1.17 is a fix-only release on the v0.1.16 tag: the bundled updater now
-matches gnustep-packager v0.1.21. It derives its product identity (0.1.17)
-from the package manifest and selects `packaging/linux/v0117-review-inputs.json`
-in both release selection and `csd-ci-inputs.json`. It adds no packaging
-input and changes no file the record binds (no record binds the updater's
+v0.1.17 was a fix-only release on the v0.1.16 tag: the bundled updater
+matches gnustep-packager v0.1.21. It derived its product identity (0.1.17)
+from the package manifest and selected `packaging/linux/v0117-review-inputs.json`
+in both release selection and `csd-ci-inputs.json`. It added no packaging
+input and changed no file the record binds (no record binds the updater's
 sources), so the record equals v0.1.16's apart from its texts; a test pins
-v0.1.16's record by SHA-256 with the earlier ones. The snapshot serial is
-unchanged. The release push's aarch64 stress run compares against v0.1.16
+v0.1.16's record by SHA-256 with the earlier ones. The snapshot serial was
+unchanged. Its release push's aarch64 stress run compared against v0.1.16
 (`bd9b255`) as its before arm. See the
 [v0.1.17 release notes](releases/v0.1.17.md).
+
+The v0.1.18 integration derives its product identity (0.1.18) from the package
+manifest and selects `packaging/linux/v0118-review-inputs.json` in both release
+selection and `csd-ci-inputs.json`. Its record differs from v0.1.17's in the
+SDK lock (libs-base base-1_32_0, 15dd3752, with no patches, so the record
+reviews 8 SDK patches and 9 in all) and in the backend dependency policy,
+which names `libgnustep-base.so.1.32`. v0.1.17's record is unchanged and
+pinned by SHA-256 with the earlier ones, and a test requires v0.1.18's to keep
+every other v0.1.17 input. The libc table and the snapshot serial are
+unchanged. v0.1.18 carries v0.1.17's bundled updater unchanged. The release
+push's aarch64 stress run compares against v0.1.17 (`1d814be`) as its before
+arm. See the
+[v0.1.18 release notes](releases/v0.1.18.md) for feature scope and limitations.
 
 ### Debian snapshot serial
 
@@ -360,7 +379,14 @@ PLAN.json; the script holds none. Its execution ledger lets each step run
 once and in order, and each receipt is created once, never overwritten.
 Receipts keep `gh auth status` only as the configured account count, key
 frozen hashes by their path within the source tree or the preparation
-directory, and write every path relative to its root. Step 5 writes the
+directory, and write every path relative to its root. GitHub API output
+is trimmed before it is written: the step 2 release keeps its id, name,
+tag, URL, flags, publication time, body hash and each asset's id, name,
+size, digest and URL, and the step 5 workflow-runs fallback keeps each
+run's id, name, head SHA, URL, status and conclusion. A receipt that would
+carry a login or email key is refused, and the step fails (the v0.1.16
+receipts still held the release author and asset uploader and, in the
+fallback, the run actor and commit email). Step 5 writes the
 Pages receipt and runs the live feed gate independently, so one cannot stop
 the other (the v0.1.15 step 5 stopped on the receipt before the gate ran).
 `--dry-run` runs step 5 read-only into a new evidence directory, to rehearse
@@ -436,6 +462,11 @@ python3 scripts/collect-release-sources.py 0.1.7 \
   --builder-source "$PD_BUILDER_SOURCE" \
   --work "$PD_NEW_SOURCE_WORK" --output "$PD_NEW_SOURCE_ARCHIVE"
 ```
+
+For an older release, take `v017-custom-toolchain.lock.proposed.json` and
+`v017-backend-needed.json` from that release's tag, not from HEAD: v0.1.18
+changed both in place (libs-base 1.32.0), and the records of v0.1.7 through
+v0.1.17 bind their earlier bytes.
 
 This performs source acquisition in the disposable Debian builder, including
 Debian sources; it is not an offline check. The custom bundle includes ordered

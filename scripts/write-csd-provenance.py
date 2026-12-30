@@ -56,7 +56,7 @@ def make_record(args):
     pairings = {
         "libs-back": (check.BACK, check.STAGED_BACK),
         "libs-gui": ("Local/Library/Libraries/libgnustep-gui.so.0.32", check.GUI),
-        "libs-base": ("Local/Library/Libraries/libgnustep-base.so.1.31", "runtime/lib/libgnustep-base.so.1.31"),
+        "libs-base": ("Local/Library/Libraries/libgnustep-base.so.1.32", "runtime/lib/libgnustep-base.so.1.32"),
         "libobjc2": ("lib/libobjc.so.4.6", "runtime/lib/libobjc.so.4.6"),
         "libdispatch": ("lib/libdispatch.so", "runtime/lib/libdispatch.so"),
     }

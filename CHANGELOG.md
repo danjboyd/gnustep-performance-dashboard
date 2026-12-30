@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+## 0.1.18
+
+- Carries v0.1.17's bundled updater, which matches gnustep-packager
+  v0.1.21.
+
+- The publication wrapper's receipts no longer carry GitHub account
+  fields. `publish-execute.py` trims the step 2 release JSON and the
+  step 5 workflow-runs fallback to the identities the receipts need (no
+  author, uploader, actor, owner or commit email), and refuses to write any
+  receipt with a login or email key; the v0.1.16 receipts still held them.
+
+- On libobjc2, compiled methods are named without `sel_getName`: the agent
+  records each method's selector entry (records 26 and 27), and the
+  recorder reads the names from the image files at the end of the recording
+  into the trace's `selector-names.bin`, so the 131,072-entry selector-table
+  bound no longer applies to the method dump. The name pool counts toward
+  `--max-size`: when it would not fit, it is withheld and the names come
+  from the image files when the trace is read.
+- Older readers (v0.1.17 and earlier) skip the new records and show such
+  traces with "ObjC methods: 0". In a trace that also has METHOD records,
+  they credit a method named only by reference to the nearest named method
+  below its address; open those traces with v0.1.18 or later.
+
+- Reading a file that is truncated while it is read now returns empty data
+  instead of raising NSMallocException (libs-base b00e5aa28).
+  The SDK's libs-base moves from d898f703 (1.31.1) to the base-1_32_0
+  release (15dd3752): its library is now `libgnustep-base.so.1.32`, Base's
+  eight carry patches are upstream there and are dropped from
+  `packaging/linux`, and hosted CI builds the same release. Local packages
+  refuse a stale `libgnustep-base.so.1.31` beside or instead of it.
+
+- Event streams, image and debug files of 2 GiB or more are mapped instead
+  of read into memory: libs-base up to 1.32.0 cannot map such a file (fixed
+  on libs-base master, not yet released), so on Linux the recorder and
+  reader map them themselves. Writing the selector-name pool for a 3 GiB
+  stream had raised the recorder's peak memory to 3.1 GB.
+
+- The symbolicator no longer looks for embedded symbols of a process that
+  has no event stream, which made libs-base 1.31 log "Open ((null)) attempt
+  failed" in the unit tests.
+
 ## 0.1.17
 
 - The bundled updater now matches gnustep-packager v0.1.21. The

@@ -39,7 +39,7 @@ class ProvenanceChecks(unittest.TestCase):
                                              install_domain="LOCAL", components=components)))
         pairs = [(writer.check.BACK, writer.check.STAGED_BACK),
                  ("Local/Library/Libraries/libgnustep-gui.so.0.32", writer.check.GUI),
-                 ("Local/Library/Libraries/libgnustep-base.so.1.31", "runtime/lib/libgnustep-base.so.1.31"),
+                 ("Local/Library/Libraries/libgnustep-base.so.1.32", "runtime/lib/libgnustep-base.so.1.32"),
                  ("lib/libobjc.so.4.6", "runtime/lib/libobjc.so.4.6"),
                  ("lib/libdispatch.so", "runtime/lib/libdispatch.so")]
         elf_files = {}

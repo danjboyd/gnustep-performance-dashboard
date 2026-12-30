@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #import "GSPRecorder.h"
+#import "GSPSelectorNames.h"
 #import "GSPInstruments.h"
 #import "GSPChildTask.h"
 
@@ -132,6 +133,7 @@ target_architecture(NSString *path, int depth)
   BOOL _finished;
   int _exitStatus;
   NSString *_stopReason;
+  NSString *_selectorNamePool;   /* written, withheld (--max-size), or nil */
   NSString *_stopTrigger;
   NSString *_targetArchitecture;
   NSError *_recordingError;
@@ -748,6 +750,20 @@ under(NSString *value, NSString *root)
   return YES;
 }
 
+- (void) writeSelectorNamePool
+{
+  /* The pool is written after the last size check, so it is counted here:
+     it is withheld rather than take the bundle past --max-size.  */
+  NSString *problem = nil;
+  uint64_t poolBytes = 0;
+  NSUInteger references = GSPSelectorWriteNamePoolWithin(_tracePath, _options.maximumTraceBytes,
+                                                         &poolBytes, &problem);
+  if (references)
+    _selectorNamePool = problem ? @"withheld" : @"written";
+  if (problem && references)
+    NSLog(@"Method names: %@; names come from the image files when the trace is read", problem);
+}
+
 - (void) writeInfo: (BOOL)final
 {
   NSMutableDictionary *info = [NSMutableDictionary dictionary];
@@ -783,6 +799,8 @@ under(NSString *value, NSString *root)
   if (final)
     {
       [info setObject: [NSDate date] forKey: @"EndDate"];
+      if (_selectorNamePool)
+        [info setObject: _selectorNamePool forKey: @"SelectorNamePool"];
       [info setObject: [NSNumber numberWithInt: _exitStatus] forKey: @"ExitStatus"];
       if (_stopReason)
         [info setObject: _stopReason forKey: @"StopReason"];
@@ -1713,6 +1731,9 @@ send_control(int pid, int request)
           [self finishStderrTee];
           _childTask = nil;
         }
+      /* While the recorded images are still on disk, keep the names of
+         compiled methods the agent recorded by selector entry.  */
+      [self writeSelectorNamePool];
 #endif
       [self writeInfo: YES];
       /* Polling clients may read the trace as soon as recording becomes false. */

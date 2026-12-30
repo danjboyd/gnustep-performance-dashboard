@@ -2,6 +2,9 @@
 """Real old/new feed parsers and helpers; throwaway keys and tiny shell files.
 
 Keep the historical v0.1.5 ledger unchanged in an archived source checkout.
+A second client is built from the v0.1.17 tag: it must take a signed v0.1.18
+feed and refuse replays, a relabelled older payload and a downgrade whose
+version sorts after 0.1.18 as text (0.1.9).
 No product keys, network, installed app, AppImage or GUI acceptance is involved.
 Run only in a fresh private passwd home. This script builds its old-client
 fixture when explicitly invoked; source preparation does not run it.
@@ -21,6 +24,25 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD_COMMIT = "3af51b1ae7b717720e176d2302ded3fea14c347a"
+V017_COMMIT = "1d814be860fbdf33e285dca7d521cb0741b5b141"
+SOURCE_PATHS = ["third_party/gnustep-packager-updater", "scripts/sign-update-feed.py",
+                "Tests/update-chain-checks.py", "Tests/fixtures/update-feed-plan.m"]
+# (case, client, installed version, signed version, version the feed is relabelled to)
+CASES = [("v015-to-v016", "v015", "0.1.5", "0.1.6", None),
+         ("v016-to-v017", "candidate", "0.1.6", "0.1.7", None),
+         ("relabelled-older", "candidate", "0.1.6", "0.1.4", "0.1.7"),
+         ("metadata-only-bump", "candidate", "0.1.6", "0.1.7", "0.1.7.1"),
+         ("older-replay", "candidate", "0.1.6", "0.1.4", None),
+         ("equal-replay", "candidate", "0.1.6", "0.1.6", None),
+         ("missing-version-signature", "candidate", "0.1.6", "0.1.7", None),
+         ("v017-to-v018", "v017", "0.1.17", "0.1.18", None),
+         ("v017-older-replay", "v017", "0.1.17", "0.1.16", None),
+         ("v017-equal-replay", "v017", "0.1.17", "0.1.17", None),
+         ("v017-text-order-downgrade", "v017", "0.1.17", "0.1.9", None),
+         ("v017-relabelled-older", "v017", "0.1.17", "0.1.16", "0.1.18")]
+POSITIVE = {"v015-to-v016", "v016-to-v017", "v017-to-v018"}
+REPLAY = {"older-replay", "equal-replay", "v017-older-replay", "v017-equal-replay",
+          "v017-text-order-downgrade"}
 PACKAGE = "io.github.danjboyd.MixedClientFixture"
 
 
@@ -34,6 +56,22 @@ def run(command, **kwargs):
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def extract(commit, directory):
+    """The updater sources, signer and fixtures of COMMIT, from git, into DIRECTORY."""
+    directory.mkdir()
+    archive = directory.with_suffix(".tar")
+    archive.write_bytes(run(["git", "-C", ROOT, "archive", commit, *SOURCE_PATHS]).stdout)
+    with tarfile.open(archive) as source:
+        source.extractall(directory, filter="data")
+    return directory/"third_party/gnustep-packager-updater/objc"
+
+
+def build_updater(objc, env):
+    for component in ("GPUpdaterCore", "gp-update-helper"):
+        run(["make", "-C", objc/component, "-j2", "all"], env=env)
+    return objc/"gp-update-helper/gp-update-helper"
 
 
 def compile_adapter(root, output, env):
@@ -82,21 +120,15 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     evidence = Path(tempfile.mkdtemp(prefix="run-", dir=args.output.resolve()))
     legacy = evidence/"v015-source"
-    legacy.mkdir()
-    archive = evidence/"v015-source.tar"
-    paths = ["third_party/gnustep-packager-updater", "scripts/sign-update-feed.py",
-             "Tests/update-chain-checks.py", "Tests/fixtures/update-feed-plan.m"]
-    archive.write_bytes(run(["git", "-C", ROOT, "archive", OLD_COMMIT, *paths]).stdout)
-    with tarfile.open(archive) as source:
-        source.extractall(legacy, filter="data")
-    old_objc = legacy/"third_party/gnustep-packager-updater/objc"
+    old_objc = extract(OLD_COMMIT, legacy)
+    v017 = evidence/"v017-source"
+    v017_objc = extract(V017_COMMIT, v017)
     # Remove inherited product signing inputs without ever inspecting them.
     clean = {k: v for k, v in os.environ.items()
              if k not in ("UPDATE_ED_PRIVATE_KEY", "UPDATE_ED_PUBLIC_KEY")}
     vector = canonical_vector(evidence, clean)
-    for component in ("GPUpdaterCore", "gp-update-helper"):
-        run(["make", "-C", old_objc/component, "-j2", "all"], env=clean)
-    old_helper = old_objc/"gp-update-helper/gp-update-helper"
+    old_helper = build_updater(old_objc, clean)
+    v017_helper = build_updater(v017_objc, clean)
     old_receipt = evidence/"v015-historical-ledger.json"
     run([sys.executable, legacy/"Tests/update-chain-checks.py", "--helper", old_helper,
          "--receipt", old_receipt], env=clean)
@@ -108,11 +140,17 @@ def main():
     old_driver, new_driver = evidence/"v015-feed-plan", evidence/"v016-feed-plan"
     compile_adapter(legacy, old_driver, clean)
     compile_adapter(ROOT, new_driver, clean)
+    v017_driver = evidence/"v017-feed-plan"
+    compile_adapter(v017, v017_driver, clean)
+    drivers = {"v015": old_driver, "candidate": new_driver, "v017": v017_driver}
+    helpers = {"v015": old_helper, "candidate": helper, "v017": v017_helper}
     receipt = {"scope": "source-built v0.1.5 and candidate feed parsers/helpers with shell fixtures",
                "legacyCommit": OLD_COMMIT, "legacyLedger": old_receipt.name,
                "v015HelperSHA256": digest(old_helper), "newHelperSHA256": digest(helper),
                "v015CoreSHA256": digest(old_objc/"GPUpdaterCore/libGPUpdaterCore.a"),
                "newCoreSHA256": digest(ROOT/"third_party/gnustep-packager-updater/objc/GPUpdaterCore/libGPUpdaterCore.a"),
+               "v017Commit": V017_COMMIT, "v017HelperSHA256": digest(v017_helper),
+               "v017CoreSHA256": digest(v017_objc/"GPUpdaterCore/libGPUpdaterCore.a"),
                "scriptSHA256": digest(Path(__file__)), "canonicalVector": vector, "cases": []}
     with tempfile.TemporaryDirectory(prefix="pd-mixed-key-") as private:
         work = Path(private)
@@ -125,14 +163,7 @@ def main():
                    UPDATE_ED_PUBLIC_KEY=base64.b64encode(public).decode())
         payload = work/"fixture.AppImage"
         feed_path = work/"feed.json"
-        cases = ["v015-to-v016", "v016-to-v017", "relabelled-older",
-                 "metadata-only-bump", "older-replay", "equal-replay", "missing-version-signature"]
-        for case in cases:
-            old_client = case == "v015-to-v016"
-            current_version = "0.1.5" if old_client else "0.1.6"
-            signed_version = "0.1.6" if old_client else "0.1.7"
-            if case in ("relabelled-older", "older-replay"): signed_version = "0.1.4"
-            if case == "equal-replay": signed_version = current_version
+        for case, client, current_version, signed_version, relabel in CASES:
             data = ("#!/bin/sh\n# fixture version: "+signed_version+"\nexit 0\n").encode()
             payload.write_bytes(data)
             asset = {"backend": "appimage", "platform": "linux-x64", "name": payload.name,
@@ -142,10 +173,8 @@ def main():
             feed_path.write_text(json.dumps(feed))
             run([sys.executable, ROOT/"scripts/sign-update-feed.py", feed_path, work], env=env)
             feed = json.loads(feed_path.read_text())
-            if case == "relabelled-older":
-                feed["releases"][0].update(version="0.1.7", tag="v0.1.7")
-            elif case == "metadata-only-bump":
-                feed["releases"][0].update(version="0.1.7.1", tag="v0.1.7.1")
+            if relabel:
+                feed["releases"][0].update(version=relabel, tag="v"+relabel)
             elif case == "missing-version-signature":
                 del feed["releases"][0]["assets"][0]["versionSignature"]
             feed_path.write_text(json.dumps(feed))
@@ -163,9 +192,9 @@ def main():
                                     "linux": {"currentAppImagePath": str(current)}}}
             config_path, plan_path, state = directory/"config.json", directory/"plan.json", directory/"state.json"
             config_path.write_text(json.dumps(config))
-            selected = subprocess.run([str(old_driver if old_client else new_driver),
+            selected = subprocess.run([str(drivers[client]),
                 str(config_path), str(plan_path)], env=env, capture_output=True, text=True, timeout=30)
-            replay = case in ("older-replay", "equal-replay")
+            replay = case in REPLAY
             assert selected.returncode == (6 if replay else 0), (case, selected.stderr)
             if replay:
                 # Independently check helper's monotonic guard as well as Core selection.
@@ -174,15 +203,17 @@ def main():
                         "release": {"version": signed_version},
                         "asset": feed["releases"][0]["assets"][0], "execution": config["execution"]}
                 plan_path.write_text(json.dumps(plan))
-            client_helper = old_helper if old_client else helper
+            client_helper = helpers[client]
             prepared = subprocess.run([str(client_helper), "--mode", "prepare", "--plan", str(plan_path),
                 "--state-file", str(state)], env=env, capture_output=True, text=True, timeout=30)
             status = json.loads(state.read_text())
-            positive = case in ("v015-to-v016", "v016-to-v017")
+            positive = case in POSITIVE
             assert (prepared.returncode == 0) == positive, (case, status)
             assert status["status"] == ("readyToApply" if positive else "failed"), (case, status)
             assert current.read_bytes() == installed, case
-            observation = {"case": case, "client": "v015" if old_client else "candidate-v016",
+            observation = {"case": case,
+                           "client": {"candidate": "candidate-v016"}.get(client, client),
+                           "installedVersion": current_version, "signedVersion": signed_version,
                            "prepare": status["status"], "selection": "no-update" if replay else "offered",
                            "installedUnchangedAfterPrepare": True}
             if positive:
@@ -197,6 +228,8 @@ def main():
             receipt["cases"].append(observation)
             (evidence/"mixed-client-receipt.json").write_text(json.dumps(receipt, indent=2)+"\n")
             print(case, observation["prepare"], flush=True)
+    for case in POSITIVE | REPLAY:
+        assert any(c["case"] == case for c in receipt["cases"]), case
     receipt["limits"] = ["Source-built updater clients, not real AppImages or GUI relaunch acceptance.",
         "Old-client metadata acceptance remains a documented limitation.",
         "No signatures on notes/URLs/freshness, and no key rotation/revocation contract."]

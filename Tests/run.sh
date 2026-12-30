@@ -170,7 +170,7 @@ fi
 
 echo "== Publication wrapper receipts"
 if python3 "$ROOT/Tests/publish-execute-checks.py" >"$OUT/publish-execute.log" 2>&1; then
-  pass "publication wrapper: Pages receipt status, account count only, relative paths, feed gate independent of the receipt"
+  pass "publication wrapper: Pages receipt status, account count only, relative paths, feed gate independent of the receipt, API receipts trimmed and login/email keys refused"
 else
   cat "$OUT/publish-execute.log"
   fail "publication wrapper receipts (see above)"
@@ -230,7 +230,7 @@ if [ "$(uname -s)" = Linux ]; then
   fi
   echo "== Bundled GNUstep library toolchain check"
   if bash "$ROOT/Tests/runtime-libs-checks.sh" "$OUT"; then
-    pass "bundled GNUstep libraries: missing build ID, another compiler and a missing library are refused by name"
+    pass "bundled GNUstep libraries: missing build ID, another compiler, a missing library and a stale Base 1.31 are refused by name"
   else
     fail "bundled GNUstep library toolchain check"
   fi
@@ -261,7 +261,8 @@ if [ "$(uname -s)" = Linux ]; then
   # build container) skips the checks that read workflow YAML.
   python3 -c 'import yaml' >/dev/null 2>&1 && have_yaml=1 || have_yaml=0
   for static in robin-source-checks csd-ci-checks custom-source-checks release-producer-checks \
-                csd-source-checks csd-final-review-checks csd-postprepare-checks custom-signing-checks; do
+                csd-source-checks csd-final-review-checks csd-postprepare-checks custom-signing-checks \
+                gate-diagnostics-checks; do
     if [ "$have_yaml" = 0 ] && grep -qE '^[[:space:]]*import yaml' "$ROOT/Tests/$static.py"; then
       skip "CI static check: $static (python3-yaml not installed)"
     elif python3 "$ROOT/Tests/$static.py" >"$OUT/$static.log" 2>&1; then
@@ -271,6 +272,16 @@ if [ "$(uname -s)" = Linux ]; then
       fail "CI static check: $static"
     fi
   done
+  echo "== GUI config gate's temporary directory (Tests/target-config-gui-checks.py --self-check)"
+  # libs-base 1.32 puts NSMessagePort sockets under TMPDIR; csd-review run
+  # 51120904845 failed all three GUI cases because the gate's TMPDIR, deep in
+  # its evidence directory, had no room left in sun_path for them.
+  if python3 "$ROOT/Tests/target-config-gui-checks.py" --self-check >"$OUT/target-config-gui-self.log" 2>&1; then
+    pass "GUI config gate: its TMPDIR leaves room for NSMessagePort socket paths"
+  else
+    cat "$OUT/target-config-gui-self.log"
+    fail "GUI config gate: TMPDIR room for NSMessagePort socket paths"
+  fi
   echo "== Packaged libc symbol table build (synthetic libc6-dbg)"
   python3 "$ROOT/Tests/libc-symbols-build-checks.py" >"$OUT/libc-symbols-build.log" 2>&1
   libcsyms=$?
@@ -956,7 +967,7 @@ check "a stale next pointer skips the class and says so" \
   "grep -E -q 'Method names: [1-9][0-9]* class method tables changed while they were read' '$OUT/method-race-badnext.txt'"
 
 # A library is unloaded from inside the dump, while the writer holds its
-# ranges and one of its method names (the fixture's sel_getName does it).
+# ranges and a pointer into it (the fixture's process_vm_readv does it).
 record method-race-unload --instrument time-profiler --launch "$OUT/method-race" unload "$OUT/method-unload.so"
 "$GSTRACE" info "$OUT/method-race-unload.gstrace" >"$OUT/method-race-unload.txt" 2>&1
 check "method dump survives a library unloaded while the dump reads it" \
@@ -965,20 +976,39 @@ check "method dump survives a library unloaded while the dump reads it" \
 check "heap next into image data is rejected without a phantom; cross-image category retained; unloaded class counted" \
   "python3 '$ROOT/Tests/method-dump-checks.py' '$OUT'"
 
-# The documented bound on libobjc2's selector table (docs/profiling.md),
-# at the boundary: one selector short of a reallocation the dump survives;
-# the reallocating one faults in sel_getName.  Skips with its reason when
-# libobjc's symbol table is stripped.
+# Compiled method names come from the native relative relocations: on each
+# selector entry's name word, one R_X86_64_RELATIVE (x86_64) or
+# R_AARCH64_RELATIVE (aarch64), read from the files by an independent ELF
+# reader, and every reference to the PIE executable and the shared object is
+# named from the trace's pool.  On the aarch64 job this is the native proof
+# of the AArch64 relocation path.
+if python3 "$ROOT/Tests/selector-relocation-checks.py" "$OUT" >"$OUT/selector-relocations.txt" 2>&1; then
+  pass "compiled method names from native relative relocations ($(uname -m)): $(sed 's/^selector relocations: //' "$OUT/selector-relocations.txt" | paste -sd ';' -)"
+else
+  cat "$OUT/selector-relocations.txt"
+  fail "compiled method names from native relative relocations ($(uname -m)) (see above)"
+fi
+
+# libobjc2's selector table reallocates at 131,073 entries; the method dump
+# names compiled methods without sel_getName, so it survives that and names
+# a class loaded after it.  Skips with its reason when libobjc's symbol table
+# is stripped.
 python3 "$ROOT/Tests/selector-boundary-checks.py" >"$OUT/selector-boundary.log" 2>&1
 rc=$?
 if [ $rc -eq 0 ]; then
-  pass "B5 boundary: the method dump survives 131,072 selector entries and faults in sel_getName at 131,073"
+  pass "B5 boundary: the method dump survives the selector-table reallocation at 131,073 entries and names the late class"
 elif [ $rc -eq 77 ]; then
   skip "B5 boundary: $(sed -n 's/^B5 boundary: skipped: //p' "$OUT/selector-boundary.log" | tail -1)"
 else
   cat "$OUT/selector-boundary.log"
   fail "B5 boundary: selector-table bound (see above)"
 fi
+
+# Trace compatibility byte fixtures: unknown records are skipped by their
+# size, malformed ones stop safely, and selector references are named from
+# the bundle's pool.
+check "compatibility fixtures: unknown records skipped, malformed streams stop safely, selector references named from the pool" \
+  "python3 '$ROOT/Tests/compat-fixture-checks.py' '$ROOT/Tools/gstrace/obj/gstrace'"
 
 echo "== File Activity and Network"
 record io --template "File Activity" --instrument file-activity --instrument network \

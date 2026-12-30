@@ -77,12 +77,12 @@ def main():
         old = b"#!/bin/sh\n# fixture version: 0.1.4-test\nexit 0\n"
         installed = b"#!/bin/sh\n# fixture version: 0.1.5\nexit 0\n"
 
-        def signed_feed(data):
+        def signed_feed(data, version="0.1.6"):
             payload.write_bytes(data)
             asset = {"backend": "appimage", "platform": "linux-x64", "name": payload.name,
                      "url": payload.as_uri(), "sizeBytes": len(data), "sha256": digest(data)}
             feed = {"formatVersion": 1, "channel": "stable", "package": {"id": PACKAGE_ID}, "releases": [
-                {"version": "0.1.6", "tag": "v0.1.6", "assets": [asset]}]}
+                {"version": version, "tag": "v"+version, "assets": [asset]}]}
             feed_path.write_text(json.dumps(feed))
             run([sys.executable, ROOT/"scripts/sign-update-feed.py", feed_path, work], env=environment)
             return json.loads(feed_path.read_text())
@@ -155,12 +155,58 @@ def main():
             assert not marker.exists(), "the helper must not run the alternate tool"
             receipt["cases"].append(observation)
             print(selection.stdout.strip()+": "+case+" -> "+observation.get("apply", status["status"]))
+
+        # The same chain at the versions of the v0.1.17 -> v0.1.18 upgrade, where
+        # the patch number reaches two digits: the signed 0.1.18 feed is taken
+        # by a 0.1.17 install, and 0.1.18 edited to 0.1.18.1 after signing is not.
+        upgrade = b"#!/bin/sh\n# fixture version: 0.1.18-test\nexit 0\n"
+        current_install = b"#!/bin/sh\n# fixture version: 0.1.17\nexit 0\n"
+        good_upgrade = signed_feed(upgrade, "0.1.18")
+        for case in ["v017-to-v018", "v017-to-v018-metadata-only-edit"]:
+            directory = work/case
+            directory.mkdir()
+            current = directory/"current.AppImage"
+            current.write_bytes(current_install)
+            current.chmod(0o755)
+            payload.write_bytes(upgrade)
+            feed = copy.deepcopy(good_upgrade)
+            if case.endswith("metadata-only-edit"):
+                feed["releases"][0].update(version="0.1.18.1", tag="v0.1.18.1")
+            feed_path.write_text(json.dumps(feed))
+            config = {"package": {"id": PACKAGE_ID, "name": "UpdateChainFixture",
+                                  "version": "0.1.17", "backend": "appimage"},
+                      "updates": {"channel": "stable", "feedUrl": feed_path.as_uri(),
+                                  "publicEDKey": environment["UPDATE_ED_PUBLIC_KEY"]},
+                      "execution": {"workingRoot": str(directory),
+                                    "linux": {"currentAppImagePath": str(current)}}}
+            config_path, plan_path, state = directory/"config.json", directory/"plan.json", directory/"state.json"
+            config_path.write_text(json.dumps(config))
+            selection = run([driver, config_path, plan_path], env=environment, text=True)
+            plan = json.loads(plan_path.read_text())
+            p = subprocess.run([str(helper), "--mode", "prepare", "--plan", str(plan_path),
+                                "--state-file", str(state)], env=environment, capture_output=True)
+            status = json.loads(state.read_text())
+            refused = case.endswith("metadata-only-edit")
+            assert (p.returncode != 0) == refused, (case, p.returncode, status)
+            assert status["status"] == ("failed" if refused else "readyToApply"), (case, status)
+            assert current.read_bytes() == current_install, case
+            observation = {"case": case, "selectedVersion": plan["release"]["version"],
+                           "prepare": status["status"], "installedUnchangedAfterPrepare": True}
+            if not refused:
+                run([helper, "--mode", "apply", "--plan", plan_path, "--state-file", state], env=environment)
+                assert json.loads(state.read_text())["status"] == "completed", case
+                assert current.read_bytes() == upgrade, case
+                observation.update(apply="completed", installedSHA256=digest(current.read_bytes()),
+                                   payloadFixtureVersion="0.1.18-test")
+            assert not marker.exists(), "the helper must not run the alternate tool"
+            receipt["cases"].append(observation)
+            print(selection.stdout.strip()+": "+case+" -> "+observation.get("apply", status["status"]))
     receipt["limits"] = ["Asset bytes are signed, and the version signature covers the package id, version, channel, platform and SHA-256.",
         "Older bytes signed by the publisher as a newer version were installed; no payload-version comparison observed.",
         "Synthetic shell fixtures, not an actual candidate AppImage or GUI relaunch acceptance."]
     if args.receipt:
         args.receipt.write_text(json.dumps(receipt, indent=2)+"\n")
-    print("All 8 local update-chain scenarios matched the recorded behavior; the signed-older-payload limit remains.")
+    print("All 10 local update-chain scenarios matched the recorded behavior; the signed-older-payload limit remains.")
 
 
 if __name__ == "__main__":
