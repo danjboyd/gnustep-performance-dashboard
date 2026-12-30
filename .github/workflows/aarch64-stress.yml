@@ -17,7 +17,7 @@ on:
         default: '200'
       before_ref:
         description: Commit whose agent is the "before" arm (the control)
-        default: 1d814be860fbdf33e285dca7d521cb0741b5b141
+        default: 571987305996667688ee2b08420223abc4b8ec90
 
 permissions:
   contents: read
@@ -32,8 +32,8 @@ jobs:
       SKIP_GUI: '1'
       RUNS: ${{ inputs.runs || '200' }}
       # On push, inputs are empty: the before arm is the previous release's
-      # tag commit (1d814be); update it for each release.
-      BEFORE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.before_ref || '1d814be860fbdf33e285dca7d521cb0741b5b141' }}
+      # tag commit (5719873); update it for each release.
+      BEFORE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.before_ref || '571987305996667688ee2b08420223abc4b8ec90' }}
     steps:
       - uses: actions/checkout@v4
         with:
