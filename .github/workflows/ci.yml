@@ -27,6 +27,7 @@ jobs:
           python3 .github/scripts/check-version-literals.py
           python3 Tests/hosted-verifier-checks.py
           python3 Tests/vendored-updater-checks.py
+          PD_REQUIRE_PACKAGER=1 python3 Tests/vendored-updater-release-checks.py
           python3 Tests/release-assembly-checks.py
           python3 Tests/toolchain-fetch-checks.py
           python3 Tests/windows-source-inventory-checks.py
@@ -80,6 +81,8 @@ jobs:
           PD_TEST_UPDATE_HELPER="$PWD/Dashboard/PerformanceDashboard.app/gp-update-helper" \
             python3 Tests/update-signing-checks.py
           python3 Tests/update-mixed-client-checks.py
+          python3 Tests/update-chain-checks.py \
+            --helper "$PWD/Dashboard/PerformanceDashboard.app/gp-update-helper"
 
       - name: Install pinned investigation themes
         run: |
