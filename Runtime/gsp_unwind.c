@@ -79,6 +79,7 @@ GSP_TLS volatile sig_atomic_t gsp_unwind_lr_frame;
 GSP_TLS volatile uintptr_t gsp_real_frame;
 GSP_TLS volatile uintptr_t gsp_real_caller_fp;
 GSP_TLS volatile uintptr_t gsp_real_ra;
+GSP_TLS volatile sig_atomic_t gsp_hook_work_depth;
 
 /* Its address marks samples taken inside an interposer's real call; see
    gsp_internal.h.  The body exists only so the function has a symbol and
@@ -405,7 +406,8 @@ real_call_frames(gsp_thread *t, uintptr_t pc, uintptr_t sp, uint64_t *frames,
 }
 
 /* Interrupted in an allocator interposer outside its real call (its
-   bookkeeping, or the leak scan's locked section): the agent's own work.
+   bookkeeping, or the leak scan's locked section), or in a timed I/O
+   interposer's bookkeeping (GSP_AGENT_WORK_SCOPE): the agent's own work.
    Such samples are walked with frame pointers (the allocator fallback), and
    from a leaf without a frame record (vdso clock_gettime, libc) that walk
    skips the interposer's frame and lands in its caller, so the agent would
@@ -419,7 +421,8 @@ agent_work_frames(gsp_thread *t, uintptr_t pc, uintptr_t fp, uintptr_t sp,
   (void)t; (void)pc; (void)fp; (void)sp; (void)frames; (void)max;
   return 0;
 #else
-  if (!gsp_allocator_depth || gsp_real_frame != 0 || max < 2 || !gsp_unwind_cpu)
+  if ((!gsp_allocator_depth && !gsp_hook_work_depth) || gsp_real_frame != 0 || max < 2
+      || !gsp_unwind_cpu)
     return 0;
   frames[0] = gsp_strip_return_address(pc);
   frames[1] = (uint64_t)(uintptr_t)gsp_agent_work + 1;

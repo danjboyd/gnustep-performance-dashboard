@@ -277,8 +277,30 @@ GSP_HIDDEN extern GSP_TLS volatile uintptr_t gsp_real_ra;
 GSP_HIDDEN void gsp_real_call(void);
 /* Marker only: frame 1 of a sample taken in an allocator interposer's own
    bookkeeping (outside its real call), where the frame-pointer walk could
-   skip the interposer's frame.  */
+   skip the interposer's frame, or in a timed I/O interposer's bookkeeping
+   (GSP_AGENT_WORK_SCOPE).  */
 GSP_HIDDEN void gsp_agent_work(void);
+
+/* Nonzero while a timed I/O interposer runs: its clock reads, errno save and
+   restore and event recording are the agent's own work, labelled with the
+   gsp_agent_work marker like the allocator's.  Its real call still carries
+   gsp_real_call, which takes precedence (gsp_real_frame is set then).  It
+   does not select the allocator's frame-pointer fallback.  Initial-exec TLS,
+   like gsp_allocator_depth.  */
+GSP_HIDDEN extern GSP_TLS volatile sig_atomic_t gsp_hook_work_depth;
+static inline void
+gsp_hook_work_leave(int *scope)
+{
+  (void)scope;
+  atomic_signal_fence(memory_order_seq_cst);
+  gsp_hook_work_depth--;
+}
+/* Use in the interposer's own body, before its bookkeeping; the scope ends
+   at the end of the enclosing block, on every return.  */
+#define GSP_AGENT_WORK_SCOPE \
+  int agent_work_scope __attribute__((cleanup(gsp_hook_work_leave))) = 0; \
+  gsp_hook_work_depth++; \
+  atomic_signal_fence(memory_order_seq_cst)
 
 typedef struct gsp_real_saved
 {

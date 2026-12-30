@@ -6,8 +6,9 @@ From v0.1.19 every interposer marks the call it forwards to (the real malloc,
 write, pthread_mutex_lock and so on): a CPU sample taken inside that call has
 the gsp_real_call marker at frame 1 and the interposer's caller at frame 2,
 and readers keep the real call's frames under the caller. A sample anywhere
-else in the agent (its bookkeeping, its unwinding, or the allocator
-bookkeeping that the gsp_agent_work marker labels) is recording overhead.
+else in the agent (its bookkeeping, its unwinding, or the allocator and
+timed I/O bookkeeping that the gsp_agent_work marker labels) is recording
+overhead.
 
 Checks, none of them timing marks:
 1. The agent exports exactly the interposers in INTERPOSERS below, so a new
@@ -17,14 +18,17 @@ Checks, none of them timing marks:
    - M2: at least 99% of raw samples with a libunwind leaf carry an agent
      frame within frames 1-6, n >= 100;
    - at least 99% of raw samples with the marker at frame 1 resolve, at the
-     first frame after the agent's, to alloc_loop, n >= 50 (sampled every
-     250 us, as the real allocator is a small part of the run).
+     first frame after the agent's, to alloc_loop, n >= 50 (a 4 s run
+     sampled every 250 us, as the real allocator is a small part of it).
    Sample counts are weighted (a sample's weight counts missed ticks).
 3. io-mix with time-profiler + file-activity, release agent and a control
    agent rebuilt with the test-only GSP_TEST_NO_REAL_CALL_FRAME switch:
-   - at least 95% of raw samples with a libc leaf directly under the write
-     interposer carry the marker (release), n >= 100: the rest are the
-     agent's own calls into libc, which are overhead and rightly unmarked;
+   - raw samples with a libc leaf in the write interposer's work: its real
+     call (gsp_real_call at frame 1, the write interposer at frame 2), its
+     labelled bookkeeping (gsp_agent_work at frame 1, io_loop at frame 2:
+     the clock reads and errno save and restore around the real call) and
+     anything still unlabelled (the write interposer at frame 1). At least
+     95% are marked or labelled (release), with n >= 100 marked real calls;
    - the control agent leaves io_loop under half the share it has with
      File Activity off, so the fixture still reaches the case.
    io_loop's share with File Activity off and on is printed for information;
@@ -223,9 +227,10 @@ def is_agent(image):
 
 
 # 2. Allocations on overhead-mix.
-# Sampled every 250 us: the real allocator is a small part of the run, and
-# the trace's size is set by the allocations, not the samples.
-trace, top = record('alloc', fixtures['overhead-mix'], ['2', '400'], ['time-profiler', 'allocations'],
+# Sampled every 250 us for 4 s: the real allocator is a small part of the
+# run, and the trace's size is set by the allocations, not the samples.  At
+# 2 s the marker sample count ranged 48-186 over repeats, too close to 50.
+trace, top = record('alloc', fixtures['overhead-mix'], ['4', '400'], ['time-profiler', 'allocations'],
                     interval='250us')
 cpu, rows = report(top)
 m1 = 100.0 * sum(s for (_, image), (s, _) in rows.items() if image.startswith('libunwind')) / cpu
@@ -263,7 +268,7 @@ _, off_top = record('io-off', fixtures['io-mix'], ['2'], ['time-profiler'])
 trace, on_top = record('io-on', fixtures['io-mix'], ['2'], ['time-profiler', 'file-activity'])
 images, samples = raw_samples(trace)
 namer = Namer(images)
-direct = direct_marked = 0
+direct_marked = labelled = unlabelled = 0
 for frames, weight in samples:
     if len(frames) < 3:
         continue
@@ -271,21 +276,27 @@ for frames, weight in samples:
         continue
     one, two = namer.name(frames[1], 1), namer.name(frames[2], 2)
     if is_agent(one[0]) and one[1] == 'write':
-        direct += weight
+        unlabelled += weight
     elif is_agent(one[0]) and one[1] == 'gsp_real_call' and is_agent(two[0]) and two[1] == 'write':
-        direct += weight
         direct_marked += weight
+    elif (is_agent(one[0]) and one[1] == 'gsp_agent_work' and not is_agent(two[0])
+          and (two[1] or '').split('.')[0] == 'io_loop'):
+        labelled += weight
+direct = direct_marked + labelled + unlabelled
 shutil.rmtree(trace)
 trace, control_top = record('io-control', fixtures['io-mix'], ['2'], ['time-profiler', 'file-activity'],
                             agent=control)
 shutil.rmtree(trace)
 io_off, io_on, io_control = (share(t, 'io_loop') for t in (off_top, on_top, control_top))
-coverage = 100.0 * direct_marked / max(direct, 1)
-print('file activity: write real calls marked %d/%d = %.1f%%; io_loop share off %.1f%%, '
-      'on %.1f%%, control %.1f%%' % (direct_marked, direct, coverage, io_off, io_on, io_control))
-if direct < 100 or coverage < 95.0:
-    failures.append('write: %d/%d libc-leaf samples under the interposer carry the marker '
-                    '(need 95%%, n >= 100)' % (direct_marked, direct))
+coverage = 100.0 * (direct_marked + labelled) / max(direct, 1)
+print('file activity: write real calls marked %d, bookkeeping labelled %d, unlabelled %d: '
+      '%d/%d = %.1f%%; io_loop share off %.1f%%, on %.1f%%, control %.1f%%'
+      % (direct_marked, labelled, unlabelled, direct_marked + labelled, direct, coverage,
+         io_off, io_on, io_control))
+if direct_marked < 100 or coverage < 95.0:
+    failures.append('write: %d/%d libc-leaf samples in the interposer\'s work are marked or '
+                    'labelled (need 95%%, n >= 100 marked real calls)'
+                    % (direct_marked + labelled, direct))
 if io_control >= 0.5 * io_off:
     failures.append('control agent keeps io_loop at %.1f%% (off %.1f%%): the fixture no longer '
                     'reaches the unmarked real-call case' % (io_control, io_off))
