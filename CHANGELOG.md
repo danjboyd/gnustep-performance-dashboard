@@ -8,10 +8,9 @@
   list leaves out the callers every sample passes through, such as main
   and the run loop, and says how many), and a `gstrace report calltree
   --kind wall --range` command that shows the same samples as a call
-  tree. The stack
-  it then shows is labelled as the most common single stack, with the
-  number of the hang's samples it stands for, which can be a small part
-  of the hang.
+  tree. The stack it then shows is labelled as the most common single
+  stack, with the number of the hang's samples it stands for, which can
+  be a small part of the hang.
 
 - File exports remove temporary output if writing or finalizing the file
   fails, including out-of-memory exceptions during close-error or rename
