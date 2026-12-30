@@ -1512,7 +1512,14 @@ if [ "${SKIP_GUI:-0}" != 1 ] && command -v Xvfb >/dev/null 2>&1; then
     echo "== Performance Dashboard app (Xvfb, xdotool)"
     APP=$ROOT/Dashboard/PerformanceDashboard.app/PerformanceDashboard
     SAMPLE=$ROOT/Tests/data/sample.gstrace
-    TRACES="${TMP:-/tmp/GNUstepSecure$(id -u)}/Performance Dashboard"
+    # The app saves into NSTemporaryDirectory(): TEMP, TMP, TMPDIR or /tmp,
+    # plus GNUstepSecure<uid> unless that is ours alone (mode 700 or 600).
+    TRACES=${TEMP:-${TMP:-${TMPDIR:-/tmp}}}
+    case "$(stat -c '%u %a' "$TRACES" 2>/dev/null)" in
+      "$(id -u) 700"|"$(id -u) 600") ;;
+      *) TRACES=$TRACES/GNUstepSecure$(id -u) ;;
+    esac
+    TRACES="$TRACES/Performance Dashboard"
     # window_id <title> [seconds]: the visible window with that title.
     # Without a UTF-8 locale libs-back sets WM_NAME as STRING holding UTF-8
     # bytes, so xdotool reads "—" as three Latin-1 characters and an exact
