@@ -166,11 +166,10 @@ int main(int argc, const char **argv)
     {
       [NSApplication sharedApplication];
       PDAppController *controller = [PDAppController new];
-      /* Layout mode: one check, then exit.  The trace window at 1280x800
-         clips the detail controls under Thread States lanes (seen in
-         v0.1.17 GUI QA, still open: "release checks v0.1.19 must add",
-         item 7).  PD_OPEN_TRACE_LAYOUT_XFAIL=1 records that as an expected
-         failure; a pass then fails, so the mark is removed with the fix.  */
+      /* Layout mode: one check, then exit.  v0.1.17 GUI QA reported the
+         trace window's detail controls clipped under Thread States lanes at
+         1280x800.  PD_OPEN_TRACE_LAYOUT_XFAIL=1 records a known failure as
+         expected; a pass then fails, so the mark goes with the fix.  */
       const char *layout = getenv("PD_OPEN_TRACE_LAYOUT_TRACE");
       if (layout && *layout)
         {
@@ -182,8 +181,17 @@ int main(int argc, const char **argv)
           [[w window] display];
           [[NSRunLoop currentRunLoop] runUntilDate: [NSDate dateWithTimeIntervalSinceNow: .5]];
           [[w window] display];
-          NSString *why = nil;
+          NSString *why = nil, *zoomedWhy = nil;
           BOOL ok = detailControlsFullyVisible(w, &why);
+          /* And filling the screen, as a user at 1280x800 sizes it.  */
+          NSRect saved = [[w window] frame];
+          [[w window] setFrame: [[[w window] screen] ?: [NSScreen mainScreen] visibleFrame] display: YES];
+          [[NSRunLoop currentRunLoop] runUntilDate: [NSDate dateWithTimeIntervalSinceNow: .3]];
+          [[w window] display];
+          BOOL zoomedOK = detailControlsFullyVisible(w, &zoomedWhy);
+          [[w window] setFrame: saved display: YES];
+          why = [NSString stringWithFormat: @"as opened: %@; filling the screen: %@", why, zoomedWhy];
+          ok = ok && zoomedOK;
           const char *png = getenv("PD_OPEN_TRACE_LAYOUT_PNG");
           if (png && *png)
             {
