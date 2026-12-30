@@ -2519,6 +2519,10 @@ packaged_table_fixture(NSString *dir, NSString *fileID, NSString *headerID)
   [b sampleAt: b.start+MS tid: 4242 kind: GSP_SAMPLE_CPU weight: 1 frames: frames count: 6];
   [b end: b.start+2*MS];
   GSPTrace *trace = [self traceFrom: b name: @"symbol-hints" instruments: nil];
+  /* A present zero-length suffix is invalid, unlike an absent legacy ID. */
+  XCTAssertFalse([trace.targetProcess.images[0] buildIDInvalid]);
+  XCTAssertTrue([trace.targetProcess.images[2] buildIDInvalid]);
+  XCTAssertEqual([[trace.targetProcess.images[2] buildID] length], (NSUInteger)0);
   /* Model a mapping whose lifetime could not be attributed. */
   for (GSPImage *image in trace.targetProcess.images)
     if ([image.path isEqual: @"/missing/ambiguous.so"]) image.identityAmbiguous = YES;
