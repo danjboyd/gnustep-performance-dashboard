@@ -115,12 +115,96 @@ static void waitForEnds(unsigned count)
   check(ends == count, @"asynchronous load completes on the main run loop");
 }
 
+
+/* Layout at a small screen (PD_OPEN_TRACE_LAYOUT_TRACE): the trace window,
+   opened as the app opens it, fits the screen, and every shown control of
+   the detail pane (view and thread menus, options row, filter field) is
+   drawn whole: not clipped by its ancestors and on the screen.  Returns
+   NO with the offenders in *why.  */
+static BOOL detailControlsFullyVisible(PDTraceWindowController *w, NSString **why)
+{
+  NSMutableArray *bad = [NSMutableArray array];
+  NSWindow *window = w.window;
+  NSRect screen = [[window screen] ?: [NSScreen mainScreen] frame];
+  NSRect content = [window contentRectForFrameRect: window.frame];
+  if (!NSContainsRect(screen, content))
+    [bad addObject: [NSString stringWithFormat: @"window content %@ is not inside the screen %@",
+      NSStringFromRect(content), NSStringFromRect(screen)]];
+  PDDetailController *detail = [w valueForKey: @"_detail"];
+  NSArray *names = @[ @"_mode", @"_threads", @"_separate", @"_invert", @"_hideSystem",
+                      @"_flatten", @"_top", @"_hideKnown", @"_search" ];
+  NSArray *required = @[ @"_mode", @"_threads", @"_separate", @"_invert", @"_hideSystem", @"_flatten", @"_top" ];
+  NSUInteger shown = 0;
+  for (NSString *name in names)
+    {
+      NSView *control = [detail valueForKey: name];
+      if (control == nil || [control isHiddenOrHasHiddenAncestor])
+        {
+          if ([required containsObject: name])
+            [bad addObject: [NSString stringWithFormat: @"%@ hidden", name]];
+          continue;
+        }
+      shown++;
+      NSRect bounds = [control bounds], visible = [control visibleRect];
+      NSRect onWindow = [control convertRect: bounds toView: nil];
+      NSRect onScreen = NSOffsetRect(onWindow, NSMinX(content), NSMinY(content));
+      if (!NSEqualRects(NSIntegralRect(visible), NSIntegralRect(bounds)))
+        [bad addObject: [NSString stringWithFormat: @"%@ clipped: %.0f x %.0f of %.0f x %.0f visible",
+          name, NSWidth(visible), NSHeight(visible), NSWidth(bounds), NSHeight(bounds)]];
+      else if (!NSContainsRect(screen, NSIntegralRect(onScreen)))
+        [bad addObject: [NSString stringWithFormat: @"%@ off the screen at %@", name, NSStringFromRect(onScreen)]];
+    }
+  *why = [NSString stringWithFormat: @"screen %.0fx%.0f, window content %.0fx%.0f, %lu controls shown%@%@",
+    NSWidth(screen), NSHeight(screen), NSWidth(content), NSHeight(content), (unsigned long)shown,
+    bad.count ? @"; " : @"", [bad componentsJoinedByString: @"; "]];
+  return bad.count == 0;
+}
+
 int main(int argc, const char **argv)
 {
   @autoreleasepool
     {
       [NSApplication sharedApplication];
       PDAppController *controller = [PDAppController new];
+      /* Layout mode: one check, then exit.  The trace window at 1280x800
+         clips the detail controls under Thread States lanes (seen in
+         v0.1.17 GUI QA, still open: "release checks v0.1.19 must add",
+         item 7).  PD_OPEN_TRACE_LAYOUT_XFAIL=1 records that as an expected
+         failure; a pass then fails, so the mark is removed with the fix.  */
+      const char *layout = getenv("PD_OPEN_TRACE_LAYOUT_TRACE");
+      if (layout && *layout)
+        {
+          NSError *error = nil;
+          PDTraceWindowController *w = [[PDTraceWindowController alloc]
+            initWithTracePath: [NSString stringWithUTF8String: layout] error: &error];
+          if (w == nil) { NSLog(@"FAIL: layout trace does not open: %@", error); exit(1); }
+          [w showWindow: nil];
+          [[w window] display];
+          [[NSRunLoop currentRunLoop] runUntilDate: [NSDate dateWithTimeIntervalSinceNow: .5]];
+          [[w window] display];
+          NSString *why = nil;
+          BOOL ok = detailControlsFullyVisible(w, &why);
+          const char *png = getenv("PD_OPEN_TRACE_LAYOUT_PNG");
+          if (png && *png)
+            {
+              NSView *view = w.window.contentView;
+              [view lockFocus];
+              NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithFocusedViewRect: view.bounds];
+              [view unlockFocus];
+              [[rep representationUsingType: NSPNGFileType properties: @{}]
+                writeToFile: [NSString stringWithUTF8String: png] atomically: YES];
+            }
+          BOOL xfail = getenv("PD_OPEN_TRACE_LAYOUT_XFAIL") && atoi(getenv("PD_OPEN_TRACE_LAYOUT_XFAIL"));
+          if (ok && xfail)
+            printf("XPASS: trace window detail controls fully visible (%s); remove the expected failure\n", [why UTF8String]);
+          else if (ok)
+            printf("ok: trace window detail controls fully visible (%s)\n", [why UTF8String]);
+          else if (xfail)
+            printf("xfail: trace window detail controls fully visible (%s)\n", [why UTF8String]);
+          else
+            printf("FAIL: trace window detail controls fully visible (%s)\n", [why UTF8String]);
+          exit(ok == !xfail ? 0 : 1);
+        }
       NSString *sample = [NSString stringWithUTF8String: getenv("PD_OPEN_TRACE_SAMPLE")];
       readGate = [NSCondition new];
       Method read = class_getClassMethod([GSPTrace class], @selector(traceWithPath:error:));

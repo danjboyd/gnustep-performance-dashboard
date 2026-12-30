@@ -75,3 +75,26 @@ for theme in Adwaita Sombre; do
   grep -h 'Thread States redraw' "$OUT/$theme.log" || :
   tail -1 "$OUT/$theme.log"
 done
+# Layout at 1280x800 in both themes, on a display of that size: the Thread
+# States trace's window must show the detail pane's controls whole.  Known
+# to fail (v0.1.17 GUI QA, open), so it is an expected failure: "xfail" is
+# logged and the run goes on; a pass ("XPASS") fails until the mark is
+# removed.  PD_OPEN_TRACE_LAYOUT_XFAIL=0 makes it an ordinary check.
+if [ -n "$states" ]; then
+  layout_file=$(mktemp)
+  Xvfb -displayfd 4 -screen 0 1280x800x24 -nolisten tcp -ac 4>"$layout_file" >"$OUT/xvfb-layout.log" 2>&1 &
+  lpid=$!
+  n=0
+  while [ ! -s "$layout_file" ] && [ "$n" -lt 10 ]; do sleep 1; n=$((n + 1)); done
+  [ -s "$layout_file" ] || { echo 'Private 1280x800 Xvfb failed to start'; kill "$lpid" 2>/dev/null; exit 1; }
+  for theme in Adwaita Sombre; do
+    DISPLAY=:$(cat "$layout_file") env GNUSTEP_CONFIG_FILE="$OUT/config-$theme" \
+      PD_OPEN_TRACE_LAYOUT_TRACE="$states" PD_OPEN_TRACE_LAYOUT_PNG="$OUT/layout-1280x800-$theme.png" \
+      PD_OPEN_TRACE_LAYOUT_XFAIL=${PD_OPEN_TRACE_LAYOUT_XFAIL:-1} \
+      "$OUT/checks" -GSTheme "$theme" >"$OUT/layout-$theme.log" 2>&1 \
+      || { cat "$OUT/layout-$theme.log"; kill "$lpid" 2>/dev/null; rm -f "$layout_file"; exit 1; }
+    echo "$theme: $(grep -E '^(ok|xfail|XPASS|FAIL):' "$OUT/layout-$theme.log" | tail -1)"
+  done
+  kill "$lpid" 2>/dev/null || :
+  rm -f "$layout_file"
+fi
