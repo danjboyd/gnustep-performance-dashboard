@@ -2514,7 +2514,7 @@ packaged_table_fixture(NSString *dir, NSString *fileID, NSString *headerID)
   [b image: "/missing/invalid.so" base: 0x3000 start: 0x3100 end: 0x3200 buildID: [NSData data]];
   [b image: "/missing/ambiguous.so" base: 0x4000 start: 0x4100 end: 0x4200 buildID: identifier];
   [b image: "/missing/named.so" base: 0x5000 start: 0x5100 end: 0x5200];
-  [b name: 0x5100 as: "known_function"];
+  [b name: 0x5100 as: @"known_function"];
   uint64_t frames[] = { 0x1100, 0x2101, 0x3101, 0x4101, 0x5101, 0 };
   [b sampleAt: b.start+MS tid: 4242 kind: GSP_SAMPLE_CPU weight: 1 frames: frames count: 6];
   [b end: b.start+2*MS];
