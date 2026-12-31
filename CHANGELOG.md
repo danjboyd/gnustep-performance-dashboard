@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The Dashboard's Hangs view shows where the selected hang's time went:
+  its top functions by self and by total share of all its main-thread
+  samples, as `gstrace report hangs` ranks them, in a table in Extended
+  Detail. The stack under it is labelled as one sample, with how many of
+  the hang's samples it stands for, and double-clicking a hang opens the
+  call tree of exactly the hang's own samples (the range the detail
+  shows), no longer including the run-loop wait that ended it.
+
 - The CSV and JSON exports carry the same hang breakdown as `gstrace
   report hangs`. The CSV `hangs` table keeps its four columns and adds
   `hang`, `samples`, `breakdown`, `thread`, `range_from` and `range_to`; a

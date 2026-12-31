@@ -726,8 +726,17 @@ col(NSString *ident, NSString *title, CGFloat width)
       r.start = hang.startTime;
       r.end = hang.endTime;
       r.payload = hang;
-      r.detail = [NSString stringWithFormat: @"%@ lasting %@ (%lu main-thread samples).\nThe stack below is the one the main thread was in most often.",
-        hang.severityName, GSPFormatDuration(hang.duration), (unsigned long)hang.sampleCount];
+      GSPHangBreakdown *breakdown = [h breakdownForHang: hang inTrace: _renderer.trace];
+      r.detail = [NSString stringWithFormat: @"%@ lasting %@ (%lu main-thread samples).\n%@"
+        @"The stack under it is one sample: the stack the main thread was in most often, "
+        @"which can stand for a small part of the hang.",
+        hang.severityName, GSPFormatDuration(hang.duration), (unsigned long)hang.sampleCount,
+        breakdown.sampleCount
+          ? [NSString stringWithFormat: @"The table below shows where its time went, as a share of its %llu busy samples; "
+              @"by total time it leaves out the %lu caller%@ in every sample (main, the run loop). ",
+              (unsigned long long)breakdown.sampleCount, (unsigned long)breakdown.commonCallerCount,
+              breakdown.commonCallerCount == 1 ? @"" : @"s"]
+          : @"Where its time went was not recorded: it has no busy main-thread samples. "];
       NSDictionary *evidence = [h evidenceForHang: hang];
       NSIndexSet *indices = evidence[@"ioIndices"];
       NSArray *recorded = _renderer.trace.instrumentIdentifiers;
@@ -742,12 +751,12 @@ col(NSString *ident, NSString *title, CGFloat width)
       [r set: @"cpu" text: cpuText sort: cpuRecorded ? evidence[@"cpuSeconds"] : @(-1)];
       [r set: @"io" text: ioText sort: ioRecorded ? @(indices.count) : @(-1)];
       NSMutableString *detail = [NSMutableString stringWithFormat:
-        @"%@\n%@\nDouble-click for all wall-sampled stacks.\n\n%@\n\nMissing CPU samples do not prove blocking. I/O overlap is correlation, not causation.\n",
+        @"%@\n%@\nDouble-click for the call tree of the hang's samples (%.3f–%.3f s on thread %u).\n\n%@\n\nMissing CPU samples do not prove blocking. I/O overlap is correlation, not causation.\n",
         cpuRecorded ? [NSString stringWithFormat: @"Estimated main-thread CPU: %@.", cpuText]
           : @"Main-thread CPU: not recorded (record with Time Profiler to estimate it).",
         ioRecorded ? [NSString stringWithFormat: @"%lu overlapping main-thread I/O calls.", (unsigned long)indices.count]
           : @"Main-thread I/O: not recorded (record with File Activity to see it).",
-        r.detail];
+        breakdown.rangeFrom, breakdown.rangeTo, breakdown.thread, r.detail];
       [indices enumerateIndexesUsingBlock: ^(NSUInteger index, BOOL *stop) {
         const GSPIOEvent *event = &p.ioEvents[index];
         [detail appendFormat: @"%@ %@ — %@\n", [GSPIOAnalysis operationName: event->op],
@@ -1315,7 +1324,19 @@ col(NSString *ident, NSString *title, CGFloat width)
       return;
     }
   PDRow *r = item;
-  [_inspector showTitle: @"Extended Detail" text: r.detail stack: r.stack process: p];
+  if ([r.payload isKindOfClass: [GSPHang class]])
+    {
+      GSPHang *hang = r.payload;
+      GSPHangAnalysis *h = _renderer.hangAnalysis;
+      GSPHangBreakdown *breakdown = [h breakdownForHang: hang inTrace: _renderer.trace];
+      NSNumber *count = [h evidenceForHang: hang][@"stacks"][@(hang.representativeStack)];
+      NSString *label = [NSString stringWithFormat: @"One Sample (%llu of %llu samples)",
+        [count unsignedLongLongValue], (unsigned long long)breakdown.sampleCount];
+      [_inspector showTitle: @"Extended Detail" text: r.detail breakdown: breakdown
+                 stackLabel: label stack: r.stack process: p];
+    }
+  else
+    [_inspector showTitle: @"Extended Detail" text: r.detail stack: r.stack process: p];
   if (r.start && [_delegate respondsToSelector: @selector(detailController:showTimeRangeStart:end:)])
     [_delegate detailController: self showTimeRangeStart: r.start end: r.end];
 }
@@ -1338,8 +1359,12 @@ col(NSString *ident, NSString *title, CGFloat width)
            && [[(PDRow *)item payload] isKindOfClass: [GSPHang class]])
     {
       GSPHang *hang = [(PDRow *)item payload];
+      /* The hang's own samples, as its breakdown and gstrace report hangs'
+         call-tree command count them: up to half a sample period before its
+         end, leaving out the run-loop wait that ended it.  */
+      GSPTime half = (GSPTime)(_renderer.process.wallIntervalMicroseconds ?: 10000) * 500;
       _start = hang.startTime;
-      _end = hang.endTime;
+      _end = hang.endTime > hang.startTime + half ? hang.endTime - half : hang.endTime;
       [_mode selectItemWithTitle: @"Call Tree"];
       _currentMode = @"Call Tree";
       [self reload];

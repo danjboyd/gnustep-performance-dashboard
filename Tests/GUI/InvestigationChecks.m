@@ -45,15 +45,22 @@ static void capture(NSWindowController *controller, NSString *output, NSString *
     }
   [NSApp updateWindows];
 #if !defined(_WIN32)
-  /* A failed NSTask launch raises; uncaught, it opens a modal panel. */
-  if (![[NSFileManager defaultManager] isExecutableFileAtPath: @"/usr/bin/import"])
+  /* A failed NSTask launch raises; uncaught, it opens a modal panel.
+     Without ImageMagick, the project's own capture (run from the checkout,
+     as investigation-gui-checks.sh does), which also keeps 32-bit windows.  */
+  NSString *own = @"Tests/screen-capture.py";
+  BOOL haveImport = [[NSFileManager defaultManager] isExecutableFileAtPath: @"/usr/bin/import"];
+  if (!haveImport && ![[NSFileManager defaultManager] isReadableFileAtPath: own])
     {
-      check(NO, @"screenshot captured (requires /usr/bin/import from ImageMagick)");
+      check(NO, @"screenshot captured (requires /usr/bin/import from ImageMagick or Tests/screen-capture.py)");
       return;
     }
   NSTask *task = [NSTask new];
-  task.launchPath = @"/usr/bin/import";
-  task.arguments = @[@"-window", @"root", [output stringByAppendingPathComponent: name]];
+  task.launchPath = haveImport ? @"/usr/bin/import" : @"/usr/bin/python3";
+  task.arguments = haveImport ? @[@"-window", @"root", [output stringByAppendingPathComponent: name]]
+                              : @[own, [output stringByAppendingPathComponent: name]];
+  if (!haveImport)
+    task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
   BOOL launched = YES;
   @try { [task launch]; [task waitUntilExit]; }
   @catch (NSException *e) { launched = NO; }
@@ -145,8 +152,16 @@ int main(int argc, char **argv)
       [b name: 0x5000 as: @"poll"]; [b name: 0x6000 as: @"-[NSRunLoop runMode:beforeDate:]"];
       uint64_t idle[] = { 0x5010, 0x6010, 0x1010 };
       [b sampleAt: b.start tid: 4242 kind: GSP_SAMPLE_WALL weight: 1 frames: idle count: 3];
+      /* The hang's 40 samples: 14 in make_document itself, 13 each in two
+         functions it calls, so its breakdown has a list by self and by total.  */
+      [b name: 0x7000 as: @"-[Palette layout]"]; [b name: 0x8000 as: @"-[TableBuilder build]"];
+      uint64_t palette[] = { 0x7010, 0x3010, 0x1010 }, tableBuild[] = { 0x8010, 0x3010, 0x1010 };
       for (unsigned i = 1; i <= 40; i++)
-        [b sampleAt: b.start + i * 10000000ull tid: 4242 kind: GSP_SAMPLE_WALL weight: 1 frames: frames count: 2];
+        {
+          const uint64_t *f = i % 3 == 0 ? palette : (i % 3 == 2 ? tableBuild : frames);
+          [b sampleAt: b.start + i * 10000000ull tid: 4242 kind: GSP_SAMPLE_WALL weight: 1
+               frames: (uint64_t *)f count: f == frames ? 2 : 3];
+        }
       [b sampleAt: b.start + 410000000 tid: 4242 kind: GSP_SAMPLE_WALL weight: 1 frames: idle count: 3];
       [b ioAt: b.start duration: 15000000 tid: 4242];
       [b end: b.start + 500000000];
@@ -204,6 +219,32 @@ int main(int argc, char **argv)
       NSOutlineView *outline = [detail valueForKey: @"outline"];
       check(outline.numberOfRows == 1, @"hang evidence list");
       [outline selectRowIndexes: [NSIndexSet indexSetWithIndex: 0] byExtendingSelection: NO];
+      /* Where the hang's time went: its breakdown, in the same order as
+         gstrace report hangs, and the stack labelled as one sample.  */
+      NSOutlineView *breakdown = [inspector valueForKey: @"breakdown"];
+      check(![[inspector valueForKey: @"breakdownScroll"] isHidden], @"the selected hang shows its breakdown");
+      check(breakdown.numberOfRows == 2 + 4 + 2,
+        @"hang breakdown: two lists; by self every function (main with no self time last), by total the two below the common callers");
+      check([[breakdown itemAtRow: 0] isEqual: @"By self time"]
+        && [[[breakdown itemAtRow: 1] name] isEqual: @"make_document"]
+        && [[[breakdown itemAtRow: 2] name] isEqual: @"-[Palette layout]"]
+        && [[[breakdown itemAtRow: 4] name] isEqual: @"main"]
+        && [[breakdown itemAtRow: 5] isEqual: @"By total time"]
+        && [[[breakdown itemAtRow: 6] name] isEqual: @"-[Palette layout]"],
+        @"hang breakdown rows in the report's order");
+      NSString *selfShare = [[breakdown dataSource] outlineView: breakdown
+        objectValueForTableColumn: [breakdown tableColumnWithIdentifier: @"self"] byItem: [breakdown itemAtRow: 1]];
+      check([selfShare isEqual: @"35.0%"], [@"make_document's self share of the hang: " stringByAppendingString: selfShare]);
+      check(NSMaxY([breakdown rectOfRow: breakdown.numberOfRows - 1])
+              <= NSHeight([[[inspector valueForKey: @"breakdownScroll"] contentView] bounds]) + 1,
+        @"every breakdown row is visible without scrolling");
+      check(NSMaxX([breakdown rectOfColumn: 2])
+              <= NSWidth([[[inspector valueForKey: @"breakdownScroll"] contentView] bounds]) + 1,
+        @"the breakdown's share columns fit across the pane");
+      NSTableView *stackTable = [inspector valueForKey: @"frames"];
+      NSString *stackLabel = [[[stackTable tableColumnWithIdentifier: @"symbol"] headerCell] stringValue];
+      check([stackLabel isEqual: @"One Sample (14 of 40 samples)"],
+        [@"the hang's stack is labelled as one sample: " stringByAppendingString: stackLabel]);
       capture(hangController, output, @"hang-evidence.png");
       /* Dispatch the actual outline gesture. Merely changing the popup mode
          does not exercise rowDoubleClicked: or its inspection-range update. */
@@ -219,8 +260,10 @@ int main(int argc, char **argv)
         @"hang-row double-click enters wall call tree");
       GSPHang *hang = detail.renderer.hangAnalysis.hangs.firstObject;
       check([[detail valueForKey: @"start"] unsignedLongLongValue] == hang.startTime
-        && [[detail valueForKey: @"end"] unsignedLongLongValue] == hang.endTime,
-        @"hang drill-down narrows the inspection range to the selected hang");
+        && [[detail valueForKey: @"end"] unsignedLongLongValue] == hang.endTime - 5000000,
+        @"hang drill-down narrows the inspection range to the hang's own samples, as its breakdown counts them");
+      check(![[inspector valueForKey: @"breakdownScroll"] isHidden] == NO,
+        @"the call tree's inspector has no hang breakdown");
       check(outline.numberOfRows > 0, @"whole-hang wall stack tree");
       capture(hangController, output, @"hang-stacks.png"); [hangController close];
       NSString *source = [NSString stringWithFormat: @"%s:1", __FILE__];
