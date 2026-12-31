@@ -86,6 +86,7 @@ FOUNDATION_EXPORT NSString * const GSPSymbolicatorSourceLocationsDidChangeNotifi
    stacks count again; unused definitions and transparent agent frames do not.
    Also returns separately labelled CPU-sample-weighted totals (no wall weight).
    Keys: frames, unresolved, stacks, modules (path/frames/unresolved),
+   with symbolHint on unresolved module rows (guidance, not a diagnosis),
    cpuFrames, cpuUnresolved, cpuSampleWeight. This resolves symbols lazily. */
 - (NSDictionary *) resolutionSummary;
 

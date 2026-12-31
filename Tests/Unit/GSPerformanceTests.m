@@ -2505,6 +2505,48 @@ packaged_table_fixture(NSString *dir, NSString *fileID, NSString *headerID)
       }
 }
 
+- (void) testResolutionSummaryHintsUseRecordedIdentityWithoutChangingNames
+{
+  NSData *identifier = [NSData dataWithBytes: "\x11\x22\x33\x44" length: 4];
+  TraceBuilder *b = [[TraceBuilder alloc] initWithPID: 4242];
+  [b image: "/missing/legacy.so" base: 0x1000 start: 0x1100 end: 0x1200];
+  [b image: "/missing/current.so" base: 0x2000 start: 0x2100 end: 0x2200 buildID: identifier];
+  [b image: "/missing/invalid.so" base: 0x3000 start: 0x3100 end: 0x3200 buildID: [NSData data]];
+  [b image: "/missing/ambiguous.so" base: 0x4000 start: 0x4100 end: 0x4200 buildID: identifier];
+  [b image: "/missing/named.so" base: 0x5000 start: 0x5100 end: 0x5200];
+  [b name: 0x5100 as: @"known_function"];
+  uint64_t frames[] = { 0x1100, 0x2101, 0x3101, 0x4101, 0x5101, 0 };
+  [b sampleAt: b.start+MS tid: 4242 kind: GSP_SAMPLE_CPU weight: 1 frames: frames count: 6];
+  [b end: b.start+2*MS];
+  GSPTrace *trace = [self traceFrom: b name: @"symbol-hints" instruments: nil];
+  /* A present zero-length suffix is invalid, unlike an absent legacy ID. */
+  XCTAssertFalse([trace.targetProcess.images[0] buildIDInvalid]);
+  XCTAssertTrue([trace.targetProcess.images[2] buildIDInvalid]);
+  XCTAssertEqual([[trace.targetProcess.images[2] buildID] length], (NSUInteger)0);
+  /* Model a mapping whose lifetime could not be attributed. */
+  for (GSPImage *image in trace.targetProcess.images)
+    if ([image.path isEqual: @"/missing/ambiguous.so"]) image.identityAmbiguous = YES;
+  GSPSymbolicator *symbolicator = trace.targetProcess.symbolicator;
+  NSArray *before = [[symbolicator symbolsForStack: trace.targetProcess.samples[0].stack]
+    valueForKey: @"name"];
+  NSDictionary *summary = [symbolicator resolutionSummary];
+  NSMutableDictionary *rows = [NSMutableDictionary dictionary];
+  for (NSDictionary *row in summary[@"modules"]) rows[row[@"path"]] = row;
+  XCTAssertEqual([summary[@"frames"] unsignedIntegerValue], (NSUInteger)6);
+  XCTAssertEqual([summary[@"unresolved"] unsignedIntegerValue], (NSUInteger)5);
+  XCTAssertTrue([rows[@"/missing/legacy.so"][@"symbolHint"] containsString: @"No build ID was recorded"]);
+  NSString *hint = rows[@"/missing/current.so"][@"symbolHint"];
+  XCTAssertTrue([hint containsString: @"may be stripped"]);
+  XCTAssertTrue([hint containsString: @"exact build-ID-matching"]);
+  XCTAssertTrue([hint containsString: @"/usr/lib/debug or GSP_DEBUG_ROOTS"]);
+  XCTAssertTrue([rows[@"/missing/invalid.so"][@"symbolHint"] containsString: @"invalid or ambiguous"]);
+  XCTAssertTrue([rows[@"/missing/ambiguous.so"][@"symbolHint"] containsString: @"invalid or ambiguous"]);
+  XCTAssertTrue([rows[@"[unknown image]"][@"symbolHint"] containsString: @"may be JIT/generated code"]);
+  XCTAssertNil(rows[@"/missing/named.so"][@"symbolHint"]);
+  XCTAssertEqualObjects(before, [[symbolicator symbolsForStack: trace.targetProcess.samples[0].stack]
+    valueForKey: @"name"]);
+}
+
 - (void) testResolutionSummaryAllocationsAndAgentFiltering
 {
   TraceBuilder *b = [[TraceBuilder alloc] initWithPID: 4242];

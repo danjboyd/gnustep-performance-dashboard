@@ -1839,10 +1839,12 @@ is_agent(GSPSymbol *s)
     {
       NSMutableDictionary *row = [modules objectForKey: path];
       NSMutableSet *identifiers = [NSMutableSet set];
-      BOOL invalid = NO, ambiguous = NO;
+      BOOL invalid = NO, ambiguous = NO, haveImage = NO, missingID = NO;
       for (GSPImage *image in _process.images)
         if ([image.path isEqual: path])
           {
+            haveImage = YES;
+            missingID |= image.buildID.length == 0;
             if ([image.buildID length]) [identifiers addObject: hex_string(image.buildID)];
             invalid |= image.buildIDInvalid;
             ambiguous |= image.identityAmbiguous;
@@ -1851,6 +1853,19 @@ is_agent(GSPSymbol *s)
         row[@"buildID"] = [identifiers anyObject];
       row[@"identityStatus"] = invalid ? @"invalid" : ambiguous || identifiers.count > 1 ? @"ambiguous"
         : identifiers.count ? @"recorded" : @"legacy/missing";
+      if ([row[@"unresolved"] unsignedLongLongValue] > 0)
+        {
+          /* A missing name does not prove stripping or generated code.
+             Keep these hints separate from names and identity decisions. */
+          if (!haveImage)
+            row[@"symbolHint"] = @"No recorded image covers these frames; they may be JIT/generated code or missing image metadata. Obtain symbols from the code producer; library debug-symbol packages may not help.";
+          else if (invalid || ambiguous || identifiers.count > 1)
+            row[@"symbolHint"] = @"Recorded image identity is invalid or ambiguous; obtain a clean recording and its matching original image before adding debug symbols.";
+          else if (missingID)
+            row[@"symbolHint"] = @"No build ID was recorded for at least one image here; local identity is unverified. Obtain the exact original binary and its debug symbols, then use GSP_DEBUG_ROOTS for local lookup.";
+          else
+            row[@"symbolHint"] = @"Names are unavailable; the image may be stripped or lack a symbol for these addresses. Obtain exact build-ID-matching symbols from your distribution's debug-symbol package or a debuginfod server you trust; place them under /usr/lib/debug or GSP_DEBUG_ROOTS. PD does not download them.";
+        }
       [rows addObject: row];
     }
   return @{ @"frames": @(frames), @"unresolved": @(unknown), @"tableNamed": @(tableNamed),

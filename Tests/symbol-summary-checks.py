@@ -12,6 +12,10 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = Path(os.environ.get("PD_TEST_GSTRACE", str(ROOT/"Tools/gstrace/obj/gstrace")))
+LEGACY_HINT = ("No build ID was recorded for at least one image here; local identity is unverified. "
+               "Obtain the exact original binary and its debug symbols, then use GSP_DEBUG_ROOTS for local lookup.")
+UNKNOWN_HINT = ("No recorded image covers these frames; they may be JIT/generated code or missing image metadata. "
+                "Obtain symbols from the code producer; library debug-symbol packages may not help.")
 
 
 def record(kind, payload=b"", aux=0, when=1000000000):
@@ -60,18 +64,25 @@ with tempfile.TemporaryDirectory(prefix="pd-symbol-cli-") as tmp:
         assert "2 of 3 frames unresolved across 1 distinct referenced stacks" in info,info
         assert "libpartial.so: 1 of 2 unresolved" in info,info
         assert "[unknown image]: 1 of 1 unresolved" in info,info
+        for hint in [LEGACY_HINT, UNKNOWN_HINT]:
+            assert info.count("      hint: " + hint + "\n") == 1, info
         assert ("CPU-sample-weighted frames: 10 of 15 unresolved (weight 5" in info)==cpu,info
         assert "0/0" not in info
         report=run("report",path,"allocations","--symbol-summary")
         assert "Symbols:" in report and "Peak live heap:" in report
+        for hint in [LEGACY_HINT, UNKNOWN_HINT]:
+            assert report.count("      hint: " + hint + "\n") == 1, report
         assert "Symbols:" not in run("report",path,"allocations")
+        assert "hint:" not in run("report",path,"allocations")
         csv=run("export",path,"--format","csv","--table","allocations")
         assert csv.startswith("time,free_time,address,size,category,tid,responsible\n"),csv
         assert "Symbols:" not in csv
+        assert "hint:" not in csv
         embedded=run("symbolicate",path,"--embed")
         assert re.search(r"symbols-4242\.plist: [1-9][0-9]* symbols", embedded), embedded
         after=run("info",path)
         assert [l for l in info.splitlines() if "Symbols:" in l]==[l for l in after.splitlines() if "Symbols:" in l]
+        assert [l for l in info.splitlines() if "hint:" in l]==[l for l in after.splitlines() if "hint:" in l]
         # GNUstep writes its legacy text plist; the unit test checks parsed keys.
         names=(path/"symbols-4242.plist").read_bytes()
         assert b"0x0" in names and b"ffffffffffffffff" not in names
@@ -79,5 +90,6 @@ with tempfile.TemporaryDirectory(prefix="pd-symbol-cli-") as tmp:
     empty=root/"empty.gstrace";fixture(empty,empty=True)
     info=run("info",empty)
     assert "Symbols: no frames in referenced stacks." in info and "CPU-sample-weighted" not in info
+    assert "hint:" not in info
     print("PASS unused definitions excluded and empty trace has no fabricated denominator")
 print("All 3 CLI symbol-summary scenarios passed.")
