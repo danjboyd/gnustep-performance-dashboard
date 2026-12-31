@@ -2283,12 +2283,38 @@ table_failing_realloc(void *ptr, size_t size)
   return realloc(ptr, size);
 }
 
+/* Called synchronously and never stored. Keeping the block nonescaping also
+   avoids retaining its captures after an exception on the ARM test runtime. */
 static NSString *
-raised_name(void (^block)(void))
+raised_name(__attribute__((noescape)) void (^block)(void))
 {
   @try { block(); }
   @catch (NSException *e) { return [e name]; }
   return nil;
+}
+
+- (void) testSynchronousExceptionHelperReleasesItsCapturedObject
+{
+  /* A trace-independent regression for the helper used by the poisoned-reload
+     checks. Both normal and exceptional returns must release their captures. */
+  for (NSNumber *throwing in @[@NO, @YES])
+    {
+      __weak NSObject *observed = nil;
+      @autoreleasepool
+        {
+          NSObject *owner = [NSObject new];
+          observed = owner;
+          NSString *raised = raised_name(^{
+            (void)[owner class];
+            if (throwing.boolValue)
+              [NSException raise: @"HelperLifetimeProbe" format: @"probe"];
+          });
+          if (throwing.boolValue) XCTAssertEqualObjects(raised, @"HelperLifetimeProbe");
+          else XCTAssertNil(raised);
+          owner = nil;
+        }
+      XCTAssertNil(observed, @"The synchronous exception helper retained its capture (%@)", throwing);
+    }
 }
 
 static NSString *
