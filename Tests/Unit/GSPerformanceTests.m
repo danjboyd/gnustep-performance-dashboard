@@ -301,6 +301,41 @@ static unsigned dropped_analyses;
 - (void) dealloc { dropped_analyses++; }
 @end
 
+static unsigned dropped_hang_analyses;
+@interface CountingHangAnalysis : GSPHangAnalysis
+@end
+@implementation CountingHangAnalysis
+- (void) dealloc { dropped_hang_analyses++; }
+@end
+
+static GSPHangFactoryFunction saved_hang_factory;
+static unsigned hang_factory_hits;
+static BOOL completed_hang_at_failure;
+static __weak GSPHang *first_factory_hang;
+static GSPHang *
+failing_hang_factory(void)
+{
+  hang_factory_hits++;
+  if (hang_factory_hits == 2)
+    {
+      completed_hang_at_failure = first_factory_hang.sampleCount == 5;
+      [NSException raise: NSMallocException format: @"simulated hang factory failure"];
+    }
+  GSPHang *hang = saved_hang_factory();
+  if (hang_factory_hits == 1) first_factory_hang = hang;
+  return hang;
+}
+
+static NSArray *
+hang_signature(GSPHangAnalysis *analysis)
+{
+  NSMutableArray *hangs = [NSMutableArray array];
+  for (GSPHang *hang in analysis.hangs)
+    [hangs addObject: @[@(hang.startTime), @(hang.endTime), @(hang.sampleCount),
+      @(hang.representativeStack), @(hang.severity)]];
+  return hangs;
+}
+
 static GSPGrowthSiteFactoryFunction saved_growth_site_factory;
 static unsigned growth_site_factory_hits;
 static BOOL growth_cache_populated_at_failure;
@@ -2352,6 +2387,70 @@ raised_name(__attribute__((noescape)) void (^block)(void))
           owner = nil;
         }
       XCTAssertNil(observed, @"The synchronous exception helper retained its capture (%@)", throwing);
+    }
+}
+
+- (void) testHangFactoryFailureReleasesCapturedAnalysisAndCompletedHangs
+{
+  TraceBuilder *builder = named_builder();
+  uint64_t idle[] = { A_POLL + 0x10, A_RUNLOOP + 0x10, A_MAIN + 0x10 };
+  uint64_t busy[] = { A_HELPER + 0x10, A_MAIN + 0x10 };
+  [builder sampleAt: builder.start + MS tid: 4242 kind: GSP_SAMPLE_WALL weight: 1 frames: idle count: 3];
+  for (unsigned run = 0; run < 2; run++)
+    {
+      for (unsigned sample = 0; sample < 5; sample++)
+        [builder sampleAt: builder.start + (10 + run * 70 + sample * 10) * MS
+          tid: 4242 kind: GSP_SAMPLE_WALL weight: 1 frames: busy count: 2];
+      [builder sampleAt: builder.start + (60 + run * 70) * MS
+        tid: 4242 kind: GSP_SAMPLE_WALL weight: 1 frames: idle count: 3];
+    }
+  [builder end: builder.start + 150 * MS];
+  NSString *path = [builder writeBundleNamed: @"hang-capture-failure" instruments: nil];
+  [_bundles addObject: path];
+  NSArray *reference = nil;
+  @autoreleasepool
+    {
+      GSPTrace *trace = [GSPTrace traceWithPath: path error: NULL];
+      GSPHangAnalysis *control = [[GSPHangAnalysis alloc] initWithProcess: trace.targetProcess thresholdSeconds: .025];
+      XCTAssertEqual(control.hangs.count, (NSUInteger)2);
+      for (GSPHang *hang in control.hangs)
+        { XCTAssertEqual(hang.sampleCount, (NSUInteger)5); XCTAssertEqualWithAccuracy(hang.duration, .05, .000001); }
+      reference = hang_signature(control);
+    }
+  __weak GSPTrace *weakTrace = nil;
+  __weak GSPProcess *weakProcess = nil;
+  dropped_hang_analyses = 0;
+  first_factory_hang = nil;
+  @autoreleasepool
+    {
+      GSPTrace *trace = [GSPTrace traceWithPath: path error: NULL];
+      GSPProcess *process = trace.targetProcess;
+      weakTrace = trace; weakProcess = process;
+      saved_hang_factory = GSPHangFactory;
+      hang_factory_hits = 0;
+      completed_hang_at_failure = NO;
+      GSPHangFactory = failing_hang_factory;
+      NSString *raised = nil;
+      @try
+        { raised = raised_name(^{ (void)[[CountingHangAnalysis alloc] initWithProcess: process thresholdSeconds: .025]; }); }
+      @finally
+        { GSPHangFactory = saved_hang_factory; saved_hang_factory = NULL; }
+      XCTAssertEqualObjects(raised, NSMallocException);
+      XCTAssertEqual(hang_factory_hits, 2u, @"Failure must follow one completed hang");
+      XCTAssertTrue(completed_hang_at_failure);
+      XCTAssertFalse(trace.poisoned);
+      XCTAssertFalse(process.poisoned);
+      process = nil; trace = nil;
+    }
+  XCTAssertEqual(dropped_hang_analyses, 1u, @"Failed hang constructor retained its analysis");
+  XCTAssertNil(weakTrace);
+  XCTAssertNil(weakProcess, @"Hang close block retained its process after simulated failure");
+  XCTAssertNil(first_factory_hang, @"Hang close block retained its completed hang list");
+  @autoreleasepool
+    {
+      GSPTrace *fresh = [GSPTrace traceWithPath: path error: NULL];
+      GSPHangAnalysis *analysis = [[GSPHangAnalysis alloc] initWithProcess: fresh.targetProcess thresholdSeconds: .025];
+      XCTAssertEqualObjects(hang_signature(analysis), reference);
     }
 }
 

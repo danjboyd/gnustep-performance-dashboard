@@ -55,6 +55,14 @@ GSPFormatCPUSampleSummary(double cpuSeconds, uint64_t weightTicks, uint64_t samp
 }
 @end
 
+static GSPHang *
+new_hang(void)
+{
+  return [GSPHang new];
+}
+
+GSPHangFactoryFunction GSPHangFactory = new_hang;
+
 @implementation GSPHangAnalysis
 {
   GSPProcess *_process;
@@ -146,7 +154,7 @@ base_symbol(NSString *name)
     double d = (double)(end - runStart) / 1e9;
     if (d >= threshold)
       {
-        GSPHang *h = [GSPHang new];
+        GSPHang *h = GSPHangFactory();
         h.startTime = runStart;
         h.endTime = end;
         h.sampleCount = runSamples;
