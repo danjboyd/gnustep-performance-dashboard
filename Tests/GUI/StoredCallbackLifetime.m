@@ -11,6 +11,7 @@ static const char *names[] = { "load-completion", "baseline-loader", "history-fi
 static unsigned calls[LifecycleCount], freed[LifecycleCount];
 static __weak id observed[LifecycleCount];
 static BOOL load_done, load_success, load_error;
+static __weak PDWelcomeHistory *observed_history;
 
 @interface StoredCapture : NSObject
 @property (nonatomic) unsigned slot;
@@ -43,12 +44,13 @@ load_completion_case(void)
             [[NSRunLoop currentRunLoop] runMode: NSDefaultRunLoopMode
               beforeDate: [NSDate dateWithTimeIntervalSinceNow: .01]];
           }
+      BOOL slotReleased = [controller valueForKey: @"loadCompletion"] == nil;
       valid = aliveWhileStored && load_done && !load_success && load_error
-        && calls[LoadCompletion] == 1 && !controller.isLoading;
+        && calls[LoadCompletion] == 1 && !controller.isLoading && slotReleased;
       [controller.window close];
       controller = nil;
-      printf("BOUNDARY case=load-completion alive_while_stored=%d completed=%d success=%d error=%d\n",
-        aliveWhileStored, load_done, load_success, load_error);
+      printf("BOUNDARY case=load-completion alive_while_stored=%d completed=%d success=%d error=%d slot_released=%d\n",
+        aliveWhileStored, load_done, load_success, load_error, slotReleased);
     }
   return valid;
 }
@@ -75,9 +77,10 @@ baseline_loader_case(void)
       /* Public replacement releases the real _runLoader slot. It stays an
          escaping callback; the test does not alter its declared contract. */
       [controller offerBaselineRuns: @[@"Other"] current: @"Current" selected: NSNotFound loader: nil];
-      valid = aliveWhileStored && calls[BaselineLoader] == 1;
+      BOOL slotReleased = [controller valueForKey: @"runLoader"] == nil;
+      valid = aliveWhileStored && calls[BaselineLoader] == 1 && slotReleased;
       [window close]; controller = nil; window = nil;
-      printf("BOUNDARY case=baseline-loader alive_while_stored=%d replaced=1\n", aliveWhileStored);
+      printf("BOUNDARY case=baseline-loader alive_while_stored=%d replaced=1 slot_released=%d\n", aliveWhileStored, slotReleased);
     }
   return valid;
 }
@@ -93,6 +96,7 @@ history_exists_case(void)
       NSMutableDictionary *defaults = [@{@"PDRecentTraces": @[@"/synthetic.trace"]} mutableCopy];
       PDWelcomeHistory *history = [[PDWelcomeHistory alloc] initWithDefaults: defaults
         fileExists: ^BOOL(NSString *path) { (void)path; [capture touch]; return YES; }];
+      observed_history = history;
       capture = nil;
       BOOL aliveWhileStored = observed[HistoryExists] != nil;
       NSArray *traces = history.recentTraces;
@@ -113,6 +117,9 @@ main(void)
       @autoreleasepool { valid[LoadCompletion] = load_completion_case(); }
       @autoreleasepool { valid[BaselineLoader] = baseline_loader_case(); }
       @autoreleasepool { valid[HistoryExists] = history_exists_case(); }
+      BOOL historyOwnerAlive = observed_history != nil;
+      valid[HistoryExists] &= !historyOwnerAlive;
+      printf("BOUNDARY case=history-file-exists owner_alive_after_frame_and_pool=%d\n", historyOwnerAlive);
       BOOL all = YES;
       /* Observation follows the noinline fixture's return and caller pool
          drain, so literal temporaries cannot remain in that caller frame. */
