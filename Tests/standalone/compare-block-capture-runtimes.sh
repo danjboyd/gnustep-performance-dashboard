@@ -29,6 +29,7 @@ for pd_compare_version in release master before-425 after-425; do
     > "$pd_compare_evidence/source-identity.txt"
   git -C "$pd_compare_source" status --porcelain \
     > "$pd_compare_evidence/source-clean-before.txt"
+  cp "$pd_compare_source/COPYING" "$pd_compare_evidence/upstream-COPYING"
   cmake -S "$pd_compare_source" -B "$pd_compare_build" -G Ninja \
     -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
     -DTESTS=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo \
