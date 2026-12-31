@@ -234,21 +234,14 @@ cp "$repo_root/Dashboard/Resources/PerformanceDashboard.png" \
 licenses="$stage_root/metadata/licenses"
 # Every notice carries its license text; a missing file stops the stage.
 notice() {
-  local file="$1" name="$2" license="$3" url="$4" text
-  shift 4
-  [[ $# -gt 0 ]] || set -- ""
-  for text in "$@"; do
-    if [[ -z "$text" || ! -f "$text" ]]; then
-      echo "package-stage: license text for $name not found: ${text:-(none given)}" >&2
-      exit 1
-    fi
-  done
+  local file="$1" name="$2" license="$3" url="$4" text="${5:-}"
+  if [[ -z "$text" || ! -f "$text" ]]; then
+    echo "package-stage: license text for $name not found: ${text:-(none given)}" >&2
+    exit 1
+  fi
   {
-    printf '%s\nLicense: %s\nSource: %s\n' "$name" "$license" "$url"
-    for text in "$@"; do
-      printf '\n'
-      cat "$text"
-    done
+    printf '%s\nLicense: %s\nSource: %s\n\n' "$name" "$license" "$url"
+    cat "$text"
   } > "$licenses/$file"
 }
 license_texts="$repo_root/packaging/linux/licenses"
@@ -266,10 +259,10 @@ notice GNUstep-back.txt "GNUstep Back (libgnustep-back)" "LGPL-2.1-or-later" \
   "https://github.com/gnustep/libs-back" "$license_texts/libs-back-COPYING.LIB"
 notice libobjc2.txt "libobjc2 (GNUstep Objective-C runtime)" "MIT" \
   "https://github.com/gnustep/libobjc2" "$license_texts/libobjc2-COPYING"
-notice libdispatch.txt "libdispatch and libBlocksRuntime (swift-corelibs-libdispatch)" "Apache-2.0 WITH Swift-exception" \
+notice libdispatch.txt "libdispatch (swift-corelibs-libdispatch)" "Apache-2.0" \
   "https://github.com/swiftlang/swift-corelibs-libdispatch" "$license_texts/libdispatch-LICENSE"
 notice GNUstep-tools.txt "GNUstep tools: defaults, make_services (libs-base, libs-gui; GPL-3.0-or-later), gpbs (libs-back; GPL-3.0-or-later), gdnc (libs-base; GPL-2.0-or-later)" \
-  "GPL-3.0-or-later AND GPL-2.0-or-later" "https://github.com/gnustep" "$license_texts/GPL-3.0.txt" "$license_texts/GPL-2.0.txt"
+  "GPL-3.0-or-later AND GPL-2.0-or-later" "https://github.com/gnustep" "$license_texts/GPL-3.0.txt"
 notice gnustep-packager-updater.txt "gnustep-packager updater (GPUpdaterCore, GPUpdaterUI, gp-update-helper)" "MIT" \
   "https://github.com/danjboyd/gnustep-packager" "$license_texts/gnustep-packager-LICENSE"
 notice Monocypher.txt "Monocypher (in gp-update-helper)" "BSD-2-Clause OR CC0-1.0" \

@@ -26,7 +26,7 @@
       "command": "./scripts/package-build.sh"
     },
     "stage": {
-      "command": "./scripts/package-stage.sh dist/stage",
+      "command": "./scripts/package-stage.sh dist/stage && ./scripts/package-stage-notices.sh dist/stage",
       "outputRoot": "../dist/stage"
     }
   },
@@ -224,7 +224,7 @@
       },
       {
         "name": "libdispatch",
-        "license": "Apache-2.0 WITH Swift-exception",
+        "license": "Apache-2.0",
         "source": "runtime/lib/libdispatch.so and libBlocksRuntime.so (from the same source)",
         "homepage": "https://github.com/swiftlang/swift-corelibs-libdispatch",
         "libraries": ["libdispatch", "libBlocksRuntime"],
