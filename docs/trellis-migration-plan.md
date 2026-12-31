@@ -131,7 +131,7 @@ Thread grouping, inversion, flattening and Top Functions change tree shape.
 
 | Real input | Known input metadata and provenance | Actual total nodes / widest level / max siblings / max depth / expanded-visible rows |
 |---|---|---|
-| `big.gstrace`, recorded 2026-12-25 | Lead's retained ledger (message #9158307): event stream 2,739,788,360 bytes, SHA prefix `06c8dd66…`; 46,978,563 alloc+free events, 12,094,618 tag events, 1,022 defined stacks. Allocation trace, **no CPU samples**. Full identity and selected allocation-tree options must accompany the measurement. | **Pending** the owner-run allocation-tree/export measurement. These metadata counts are not measured tree nodes, width, depth or rendered rows, and no row estimate is substituted. |
+| `big.gstrace`, recorded 2026-12-25 | Project records: event stream 2,739,788,360 bytes, SHA prefix `06c8dd66…`; 46,978,563 alloc+free events, 12,094,618 tag events, 1,022 defined stacks. Allocation trace, **no CPU samples**. Full identity and selected allocation-tree options must accompany the measurement. | **Pending** the owner-run allocation-tree/export measurement. These metadata counts are not measured tree nodes, width, depth or rendered rows, and no row estimate is substituted. |
 | Arlen soak trace | No existing tree-size export/measurement supplied; input is retained with the laptop workload. | **Pending / not measured.** No new laptop capture or database query is requested by this planning document. |
 
 No maximum real-world scale is established yet. A synthetic test size or the
