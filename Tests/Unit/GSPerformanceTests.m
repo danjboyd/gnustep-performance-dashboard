@@ -2438,6 +2438,54 @@ raised_name(__attribute__((noescape)) void (^block)(void))
     }
 }
 
+- (void) testCallTreeFormatterReleasesCapturesOnReturnAndThrow
+{
+  for (NSNumber *throwing in @[@NO, @YES])
+    {
+      __weak NSObject *weakOwner = nil;
+      __weak GSPTrace *weakTrace = nil;
+      __weak GSPProcess *weakProcess = nil;
+      __block unsigned formatterHits = 0;
+      @autoreleasepool
+        {
+          GSPTrace *trace = [self traceFrom: [self cpuBuilder] name: throwing.boolValue ? @"formatter-throw" : @"formatter-return" instruments: nil];
+          GSPProcess *process = trace.targetProcess;
+          GSPCallTree *tree = [GSPCallTree cpuTreeForProcess: process start: 0 end: 0 threads: nil options: 0];
+          NSString *reference = [tree textWithMaxDepth: 0 minPercent: 0 weightFormatter: nil];
+          XCTAssertTrue([reference rangeOfString: @"-[Worker compute]"].location != NSNotFound);
+          NSObject *owner = [NSObject new];
+          weakOwner = owner; weakTrace = trace; weakProcess = process;
+          __block NSString *actual = nil;
+          NSString *raised = raised_name(^{
+            actual = [tree textWithMaxDepth: 0 minPercent: 0 weightFormatter: ^NSString *(uint64_t weight) {
+              (void)[owner class];
+              (void)[process class];
+              formatterHits++;
+              if (throwing.boolValue && formatterHits == 3)
+                [NSException raise: @"FormatterLifetimeProbe" format: @"simulated formatter failure"];
+              return [NSString stringWithFormat: @"%llu", (unsigned long long)weight];
+            }];
+          });
+          XCTAssertTrue(formatterHits > 0, @"The real renderer must invoke its formatter");
+          if (throwing.boolValue)
+            {
+              XCTAssertEqualObjects(raised, @"FormatterLifetimeProbe");
+              XCTAssertEqual(formatterHits, 3u, @"Failure must occur after rendering enters a child node");
+            }
+          else
+            {
+              XCTAssertNil(raised);
+              XCTAssertEqualObjects(actual, reference);
+              XCTAssertEqualObjects([tree textWithMaxDepth: 0 minPercent: 0 weightFormatter: nil], reference);
+            }
+          owner = nil; tree = nil; process = nil; trace = nil;
+        }
+      XCTAssertNil(weakOwner, @"Formatter retained its capture after %@", throwing.boolValue ? @"throw" : @"return");
+      XCTAssertNil(weakTrace);
+      XCTAssertNil(weakProcess, @"Formatter retained its captured process after %@", throwing.boolValue ? @"throw" : @"return");
+    }
+}
+
 - (void) testExportWriterFailureReleasesCapturesAndCleansOutput
 {
   for (NSNumber *named in @[@NO, @YES])
