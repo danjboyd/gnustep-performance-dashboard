@@ -4,6 +4,7 @@
 import hashlib
 import base64
 import os
+import struct
 import subprocess
 import sys
 from unittest.mock import patch
@@ -224,6 +225,42 @@ class AssemblyChecks(unittest.TestCase):
         feed["releases"][0]["assets"][0]["url"] = "https://example.invalid/old.msi"
         write_json(self.feeds["msi"], feed)
         self.refused("Wrong release download URL")
+
+    def add_icon(self, width=128, height=128, **changes):
+        name = f"PerformanceDashboard-{VERSION}-x86_64.icon.png"
+        data = (b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR"
+                + struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0) + b"\0\0\0\0")
+        (self.linux / name).write_bytes(data)
+        feed = assembly.load(self.feeds["appimage"])
+        feed["package"]["icon"] = dict({"name": name, "url": f"{assembly.REPOSITORY}/releases/download/v{VERSION}/{name}",
+                                        "sha256": hashlib.sha256(data).hexdigest(), "width": 128, "height": 128}, **changes)
+        write_json(self.feeds["appimage"], feed)
+        return name
+
+    def test_feed_icon_is_a_published_asset_in_the_checksums(self):
+        name = self.add_icon()
+        self.assemble()
+        self.assertTrue((self.output / name).is_file())
+        self.assertIn(name, assembly.load(self.output / "assembly.json")["validatedPayloads"])
+        self.assertIn(f"{assembly.digest(self.output / name)}  {name}\n", (self.output / "SHA256SUMS").read_text())
+
+    def test_wrong_or_missing_feed_icon_is_refused(self):
+        for changes, message in [({"sha256": "0" * 64}, "icon digest"),
+                                 ({"url": "https://example.invalid/icon.png"}, "icon download URL"),
+                                 ({"width": 256}, "icon size"),
+                                 ({"name": "other.icon.png"}, "Missing feed icon")]:
+            self.add_icon(**changes)
+            self.refused(message)
+        name = self.add_icon()
+        (self.linux / name).unlink()
+        self.refused("Missing feed icon")
+
+    def test_unlinked_icon_file_is_refused(self):
+        self.add_icon()
+        feed = assembly.load(self.feeds["appimage"])
+        del feed["package"]["icon"]
+        write_json(self.feeds["appimage"], feed)
+        self.refused("Unreferenced binary artifact")
 
     def test_unreferenced_stale_binary_is_refused(self):
         (self.windows / "old.msi").write_bytes(b"stale")

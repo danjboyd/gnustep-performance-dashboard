@@ -25,8 +25,10 @@ Commits use Daniel Boyd <danieljboyd@icloud.com>.
 
 Linux assets are `PerformanceDashboard-<version>-x86_64.AppImage`, its
 `.zsync`, `SHA256SUMS`, provenance JSON, update-feed JSON, and the corresponding-source archive
-`PerformanceDashboard-<version>-sources.tar.gz`. Checksums cover the
-AppImage, zsync, provenance and source archive. Preserve the exact package hashes with acceptance
+`PerformanceDashboard-<version>-sources.tar.gz`. Since v0.1.19 they also include the
+app icon, `PerformanceDashboard-<version>-x86_64.icon.png`, which the packager writes and
+the feed links as `package.icon`. Checksums cover the
+AppImage, zsync, provenance, feed, icon, source archive and `assembly.json`. Preserve the exact package hashes with acceptance
 results. The download documentation must name tested distributions and
 recording prerequisites, including host libunwind and binutils.
 
@@ -512,7 +514,11 @@ plans. It derives release filenames from the explicit reviewed stable version
 and selected architectures. The inventory JSON must contain `files` (name to
 SHA256) and `sizes` (name to byte length) for exactly those names: seven for
 one architecture, or eleven for both (one shared sources archive,
-`SHA256SUMS`, `assembly.json`, and four files per architecture). Supply the
+`SHA256SUMS`, `assembly.json`, and four files per architecture), plus each
+architecture's `.icon.png` for releases from v0.1.19 on. When the inventory
+has an icon, the feed's `package.icon` must name it, with its SHA-256, its
+PNG size and a URL beside the AppImage's; without one, the feed must have no
+`package.icon`. Supply the
 reviewed notes hash and public-anchor JSON; no private key is read. These commands only read hosted data and write fresh local
 evidence, and confer no publication authority:
 

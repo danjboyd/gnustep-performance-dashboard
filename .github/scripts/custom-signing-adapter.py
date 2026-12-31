@@ -66,7 +66,7 @@ def prepare(root, inputs, output, evidence, extracted, request, public, version)
     receipt = final.policy.load(inputs / final.RECEIPT)
     require(receipt['applicationCommit'] == request['commit'] and receipt['version'] == version, 'request/producer receipt mismatch')
     base = 'PerformanceDashboard-' + version + '-x86_64'
-    names = [base + suffix for suffix in ('.AppImage', '.AppImage.zsync', '.provenance.json', '.update-feed.json')]
+    names = [base + suffix for suffix in ('.AppImage', '.AppImage.zsync', '.provenance.json', '.update-feed.json', '.icon.png')]
     names.append('PerformanceDashboard-' + version + '-sources.tar.gz')
     for name in names:
         require(final.file_record(inputs / name) == receipt['files'][name], 'producer bytes changed: ' + name)

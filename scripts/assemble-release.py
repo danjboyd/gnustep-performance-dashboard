@@ -16,6 +16,7 @@ import re
 import os
 import runpy
 import shutil
+import struct
 import tempfile
 import tarfile
 from urllib.parse import quote
@@ -86,6 +87,23 @@ def assemble(inputs, output, version, commit, backends, require_signatures=False
             require(asset.get("url") == expected, f"Wrong release download URL: {name}")
         return name
 
+    def check_icon(icon, binary_url):
+        # The packager links the app icon from the feed; it must be a published asset.
+        name = icon.get("name", "") if isinstance(icon, dict) else ""
+        require(name.endswith(".icon.png") and name in files, f"Missing feed icon asset: {name}")
+        path = files[name]
+        require(icon.get("sha256") == digest(path), f"Feed icon digest mismatch: {name}")
+        expected = f"{REPOSITORY}/releases/download/v{version}/{quote(name)}"
+        require(icon.get("url") == expected and binary_url.rsplit("/", 1)[0] == expected.rsplit("/", 1)[0],
+                f"Wrong feed icon download URL: {name}")
+        with path.open("rb") as source:
+            head = source.read(24)
+        require(len(head) == 24 and head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR",
+                f"Feed icon is not a PNG: {name}")
+        require([icon.get("width"), icon.get("height")] == list(struct.unpack(">II", head[16:24])),
+                f"Feed icon size differs from the PNG: {name}")
+        return name
+
     feeds = {}
     checked = set()
     for name, path in files.items():
@@ -113,6 +131,8 @@ def assemble(inputs, output, version, commit, backends, require_signatures=False
         require(feed.get("feedUrl") == f"{PAGES}/updates/{platform}/{channel}.json", f"Wrong feed URL: {name}")
         binary = check_payload(asset)
         checked.add(binary)
+        if "icon" in feed.get("package", {}):
+            checked.add(check_icon(feed["package"]["icon"], asset.get("url", "")))
         if signing is not None:
             signing["verify_asset"](asset, files[binary], PACKAGE_ID, version, channel)
         expected_suffix = ".AppImage" if backend == "appimage" else ".msi"
@@ -152,7 +172,7 @@ def assemble(inputs, output, version, commit, backends, require_signatures=False
     require(set(feeds) == set(backends), "A required backend feed is missing")
     # Never silently include an unrelated/stale binary from a reused output directory.
     for name in files:
-        if name.endswith((".AppImage", ".AppImage.zsync", ".msi", "-portable.zip")):
+        if name.endswith((".AppImage", ".AppImage.zsync", ".msi", "-portable.zip", ".icon.png")):
             require(name in checked, f"Unreferenced binary artifact: {name}")
 
     output.parent.mkdir(parents=True, exist_ok=True)

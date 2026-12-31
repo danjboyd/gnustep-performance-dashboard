@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import urllib.request
@@ -53,10 +54,17 @@ def selection(version, arches):
     return names, feeds
 
 
+def icon_names(version, arches):
+    return {f'PerformanceDashboard-{version}-{arch}.icon.png' for arch in arches}
+
+
 def inventory(path, version, arches='x86_64'):
     record = json.loads(Path(path).read_text())
     names, feeds = selection(version, arches)
-    require(set(record['files']) == set(record['sizes']) == names,
+    # Each architecture also publishes the app icon that its feed
+    # links (package.icon); older reviewed inventories have none.
+    icons = icon_names(version, feeds)
+    require(set(record['files']) == set(record['sizes']) and set(record['files']) in (names, names | icons),
             'Reviewed inventory must contain exactly the version-derived names for every selected architecture')
     require(all(re.fullmatch('[0-9a-f]{64}', h) for h in record['files'].values()), 'Invalid reviewed hash')
     require(all(type(n) is int and n > 0 for n in record['sizes'].values()), 'Invalid reviewed size')
@@ -102,7 +110,7 @@ def signature(feed, directory, anchor):
                     '--verify', str(feed), str(directory)], env=env, check=True)
 
 
-def feed_binding(contents, record, version, arch, legacy_x86=False):
+def feed_binding(contents, record, version, arch, legacy_x86=False, directory=None):
     assets = contents['releases'][0].get('assets', [])
     require(len(assets) == 1, 'Feed must contain exactly one architecture payload')
     asset = assets[0]
@@ -119,7 +127,28 @@ def feed_binding(contents, record, version, arch, legacy_x86=False):
         require(payload.get('sha256') == record['files'][expected]
                 and payload.get('sizeBytes') == record['sizes'][expected],
                 'Feed payload hash/size differs: ' + expected)
+    icon_binding(contents, record, version, arch, asset.get('url', ''), directory)
     return architecture is None
+
+
+def icon_binding(contents, record, version, arch, asset_url, directory=None):
+    """package.icon must name the reviewed icon asset beside the AppImage, or be absent with it."""
+    name = f'PerformanceDashboard-{version}-{arch}.icon.png'
+    icon = contents.get('package', {}).get('icon')
+    if name not in record['files']:
+        require(icon is None, 'Feed package.icon names an unreviewed asset: ' + arch)
+        return
+    require(isinstance(icon, dict) and icon.get('name') == name and icon.get('sha256') == record['files'][name],
+            'Feed package.icon differs from the reviewed icon asset: ' + arch)
+    require(isinstance(asset_url, str) and '/' in asset_url
+            and icon.get('url') == asset_url.rsplit('/', 1)[0] + '/' + name,
+            'Feed package.icon URL is not the release asset beside the AppImage: ' + arch)
+    if directory is not None:
+        with (Path(directory) / name).open('rb') as stream:
+            head = stream.read(24)
+        require(len(head) == 24 and head[:8] == b'\x89PNG\r\n\x1a\n' and head[12:16] == b'IHDR'
+                and [icon.get('width'), icon.get('height')] == list(struct.unpack('>II', head[16:24])),
+                'Feed package.icon size differs from the PNG: ' + arch)
 
 
 def local_assets(directory, record, version, anchor, arches='x86_64'):
@@ -145,7 +174,7 @@ def local_assets(directory, record, version, anchor, arches='x86_64'):
                 and len(contents['releases']) == 1 and contents['releases'][0]['version'] == version
                 and contents['releases'][0]['tag'] == 'v' + version, 'Feed release version/channel differs')
         if feed_binding(contents, record, version, arch,
-                        legacy_x86=len(feeds) == 1 and arch == 'x86_64'):
+                        legacy_x86=len(feeds) == 1 and arch == 'x86_64', directory=directory):
             notices.append('Legacy single-x86 feed: architecture bound by linux-x64 and exact payload names.')
         signature(directory / feed, directory, anchor)
     return notices
