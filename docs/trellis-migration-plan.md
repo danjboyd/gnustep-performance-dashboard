@@ -114,9 +114,10 @@ These are required future checks, not results of this documentation task.
 
 Source answers below are from reviewed PD commit `7070c3b38f1b4c385736f7e19558ea8fd2e094e6`.
 They distinguish existing behavior from the desired shared outline contract.
-Real-trace node sizes are pending a measurement, not inferred from event or
-stack counts. Per lead triage, performance-dashboard-linux owns one read-only
-bigtrace allocation-tree measurement when its host is otherwise idle.
+The real-trace sizes below were measured by the data owner with `gstrace`
+at that revision, then independently recounted from the supplied reports.
+They are report-derived tree rows, not observed GUI-expanded or pixel-visible
+rows, and are not inferred from event or stack counts.
 
 ### Real-trace sizing ledger
 
@@ -129,15 +130,47 @@ range, CPU versus allocation view, live/all allocations, options, filter,
 mining settings, model/source revision and full versus truncated export.
 Thread grouping, inversion, flattening and Top Functions change tree shape.
 
-| Real input | Known input metadata and provenance | Actual total nodes / widest level / max siblings / max depth / expanded-visible rows |
-|---|---|---|
-| `big.gstrace`, recorded 2026-12-25 | Project records: event stream 2,739,788,360 bytes, SHA prefix `06c8dd66…`; 46,978,563 alloc+free events, 12,094,618 tag events, 1,022 defined stacks. Allocation trace, **no CPU samples**. Full identity and selected allocation-tree options must accompany the measurement. | **Pending** the owner-run allocation-tree/export measurement. These metadata counts are not measured tree nodes, width, depth or rendered rows, and no row estimate is substituted. |
-| Arlen soak trace | No existing tree-size export/measurement supplied; input is retained with the laptop workload. | **Pending / not measured.** No new laptop capture or database query is requested by this planning document. |
+| Real input / view | Identity and scope | Non-root report nodes (all expanded) | Top level | Maximum siblings under a displayed parent | Widest level | Maximum depth |
+|---|---|---:|---:|---:|---|---:|
+| `big.gstrace` / allocations by bytes | Recorded 2026-12-25; 14.01 s; process 2621278; 981.83 MiB allocated. Event stream `events-2621278.bin`, SHA256 `06c8dd66b898667931e9408ff36add0c4b0a7cb43f435b745bff31445fac4180`. Allocation-only, no CPU samples. | 1,486 | 2 | 14 | 72 at depth 11 | 52 |
+| Arlen load trace / CPU | Real Arlen server under load, run 1 of a five-run set of 32-second runs; process 3230157; 16.58 s sampled CPU in 3,824 samples. Event stream `events-3230157.bin`, SHA256 `afc64c994f64975679dd67227a9a9293377706ba7244b3d93d23cb15343f0114`. | 5,196 | 112 | 52 | 521 at depth 14 | 37 |
 
-No maximum real-world scale is established yet. A synthetic test size or the
-128-frame recording limit is not a measured deepest real tree. Likewise,
-`expandHeaviest`'s limit of 24 iterations is an initial expansion policy, not a
-maximum tree depth or a cap on user-expandable rows.
+Both complete reports use `--thread all --depth 1000 --min-percent 0 --limit
+1000000`, with `--weight bytes` for allocations. Default top-down options:
+no inversion, no thread grouping, system libraries included, no recursion
+flattening, no search or mining filters. Depth 1 is the first displayed level;
+maximum siblings excludes the hidden root (hence the separate top-level
+count). The two cases are sizing examples, not a global maximum or a hard
+capacity limit. No separate laptop soak-database study was performed.
+
+Source comparison confirms the CLI builds weighted stacks into
+`GSPCallTree buildFromStacks:`; the Dashboard uses the same core for its CPU
+and allocation trees. Default `framesFor:cache:` expands inline symbols unless
+`GSPCallTreePhysicalFrames` is set. These reports include inline rows (326 in
+bigtrace and 1,038 in the Arlen report). Their exact shape depends on the
+available debug info/symbolication, process/range and options. This is useful
+model sizing, **not an independently measured Dashboard row-count claim**.
+Actual default expanded rows, viewport-visible rows and matching GUI/debug-info
+configuration remain unmeasured.
+
+The owner-supplied reports had source-path prefixes scrubbed without changing
+rows/indentation. Hashes were verified before decompression and recount:
+
+| Report | Raw producer report SHA256 (producer record) | Supplied scrubbed text SHA256 (verified here) |
+|---|---|---|
+| Bigtrace | `9f83cda6150de87b3248c6c2d9251277bd7f47b60672b78b6b50126a7a9fb77a` | `131ad125e48649a6f137059a8da6f5ae80d4d000dd090c91c0c318f32db9120f` |
+| Arlen | `2867a43625da8787cbfdbad75189909a81267eaedcc029c4c62131c3df63a6a0` | `75cdf0035fdb884dddf524e2d3968d5b0357d1a1b0af2cd1b19227ebf9aa088b` |
+
+The supplied counting script SHA256 is
+`24d68c3605a6f6933b62107c1d6b0248ea448f366249617ff74e97da24ef4bc5`;
+an independent traversal/count of the report indentation agreed with it on
+all six shape metrics in each case. The collapsed-stack exports have smaller
+reported trees (1,157 and 4,158 nodes): their frame-name/locator and inline
+handling differs. Do not substitute them for these report-derived counts.
+
+Likewise, `expandHeaviest`'s limit of 24 iterations is an initial expansion
+policy, not a maximum model depth or a cap on user-expandable rows. The
+128-frame recording limit is not a measured deepest real tree.
 
 ### Columns required by existing views
 
