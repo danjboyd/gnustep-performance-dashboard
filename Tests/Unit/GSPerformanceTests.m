@@ -5,12 +5,14 @@
 #import <GSPerformance/GSPerformance.h>
 #import "TraceBuilder.h"
 #import "GSPerformance/GSPAnalysisTesting.h"
+#import "Tools/gstrace/GSPExportOutput.h"
 #import "Dashboard/PDRecordingStatus.h"
 #include <errno.h>
 #if defined(__linux__)
 #import "GSPerformance/GSPChildTask.h"
 #include <fcntl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -300,6 +302,52 @@ static unsigned dropped_analyses;
 @implementation CountingAllocationAnalysis
 - (void) dealloc { dropped_analyses++; }
 @end
+
+static unsigned export_comparison_hits;
+static NSString *export_probe_directory;
+static BOOL export_partial_seen;
+static int export_partial_fd;
+
+/* A test-only format object raises inside the real exporter, after the CLI
+   writer captured its models and opened any named-file partial. No global
+   allocator override, method swizzle, or production injection hook. */
+@interface ThrowingExportFormat : NSObject
+@end
+@implementation ThrowingExportFormat
+- (BOOL) isEqual: (id)other
+{
+  (void)other;
+  export_comparison_hits++;
+  for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: export_probe_directory error: NULL])
+    if ([name hasPrefix: @".export.csv.partial-"])
+      {
+        export_partial_seen = YES;
+#if defined(__linux__)
+        NSString *path = [export_probe_directory stringByAppendingPathComponent: name];
+        struct stat wanted, candidate;
+        if (stat([path fileSystemRepresentation], &wanted) == 0)
+          for (int fd = 0; fd < 256; fd++)
+            if (fstat(fd, &candidate) == 0 && wanted.st_dev == candidate.st_dev
+                && wanted.st_ino == candidate.st_ino)
+              { export_partial_fd = fd; break; }
+#endif
+      }
+  [NSException raise: NSMallocException format: @"simulated export writer failure"];
+  return NO;
+}
+@end
+
+static NSData *
+export_stream_bytes(FILE *stream)
+{
+  rewind(stream);
+  NSMutableData *bytes = [NSMutableData data];
+  char buffer[256];
+  size_t count;
+  while ((count = fread(buffer, 1, sizeof buffer, stream)) > 0)
+    [bytes appendBytes: buffer length: count];
+  return bytes;
+}
 
 static unsigned dropped_hang_analyses;
 @interface CountingHangAnalysis : GSPHangAnalysis
@@ -2387,6 +2435,105 @@ raised_name(__attribute__((noescape)) void (^block)(void))
           owner = nil;
         }
       XCTAssertNil(observed, @"The synchronous exception helper retained its capture (%@)", throwing);
+    }
+}
+
+- (void) testExportWriterFailureReleasesCapturesAndCleansOutput
+{
+  for (NSNumber *named in @[@NO, @YES])
+    {
+      TraceBuilder *builder = named_builder();
+      uint64_t frames[] = { A_HELPER + 0x10, A_MAIN + 0x10 };
+      [builder sampleAt: builder.start + MS tid: 4242 kind: GSP_SAMPLE_CPU weight: 3 frames: frames count: 2];
+      [builder end: builder.start + 2 * MS];
+      NSString *path = [builder writeBundleNamed: named.boolValue ? @"export-capture-file" : @"export-capture-stream" instruments: nil];
+      [_bundles addObject: path];
+      NSString *output = named.boolValue ? [path stringByAppendingPathComponent: @"export.csv"] : nil;
+      NSData *sentinel = [@"existing output must survive failure\n" dataUsingEncoding: NSUTF8StringEncoding];
+      if (output) XCTAssertTrue([sentinel writeToFile: output atomically: NO]);
+      NSData *reference = nil;
+      @autoreleasepool
+        {
+          GSPTrace *trace = [GSPTrace traceWithPath: path error: NULL];
+          reference = [GSPExporter exportTrace: trace process: trace.targetProcess format: @"csv" table: @"samples" error: NULL];
+          XCTAssertTrue(reference.length > 0);
+          FILE *control = tmpfile();
+          XCTAssertTrue(control != NULL);
+          if (control)
+            {
+              @try
+                {
+                  XCTAssertEqual(GSPWriteExportOutput(trace, trace.targetProcess, @"csv", @"samples", nil, NO, 0, nil, control), 0);
+                  XCTAssertEqualObjects(export_stream_bytes(control), reference);
+                }
+              @finally { fclose(control); }
+            }
+        }
+      __weak GSPTrace *weakTrace = nil;
+      __weak GSPProcess *weakProcess = nil;
+      __weak ThrowingExportFormat *weakFormat = nil;
+      FILE *callerStream = tmpfile();
+      XCTAssertTrue(callerStream != NULL);
+      if (!callerStream) continue;
+      export_comparison_hits = 0;
+      export_partial_seen = NO;
+      export_partial_fd = -1;
+      export_probe_directory = path;
+      @try
+        {
+          @autoreleasepool
+            {
+              GSPTrace *trace = [GSPTrace traceWithPath: path error: NULL];
+              GSPProcess *process = trace.targetProcess;
+              ThrowingExportFormat *format = [ThrowingExportFormat new];
+              weakTrace = trace; weakProcess = process; weakFormat = format;
+              NSString *raised = raised_name(^{
+                (void)GSPWriteExportOutput(trace, process, (NSString *)(id)format,
+                  @"samples", nil, NO, 0, output, callerStream);
+              });
+#if defined(__linux__)
+              int fdStatus = export_partial_fd >= 0 ? fcntl(export_partial_fd, F_GETFD) : 0;
+              int fdErrno = errno;
+              if (named.boolValue)
+                {
+                  XCTAssertTrue(export_partial_fd >= 0, @"Probe must observe the real partial descriptor");
+                  XCTAssertEqual(fdStatus, -1);
+                  XCTAssertEqual(fdErrno, EBADF);
+                }
+#endif
+              XCTAssertEqualObjects(raised, NSMallocException);
+              XCTAssertEqual(export_comparison_hits, 1u);
+              XCTAssertEqual(export_partial_seen, named.boolValue);
+              XCTAssertFalse(trace.poisoned);
+              XCTAssertFalse(process.poisoned);
+              format = nil; process = nil; trace = nil;
+            }
+          XCTAssertNil(weakTrace);
+          XCTAssertNil(weakProcess, @"Export writer retained its process after simulated failure");
+          XCTAssertNil(weakFormat, @"Export writer retained its captured format after simulated failure");
+          XCTAssertTrue(fputs("caller still owns this stream", callerStream) >= 0);
+          XCTAssertEqual(fflush(callerStream), 0);
+          if (output) XCTAssertEqualObjects([NSData dataWithContentsOfFile: output], sentinel);
+          for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: path error: NULL])
+            XCTAssertFalse([name hasPrefix: @".export.csv.partial-"]);
+        }
+      @finally { export_probe_directory = nil; fclose(callerStream); }
+      @autoreleasepool
+        {
+          GSPTrace *fresh = [GSPTrace traceWithPath: path error: NULL];
+          FILE *stream = tmpfile();
+          XCTAssertTrue(stream != NULL);
+          if (stream)
+            {
+              @try
+                {
+                  XCTAssertEqual(GSPWriteExportOutput(fresh, fresh.targetProcess, @"csv", @"samples", nil, NO, 0, output, stream), 0);
+                  NSData *actual = output ? [NSData dataWithContentsOfFile: output] : export_stream_bytes(stream);
+                  XCTAssertEqualObjects(actual, reference);
+                }
+              @finally { fclose(stream); }
+            }
+        }
     }
 }
 

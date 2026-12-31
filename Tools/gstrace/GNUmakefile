@@ -4,7 +4,7 @@ include ../../scripts/package-version.make
 ADDITIONAL_OBJCFLAGS += $(PD_PRODUCT_VERSION_CPPFLAGS)
 
 TOOL_NAME = gstrace
-gstrace_OBJC_FILES = main.m
+gstrace_OBJC_FILES = main.m GSPExportOutput.m
 
 # -fobjc-arc-exceptions: main catches an out-of-memory NSMallocException.
 ADDITIONAL_OBJCFLAGS += -fobjc-arc -fobjc-arc-exceptions -Wall
