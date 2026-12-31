@@ -95,6 +95,19 @@ jobs:
       - name: Cache hash-pinned legacy reader for compatibility tests
         run: python3 Tests/legacy_reader.py
 
+      - name: Report stored callback capture lifecycles
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          Tests/stored-callback-lifecycle.sh "$RUNNER_TEMP/stored-callback-lifecycle"
+      - name: Keep stored callback lifecycle evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stored-callback-lifecycle-${{ runner.arch }}
+          path: ${{ runner.temp }}/stored-callback-lifecycle
+          if-no-files-found: warn
+
       - name: make check
         run: |
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
@@ -218,7 +231,7 @@ jobs:
       - name: Install GNUstep build dependencies
         run: |
           sudo apt-get -q update
-          sudo apt-get -q -y install clang lld cmake ninja-build pkg-config \
+          sudo apt-get -q -y install clang lld cmake ninja-build pkg-config xvfb \
             libffi-dev libgnutls28-dev libxml2-dev libxslt1-dev libicu-dev zlib1g-dev \
             libcurl4-gnutls-dev libjpeg-dev libtiff-dev libpng-dev \
             libcairo2-dev libfreetype-dev libfontconfig-dev \
@@ -244,6 +257,24 @@ jobs:
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           make HEADLESS=1 CC=clang
+      - name: Install pinned themes for callback lifecycle evidence
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          bash .github/scripts/install-investigation-themes.sh
+      - name: Report stored callback capture lifecycles
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          Tests/stored-callback-lifecycle.sh "$RUNNER_TEMP/stored-callback-lifecycle"
+      - name: Keep stored callback lifecycle evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stored-callback-lifecycle-${{ runner.arch }}
+          path: ${{ runner.temp }}/stored-callback-lifecycle
+          if-no-files-found: warn
+
       - name: make check (native ARM, no GUI or AppImage)
         run: |
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
