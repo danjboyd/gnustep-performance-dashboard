@@ -326,6 +326,95 @@ rethrow_probe(void)
     }
 }
 
+/* Evidence-only lifetime probes. Counters do not retain observed objects;
+   weak observers are read only after all counter snapshots are complete. */
+enum { RethrowDiagnosticCases = 5 };
+static unsigned rethrow_diagnostic_exception_freed[RethrowDiagnosticCases];
+static unsigned rethrow_diagnostic_payload_freed[RethrowDiagnosticCases];
+static BOOL rethrow_diagnostic_caught[RethrowDiagnosticCases];
+static __weak NSException *rethrow_diagnostic_exceptions[RethrowDiagnosticCases];
+static __weak NSObject *rethrow_diagnostic_payloads[RethrowDiagnosticCases];
+static unsigned rethrow_diagnostic_creating_slot;
+
+@interface RethrowDiagnosticPayload : NSObject
+@property (nonatomic) unsigned slot;
+@end
+@implementation RethrowDiagnosticPayload
+- (void) dealloc { rethrow_diagnostic_payload_freed[_slot]++; }
+@end
+
+@interface RethrowDiagnosticException : NSException
+@property (nonatomic) unsigned slot;
+@property (nonatomic, strong) RethrowDiagnosticPayload *payload;
+@end
+@implementation RethrowDiagnosticException
+- (instancetype) initWithName: (NSString *)name reason: (NSString *)reason userInfo: (NSDictionary *)info
+{
+  if ((self = [super initWithName: name reason: reason userInfo: info]))
+    {
+      _slot = rethrow_diagnostic_creating_slot;
+      _payload = [RethrowDiagnosticPayload new];
+      _payload.slot = _slot;
+      rethrow_diagnostic_exceptions[_slot] = self;
+      rethrow_diagnostic_payloads[_slot] = _payload;
+    }
+  return self;
+}
+- (void) dealloc { rethrow_diagnostic_exception_freed[_slot]++; }
+@end
+
+static void
+rethrow_diagnostic_throw(unsigned slot, unsigned depth)
+{
+  if (depth)
+    {
+      @try { rethrow_diagnostic_throw(slot, depth - 1); }
+      @catch (__unsafe_unretained NSException *exception) { @throw; }
+      return;
+    }
+  /* Match the original test's autoreleased factory expression, without an
+     extra strong local exception owner changing its exception cleanup. */
+  rethrow_diagnostic_creating_slot = slot;
+  @throw [RethrowDiagnosticException exceptionWithName: @"RethrowDiagnostic"
+                                                reason: @"probe" userInfo: nil];
+}
+
+static void
+rethrow_diagnostic_snapshot(const char *phase, unsigned current)
+{
+  for (unsigned slot = 0; slot <= current; slot++)
+    fprintf(stderr, "RETHROW-DIAGNOSTIC phase=%s current=%u slot=%u exception_freed=%u payload_freed=%u\n",
+      phase, current, slot, rethrow_diagnostic_exception_freed[slot], rethrow_diagnostic_payload_freed[slot]);
+}
+
+static void
+rethrow_diagnostic_case(unsigned slot, unsigned depth, BOOL unsafeOuter)
+{
+  @autoreleasepool
+    {
+      @autoreleasepool
+        {
+          if (unsafeOuter)
+            {
+              @try { rethrow_diagnostic_throw(slot, depth); }
+              @catch (__unsafe_unretained RethrowDiagnosticException *exception)
+                { rethrow_diagnostic_caught[slot] = [exception.reason isEqual: @"probe"] && exception.payload != nil; }
+            }
+          else
+            {
+              @try { rethrow_diagnostic_throw(slot, depth); }
+              @catch (RethrowDiagnosticException *exception)
+                { rethrow_diagnostic_caught[slot] = [exception.reason isEqual: @"probe"] && exception.payload != nil; }
+            }
+          rethrow_diagnostic_snapshot("after-handler", slot);
+        }
+      rethrow_diagnostic_snapshot("after-inner-pool", slot);
+      @autoreleasepool { (void)[NSMutableArray arrayWithCapacity: 32]; }
+      rethrow_diagnostic_snapshot("after-extra-pool", slot);
+    }
+  rethrow_diagnostic_snapshot("after-outer-pool", slot);
+}
+
 @interface GSPerformanceTests : XCTestCase
 @end
 
@@ -1925,6 +2014,30 @@ rethrow_probe(void)
   XCTAssertEqual(own.keepingIntervals, (NSUInteger)2);
   /* The window starts at the baseline interval's end, as in --cycle.  */
   XCTAssertEqual(end.from, b.start + 5 * MS);
+}
+
+- (void) testRethrowLifetimeDiagnostics
+{
+  memset(rethrow_diagnostic_exception_freed, 0, sizeof(rethrow_diagnostic_exception_freed));
+  memset(rethrow_diagnostic_payload_freed, 0, sizeof(rethrow_diagnostic_payload_freed));
+  memset(rethrow_diagnostic_caught, 0, sizeof(rethrow_diagnostic_caught));
+  /* slot0 direct, slot1 original single-rethrow shape, slot2 two rethrows,
+     slot3 single-rethrow with unsafe outer catch, slot4 later direct throw. */
+  rethrow_diagnostic_case(0, 0, NO);
+  rethrow_diagnostic_case(1, 1, NO);
+  rethrow_diagnostic_case(2, 2, NO);
+  rethrow_diagnostic_case(3, 1, YES);
+  rethrow_diagnostic_case(4, 0, NO);
+  @autoreleasepool { (void)[NSMutableDictionary dictionaryWithCapacity: 32]; }
+  rethrow_diagnostic_snapshot("after-followup-and-pool", RethrowDiagnosticCases - 1);
+  for (unsigned slot = 0; slot < RethrowDiagnosticCases; slot++)
+    {
+      XCTAssertTrue(rethrow_diagnostic_caught[slot], @"slot %u lost its live exception/payload", slot);
+      XCTAssertLessThanOrEqual(rethrow_diagnostic_exception_freed[slot], 1u);
+      XCTAssertLessThanOrEqual(rethrow_diagnostic_payload_freed[slot], 1u);
+      fprintf(stderr, "RETHROW-DIAGNOSTIC phase=final-weak slot=%u exception_alive=%d payload_alive=%d\n",
+        slot, rethrow_diagnostic_exceptions[slot] != nil, rethrow_diagnostic_payloads[slot] != nil);
+    }
 }
 
 - (void) testRethrownExceptionSurvives
