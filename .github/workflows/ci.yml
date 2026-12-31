@@ -27,6 +27,7 @@ jobs:
           python3 .github/scripts/check-version-literals.py
           python3 Tests/hosted-verifier-checks.py
           python3 Tests/vendored-updater-checks.py
+          python3 Tests/vendored-updater-guard-checks.py
           PD_REQUIRE_PACKAGER=1 python3 Tests/vendored-updater-release-checks.py
           python3 Tests/release-assembly-checks.py
           python3 Tests/toolchain-fetch-checks.py
