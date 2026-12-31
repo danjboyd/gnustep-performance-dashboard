@@ -36,7 +36,7 @@ jobs:
       - name: Install packages
         run: |
           sudo apt-get -q update
-          sudo apt-get -q -y install clang lld cmake ninja-build pkg-config xvfb xdotool x11-apps x11-utils \
+          sudo apt-get -q -y install clang gobjc lld cmake ninja-build pkg-config xvfb xdotool x11-apps x11-utils \
             libffi-dev libgnutls28-dev libxml2-dev libxslt1-dev libicu-dev zlib1g-dev \
             libcurl4-gnutls-dev libjpeg-dev libtiff-dev libpng-dev \
             libcairo2-dev libfreetype-dev libfontconfig-dev \
@@ -93,6 +93,19 @@ jobs:
 
       - name: Cache hash-pinned legacy reader for compatibility tests
         run: python3 Tests/legacy_reader.py
+
+      - name: Standalone normal-return block capture diagnostic
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          Tests/standalone/run-block-capture-lifetime.sh "$RUNNER_TEMP/block-capture-standalone"
+      - name: Keep standalone block diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: standalone-block-${{ runner.arch }}
+          path: ${{ runner.temp }}/block-capture-standalone
+          if-no-files-found: warn
 
       - name: make check
         run: |
@@ -217,7 +230,7 @@ jobs:
       - name: Install GNUstep build dependencies
         run: |
           sudo apt-get -q update
-          sudo apt-get -q -y install clang lld cmake ninja-build pkg-config \
+          sudo apt-get -q -y install clang gobjc lld cmake ninja-build pkg-config \
             libffi-dev libgnutls28-dev libxml2-dev libxslt1-dev libicu-dev zlib1g-dev \
             libcurl4-gnutls-dev libjpeg-dev libtiff-dev libpng-dev \
             libcairo2-dev libfreetype-dev libfontconfig-dev \
@@ -243,6 +256,19 @@ jobs:
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           make HEADLESS=1 CC=clang
+      - name: Standalone normal-return block capture diagnostic
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          Tests/standalone/run-block-capture-lifetime.sh "$RUNNER_TEMP/block-capture-standalone"
+      - name: Keep standalone block diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: standalone-block-${{ runner.arch }}
+          path: ${{ runner.temp }}/block-capture-standalone
+          if-no-files-found: warn
+
       - name: make check (native ARM, no GUI or AppImage)
         run: |
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
