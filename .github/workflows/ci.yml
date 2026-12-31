@@ -66,6 +66,7 @@ jobs:
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           bash Tests/standalone/exception-lifetime.sh
+          bash Tests/standalone/run-exception-lifetime-mrc.sh
 
       - name: Keep standalone exception lifetime evidence
         if: always()
@@ -76,6 +77,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Keep runtime-only MRC exception lifetime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-only-exception-lifetime-${{ runner.os }}-${{ runner.arch }}
+          path: Tests/out/exception-lifetime-mrc
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Record GCC policy check for local exception illustration
         run: |
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
@@ -83,7 +93,7 @@ jobs:
           gcc --version > Tests/out/exception-gcc-policy/compiler.txt
           set +e
           bash Tests/Scripts/gcc-syntax-check.sh --files \
-            "$PWD/Tests/standalone/exception-lifetime.m" \
+            "$PWD/Tests/standalone/exception-lifetime-mrc.m" \
             > Tests/out/exception-gcc-policy/check.log 2>&1
           check_status=$?
           set -e
@@ -284,6 +294,7 @@ jobs:
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           bash Tests/standalone/exception-lifetime.sh
+          bash Tests/standalone/run-exception-lifetime-mrc.sh
 
       - name: Keep standalone exception lifetime evidence
         if: always()
@@ -291,6 +302,15 @@ jobs:
         with:
           name: standalone-exception-lifetime-${{ runner.os }}-${{ runner.arch }}
           path: Tests/out/standalone-exception-lifetime
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Keep runtime-only MRC exception lifetime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-only-exception-lifetime-${{ runner.os }}-${{ runner.arch }}
+          path: Tests/out/exception-lifetime-mrc
           if-no-files-found: error
           retention-days: 7
 
@@ -430,6 +450,7 @@ jobs:
         run: |
           . /clang64/share/GNUstep/Makefiles/GNUstep.sh
           bash Tests/standalone/exception-lifetime.sh
+          bash Tests/standalone/run-exception-lifetime-mrc.sh
 
       - name: Keep standalone exception lifetime evidence
         if: always()
@@ -437,6 +458,15 @@ jobs:
         with:
           name: standalone-exception-lifetime-${{ runner.os }}-${{ runner.arch }}
           path: Tests/out/standalone-exception-lifetime
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Keep runtime-only MRC exception lifetime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-only-exception-lifetime-${{ runner.os }}-${{ runner.arch }}
+          path: Tests/out/exception-lifetime-mrc
           if-no-files-found: error
           retention-days: 7
 

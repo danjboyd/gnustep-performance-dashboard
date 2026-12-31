@@ -79,6 +79,38 @@ if sorted(p['symbol'] for p in providers) != ['NSClassFromString', 'objc_getClas
     raise SystemExit('Missing or duplicate provider identity')
 (out / 'providers.json').write_text(json.dumps(providers, indent=2) + '\n')
 PY
+  # The manual-retain/release root-class illustration has no Foundation link.
+  clang -I"$probe_prefix/include" -O2 -fobjc-runtime=gnustep-2.0 \
+    -fno-objc-arc -fexceptions -fobjc-exceptions \
+    "$probe_root/Tests/standalone/exception-lifetime-mrc.m" \
+    -L"$probe_prefix/lib" -lobjc -lwinpthread \
+    -o "$probe_prefix/bin/mrc-probe.exe" \
+    > "$probe_evidence/mrc-build.log" 2>&1
+  env PATH="$probe_prefix/bin:$PATH" "$probe_prefix/bin/mrc-probe.exe" \
+    | tee "$probe_evidence/mrc-results.txt"
+  objdump -p "$probe_prefix/bin/mrc-probe.exe" > "$probe_evidence/mrc-imports.txt"
+  if grep -i 'gnustep-base\|GSPerformance\|xctest' "$probe_evidence/mrc-imports.txt"; then
+    echo 'Unexpected Foundation/product/test-framework dependency in MRC probe' >&2
+    exit 1
+  fi
+  python - "$probe_evidence" "$probe_prefix" <<'PY'
+from pathlib import Path
+import hashlib, json, sys
+out, prefix = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
+providers = []
+for line in (out / 'mrc-results.txt').read_text().splitlines():
+    if line.startswith('PROVIDER '):
+        left, name = line.split(' path=', 1)
+        path = Path(name).resolve()
+        if not path.is_file() or prefix not in path.parents:
+            raise SystemExit('MRC probe loaded wrong runtime: ' + name)
+        providers.append(dict(symbol=left.split('symbol=', 1)[1], path=str(path),
+                              sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
+if sorted(p['symbol'] for p in providers) != ['objc_getClass', 'objc_retain']:
+    raise SystemExit('Missing or duplicate MRC runtime provider')
+(out / 'mrc-providers.json').write_text(json.dumps(providers, indent=2) + '\n')
+PY
+  cp "$probe_prefix/bin/mrc-probe.exe" "$probe_evidence/"
   cp "$probe_prefix/bin/foundation-probe.exe" "$probe_evidence/"
   cp "$probe_prefix/bin/libobjc-4.6.dll" "$probe_evidence/"
   sha256sum "$probe_evidence/foundation-probe.exe" "$probe_evidence/libobjc-4.6.dll" \
@@ -86,3 +118,4 @@ PY
   printf 'SNAPSHOT version=%s source=%s\n' "$probe_version" "$probe_commit"
 done
 cp "$probe_root/Tests/standalone/exception-lifetime.m" "$probe_out/illustration.m"
+cp "$probe_root/Tests/standalone/exception-lifetime-mrc.m" "$probe_out/illustration-mrc.m"
