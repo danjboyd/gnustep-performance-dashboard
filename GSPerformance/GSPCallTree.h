@@ -77,9 +77,10 @@ typedef struct GSPWeightedStack
 @property (nonatomic, readonly) uint64_t totalWeight;
 @property (nonatomic, readonly) GSPProcess *process;
 
-/* Text rendering for the CLI. */
+/* Text rendering for the CLI. The formatter is invoked synchronously
+   during this call and is never stored. */
 - (NSString *) textWithMaxDepth: (NSUInteger)depth
                      minPercent: (double)minPercent
-                 weightFormatter: (NSString *(^)(uint64_t weight))formatter;
+                 weightFormatter: (__attribute__((noescape)) NSString *(^)(uint64_t weight))formatter;
 
 @end
