@@ -86,14 +86,20 @@ run_case(unsigned slot)
           switch (slot)
             {
             case CopyRelease:
-              [consumer consumeCopy: ^{ [owner touch]; }];
-              break;
+              {
+                [consumer consumeCopy: ^{ [owner touch]; }];
+                break;
+              }
             case EscapingNoCopy:
-              [consumer consumeEscaping: ^{ [owner touch]; }];
-              break;
+              {
+                [consumer consumeEscaping: ^{ [owner touch]; }];
+                break;
+              }
             case Nonescaping:
-              [consumer consumeNonescaping: ^{ [owner touch]; }];
-              break;
+              {
+                [consumer consumeNonescaping: ^{ [owner touch]; }];
+                break;
+              }
             }
         }
       /* Normal return only. The owner has no other explicit strong holder.
