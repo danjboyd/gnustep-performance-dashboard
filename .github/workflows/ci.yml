@@ -37,7 +37,7 @@ jobs:
       - name: Install packages
         run: |
           sudo apt-get -q update
-          sudo apt-get -q -y install clang lld cmake ninja-build pkg-config xvfb xdotool x11-apps x11-utils \
+          sudo apt-get -q -y install clang gobjc lld cmake ninja-build pkg-config xvfb xdotool x11-apps x11-utils \
             libffi-dev libgnutls28-dev libxml2-dev libxslt1-dev libicu-dev zlib1g-dev \
             libcurl4-gnutls-dev libjpeg-dev libtiff-dev libpng-dev \
             libcairo2-dev libfreetype-dev libfontconfig-dev \
@@ -73,6 +73,31 @@ jobs:
         with:
           name: standalone-exception-lifetime-${{ runner.os }}-${{ runner.arch }}
           path: Tests/out/standalone-exception-lifetime
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Record GCC policy check for local exception illustration
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          mkdir -p Tests/out/exception-gcc-policy
+          gcc --version > Tests/out/exception-gcc-policy/compiler.txt
+          set +e
+          bash Tests/Scripts/gcc-syntax-check.sh --files \
+            "$PWD/Tests/standalone/exception-lifetime.m" \
+            > Tests/out/exception-gcc-policy/check.log 2>&1
+          check_status=$?
+          set -e
+          printf 'gcc_syntax_check_exit=%s\n' "$check_status" \
+            > Tests/out/exception-gcc-policy/status.txt
+          cat Tests/out/exception-gcc-policy/status.txt
+          cat Tests/out/exception-gcc-policy/check.log
+
+      - name: Keep local illustration GCC policy result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exception-gcc-policy
+          path: Tests/out/exception-gcc-policy
           if-no-files-found: error
           retention-days: 7
 
