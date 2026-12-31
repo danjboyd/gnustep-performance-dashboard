@@ -303,13 +303,17 @@ static unsigned dropped_analyses;
 
 static GSPGrowthSiteFactoryFunction saved_growth_site_factory;
 static unsigned growth_site_factory_hits;
+static BOOL growth_cache_populated_at_failure;
 static __weak GSPGrowthSite *first_growth_site;
 static GSPGrowthSite *
 failing_growth_site_factory(void)
 {
   growth_site_factory_hits++;
   if (growth_site_factory_hits == 2)
-    [NSException raise: NSMallocException format: @"simulated growth-site factory failure"];
+    {
+      growth_cache_populated_at_failure = first_growth_site != nil;
+      [NSException raise: NSMallocException format: @"simulated growth-site factory failure"];
+    }
   GSPGrowthSite *site = saved_growth_site_factory();
   if (growth_site_factory_hits == 1) first_growth_site = site;
   return site;
@@ -2392,6 +2396,7 @@ raised_name(__attribute__((noescape)) void (^block)(void))
           weakTrace = trace; weakProcess = process; weakAllocations = allocations;
           saved_growth_site_factory = GSPGrowthSiteFactory;
           growth_site_factory_hits = 0;
+          growth_cache_populated_at_failure = NO;
           GSPGrowthSiteFactory = failing_growth_site_factory;
           NSString *raised = nil;
           @try
@@ -2400,7 +2405,7 @@ raised_name(__attribute__((noescape)) void (^block)(void))
             { GSPGrowthSiteFactory = saved_growth_site_factory; saved_growth_site_factory = NULL; }
           XCTAssertEqualObjects(raised, NSMallocException);
           XCTAssertEqual(growth_site_factory_hits, 2u, @"Failure must follow a populated finder cache");
-          XCTAssertNotNil(first_growth_site);
+          XCTAssertTrue(growth_cache_populated_at_failure);
           XCTAssertFalse(trace.poisoned);
           XCTAssertFalse(process.poisoned);
           allocations = nil; process = nil; trace = nil;
