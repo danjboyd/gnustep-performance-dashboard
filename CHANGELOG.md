@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The bundled updater matches gnustep-packager v0.1.29, a release, with no
+- The bundled updater matches gnustep-packager v0.1.30, a release, with no
   separate relaunch commits. The restart after an update keeps the app's
   launch arguments, as since 0.1.14, now with the packager's own code. When
   two windows have each prepared an update, restarting one installs only
