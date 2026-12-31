@@ -107,6 +107,8 @@ perform_case(unsigned index)
 int
 main(void)
 {
+  unsigned index;
+  int valid = 1;
 #ifdef __clang__
   printf("COMPILER clang=%s root=upstream-Test Foundation_linked=0\n", __clang_version__);
 #else
@@ -115,8 +117,7 @@ main(void)
   provider("objc_getClass", (const void *)&objc_getClass);
   provider("_Block_copy", (const void *)&_Block_copy);
   provider("_Block_release", (const void *)&_Block_release);
-  int valid = 1;
-  for (unsigned index = 0; index < 6; index++)
+  for (index = 0; index < 6; index++)
     {
       void *pool = objc_autoreleasePoolPush();
       valid &= perform_case(index);

@@ -108,6 +108,8 @@ jobs:
           name: standalone-block-${{ runner.arch }}
           path: ${{ runner.temp }}/block-capture-standalone
           if-no-files-found: warn
+      - name: Pinned runtime releases block captures
+        run: python3 Tests/standalone/check-block-capture-result.py "$RUNNER_TEMP/block-capture-standalone/clang-result.txt"
 
       - name: make check
         run: |
@@ -271,6 +273,8 @@ jobs:
           name: standalone-block-${{ runner.arch }}
           path: ${{ runner.temp }}/block-capture-standalone
           if-no-files-found: warn
+      - name: Pinned runtime releases block captures
+        run: python3 Tests/standalone/check-block-capture-result.py "$RUNNER_TEMP/block-capture-standalone/clang-result.txt"
 
       - name: make check (native ARM, no GUI or AppImage)
         run: |

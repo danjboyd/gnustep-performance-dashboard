@@ -5,17 +5,24 @@ pd_compare_root=$(cd "$(dirname "$0")/../.." && pwd)
 pd_compare_out=${1:?usage: compare-block-capture-runtimes.sh OUTPUT_DIRECTORY}
 pd_compare_work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/pd-block-runtimes.XXXXXX")
 mkdir -p "$pd_compare_out"
-for pd_compare_version in release master; do
+for pd_compare_version in release master before-425 after-425; do
   pd_compare_ref=master
-  if [[ "$pd_compare_version" == release ]]; then pd_compare_ref=v2.3; fi
+  case "$pd_compare_version" in
+    release) pd_compare_ref=v2.3 ;;
+    before-425) pd_compare_ref=aca3916553665f01550832d02462bcf137c94c39 ;;
+    after-425) pd_compare_ref=fd475057c191ab64586679ffe5e46636776aecbe ;;
+  esac
   pd_compare_source="$pd_compare_work/$pd_compare_version/source"
   pd_compare_build="$pd_compare_work/$pd_compare_version/build"
   pd_compare_prefix="$pd_compare_work/$pd_compare_version/prefix"
   pd_compare_evidence="$pd_compare_out/$pd_compare_version"
   mkdir -p "$pd_compare_evidence"
-  git clone --quiet --depth 1 --branch "$pd_compare_ref" \
-    https://github.com/gnustep/libobjc2.git "$pd_compare_source" \
+  git init --quiet --initial-branch=diagnostic "$pd_compare_source"
+  git -C "$pd_compare_source" remote add origin https://github.com/gnustep/libobjc2.git
+  git -C "$pd_compare_source" fetch --quiet --depth 1 origin "$pd_compare_ref" \
     > "$pd_compare_evidence/clone.log" 2>&1
+  git -C "$pd_compare_source" checkout --quiet --detach FETCH_HEAD \
+    >> "$pd_compare_evidence/clone.log" 2>&1
   git -C "$pd_compare_source" submodule update --quiet --init --depth 1 \
     >> "$pd_compare_evidence/clone.log" 2>&1
   git -C "$pd_compare_source" log -1 --format='%H%n%cI%n%s' \
@@ -52,6 +59,28 @@ for pd_compare_version in release master; do
     printf 'Unexpected GNUstep library dependency in runtime-only probe\n' >&2
     exit 1
   fi
+  # Cross-check the original Foundation probe against this SAME fresh runtime,
+  # so the pinned-SDK gate is also measured with the passing runtime.
+  clang -I"$pd_compare_prefix/include" $(gnustep-config --objc-flags) \
+    -fobjc-arc -fobjc-arc-exceptions -fblocks -fobjc-runtime=gnustep-2.2 \
+    "$pd_compare_root/Tests/standalone/block-capture-lifetime.m" \
+    -L"$pd_compare_prefix/lib" $(gnustep-config --base-libs) -ldl \
+    -Wl,-rpath,"$pd_compare_prefix/lib" -o "$pd_compare_evidence/foundation-probe" \
+    > "$pd_compare_evidence/foundation-build.log" 2>&1
+  set +e
+  env LD_LIBRARY_PATH="$pd_compare_prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    "$pd_compare_evidence/foundation-probe" > "$pd_compare_evidence/foundation-result.txt" 2>&1
+  pd_compare_foundation_exit=$?
+  python3 "$pd_compare_root/Tests/standalone/check-block-capture-result.py" \
+    "$pd_compare_evidence/foundation-result.txt" > "$pd_compare_evidence/foundation-gate.log" 2>&1
+  pd_compare_foundation_gate=$?
+  python3 "$pd_compare_root/Tests/standalone/check-block-capture-result.py" --runtime-only \
+    "$pd_compare_evidence/result.txt" > "$pd_compare_evidence/runtime-gate.log" 2>&1
+  pd_compare_runtime_gate=$?
+  set -e
+  printf 'foundation_execution=%s foundation_lifetime_gate=%s runtime_lifetime_gate=%s\n' \
+    "$pd_compare_foundation_exit" "$pd_compare_foundation_gate" "$pd_compare_runtime_gate" \
+    > "$pd_compare_evidence/lifetime-gate-status.txt"
   cp "$pd_compare_root/Tests/standalone/block-capture-runtime-only.m" \
     "$pd_compare_source/Test/pd-block-capture-lifetime.m"
   set +e
