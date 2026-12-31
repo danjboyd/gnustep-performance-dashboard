@@ -61,6 +61,19 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: .github/scripts/install-gnustep.sh
 
+      - name: Pinned runtime releases block captures
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          Tests/standalone/check-pinned-block-capture.sh "$RUNNER_TEMP/pinned-block-capture"
+      - name: Keep pinned block capture evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pinned-block-capture-${{ runner.arch }}
+          path: ${{ runner.temp }}/pinned-block-capture
+          if-no-files-found: warn
+
       - name: Acquire pinned Trellis source
         run: scripts/pinned-checkout.sh gnustep-trellis "$PWD/out/gnustep-trellis"
 
@@ -239,6 +252,19 @@ jobs:
       - name: Build GNUstep and tools-xctest
         if: steps.cache.outputs.cache-hit != 'true'
         run: .github/scripts/install-gnustep.sh
+      - name: Pinned runtime releases block captures
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          Tests/standalone/check-pinned-block-capture.sh "$RUNNER_TEMP/pinned-block-capture"
+      - name: Keep pinned block capture evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pinned-block-capture-${{ runner.arch }}
+          path: ${{ runner.temp }}/pinned-block-capture
+          if-no-files-found: warn
+
       - name: Build CLI and agent
         run: |
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
