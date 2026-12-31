@@ -100,7 +100,12 @@ def symbols(path, dynamic=False):
 failures = []
 
 # 1. The interposer list.
-exported = {name for _, name in symbols(AGENT, dynamic=True) if not name.startswith('gsp_agent_')}
+# gsp_real_call is the marker, exported so a stripped agent keeps it (see 4.).
+markers = {'gsp_real_call'}
+dynamic = {name for _, name in symbols(AGENT, dynamic=True)}
+if not markers <= dynamic:
+    failures.append('agent does not export the marker(s) %s' % sorted(markers - dynamic))
+exported = {name for name in dynamic if not name.startswith('gsp_agent_')} - markers
 if exported != set(INTERPOSERS):
     failures.append('agent exports differ from the interposer table: new %s, gone %s'
                     % (sorted(exported - set(INTERPOSERS)), sorted(set(INTERPOSERS) - exported)))
@@ -300,6 +305,27 @@ if direct_marked < 100 or coverage < 95.0:
 if io_control >= 0.5 * io_off:
     failures.append('control agent keeps io_loop at %.1f%% (off %.1f%%): the fixture no longer '
                     'reaches the unmarked real-call case' % (io_control, io_off))
+
+# 4. A stripped agent, as packaged.  Readers find the gsp_real_call marker
+# by name; a stripped agent keeps only .dynsym, so the marker must be there,
+# or every recording made with the packaged agent falls back to the earlier
+# rule and shows no recording overhead.
+stripped = out / 'stripped' / 'libgsperf-agent.so'
+stripped.parent.mkdir()
+run(['strip', '--strip-all', '-o', str(stripped), str(AGENT)])
+trace, stripped_top = record('io-stripped', fixtures['io-mix'], ['2'], ['time-profiler', 'file-activity'],
+                             agent=stripped)
+shutil.rmtree(trace)
+
+
+def overhead(top):
+    return sum(s for (name, _), (s, _) in report(top)[1].items() if name == '<Recording Overhead>')
+
+
+print('stripped agent: recording overhead %.1f ms (unstripped %.1f ms)' % (overhead(stripped_top), overhead(on_top)))
+if overhead(on_top) <= 0 or overhead(stripped_top) <= 0:
+    failures.append('stripped agent: no recording overhead (%.1f ms; unstripped %.1f ms): readers do not '
+                    'find the gsp_real_call marker without .symtab' % (overhead(stripped_top), overhead(on_top)))
 
 for failure in failures:
     print('FAIL:', failure)

@@ -4,11 +4,13 @@
 VENDORED.md records the packager release and its commit. This check reads
 the release from gnustep-packager itself and requires:
 
-- the packager's newest release tag (vX.Y.Z) has the recorded release's
-  updater/objc, so the check fails when the packager publishes a release
-  that changes the updater, not only when this copy drifts, and names the
-  first release after the recorded one whose updater/objc differs. A newer
-  release that leaves updater/objc alone passes, with a note;
+- every packager release after the recorded one that changes updater/objc
+  is listed in VENDORED.md's "Reviewed and deferred" section, with the date,
+  the reason and exactly the files it changes; so the check fails when the
+  packager publishes a release that changes the updater and nobody has
+  reviewed it, not only when this copy drifts, and names the first such
+  release. A newer release that leaves updater/objc alone passes, with a
+  note;
 - the release tag resolves to the recorded release commit;
 - the vendored file set equals the release's updater/objc file set;
 - with the documented local Makefile changes removed, the vendored copy
@@ -53,20 +55,45 @@ def version(tag):
     return tuple(map(int, tag[1:].split('.')))
 
 
-def newer_release_failure(repo, tag, releases):
-    """None when the newest release's updater/objc equals tag's; otherwise
-    a failure naming the first later release whose updater/objc differs."""
-    newest = max(releases, key=version, default=None)
-    if newest is None or version(newest) <= version(tag):
-        return None
-    def same(other):
-        return subprocess.run(['git', '-C', str(repo), 'diff', '--quiet', tag, other, '--', 'updater/objc'],
-                              capture_output=True).returncode == 0
-    if same(newest):
-        return None
-    first = next(t for t in sorted(releases, key=version) if version(t) > version(tag) and not same(t))
-    return ('the packager\'s newest release %s has a different updater/objc from the vendored %s; '
-            'the difference starts in %s' % (newest, tag, first))
+REVIEWED = re.compile(r'^- (v\d+\.\d+\.\d+) reviewed (\d{4}-\d{2}-\d{2}): (\S.*)\n  Files: (.+)$', re.M)
+
+
+def reviewed_releases(text):
+    """{tag: set of files under updater/objc} from VENDORED.md's
+    "Reviewed and deferred" entries: releases that change the updater,
+    reviewed and left for a later adoption."""
+    section = text.split('## Reviewed and deferred', 1)
+    if len(section) < 2:
+        return {}
+    body = section[1].split('\n## ', 1)[0]
+    return {m[1]: {f.strip().strip('`') for f in m[4].split(',')} for m in REVIEWED.finditer(body)}
+
+
+def newer_release_check(repo, tag, releases, reviewed=None):
+    """(failure or None, notes).  Each release after tag that changes
+    updater/objc from the release before it must be in `reviewed` with
+    exactly the files it changes."""
+    reviewed = reviewed or {}
+    later = [t for t in sorted(releases, key=version) if version(t) > version(tag)]
+    if not later:
+        return None, []
+    notes, previous = [], tag
+    for release in later:
+        changed = set(git(repo, 'diff', '--name-only', previous, release, '--', 'updater/objc').split())
+        changed = {name[len('updater/objc/'):] for name in changed}
+        if changed:
+            if reviewed.get(release) != changed:
+                listed = ' (VENDORED.md lists other files: %s)' % sorted(reviewed[release]) if release in reviewed else ''
+                return ('the packager\'s newest release %s has a different updater/objc from the vendored %s; '
+                        'the difference starts in %s, which changes %s and is not recorded as reviewed%s'
+                        % (later[-1], tag, release, sorted(changed), listed)), notes
+            notes.append('%s changes updater/objc and is recorded as reviewed and deferred' % release)
+        previous = release
+    return None, notes
+
+
+def newer_release_failure(repo, tag, releases, reviewed=None):
+    return newer_release_check(repo, tag, releases, reviewed)[0]
 
 
 def tree(repo, revision, destination):
@@ -102,9 +129,11 @@ def main():
             return 0
         releases = [t for t in git(repo, 'tag', '-l', 'v*').split() if re.fullmatch(r'v\d+\.\d+\.\d+', t)]
         newest = max(releases, key=version, default=None)
-        newer = newer_release_failure(repo, tag, releases)
+        newer, deferred = newer_release_check(repo, tag, releases, reviewed_releases((VENDOR/'VENDORED.md').read_text()))
         if newer:
             failures.append(newer)
+        elif deferred:
+            notes.extend(deferred)
         elif newest != tag:
             notes.append('the packager\'s newest release %s has the same updater/objc as %s' % (newest, tag))
         tagged = git(repo, 'rev-parse', tag + '^{commit}').strip()

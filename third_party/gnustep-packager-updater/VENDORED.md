@@ -64,3 +64,13 @@ script, which the helper writes in that update's own folder beside its
 download. The restarted app clears that folder when it starts; failed or
 cancelled updates leave it for the same cleanup. Capture failure warns without argument values
 and leaves an empty relaunch vector while normal Dashboard startup continues.
+
+## Reviewed and deferred
+
+Packager releases after the vendored one that change `updater/objc`,
+reviewed and left for a later sync. The release check passes while each
+such release is listed here with exactly the files it changes (paths under
+`updater/objc`), and fails on any that is not.
+
+- v0.1.32 reviewed 2026-12-31: Windows argument and PATH handling; a clearer message when a prepared update is gone. No Linux behaviour change; adopted in v0.1.20.
+  Files: `GPUpdaterCore/Source/GPUpdaterApplyOutcome.m`, `gp-update-helper/Source/main.m`

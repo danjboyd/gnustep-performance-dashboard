@@ -273,8 +273,10 @@ GSP_HIDDEN extern GSP_TLS volatile uintptr_t gsp_real_frame;
    gsp_real_frame set): see GSP_REAL_CHECKED.  */
 GSP_HIDDEN extern GSP_TLS volatile uintptr_t gsp_real_caller_fp;
 GSP_HIDDEN extern GSP_TLS volatile uintptr_t gsp_real_ra;
-/* Marker only: never called; its address + 1 is frame 1 of such samples. */
-GSP_HIDDEN void gsp_real_call(void);
+/* Marker only: never called; its address + 1 is frame 1 of such samples.
+   Exported (.dynsym), so readers still find it by name in a stripped agent,
+   as the packaged one is: .symtab alone would leave them on the earlier rule. */
+GSP_EXPORT void gsp_real_call(void);
 /* Marker only: frame 1 of a sample taken in an allocator interposer's own
    bookkeeping (outside its real call), where the frame-pointer walk could
    skip the interposer's frame, or in a timed I/O interposer's bookkeeping
