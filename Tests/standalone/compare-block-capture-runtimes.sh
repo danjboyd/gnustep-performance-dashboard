@@ -31,10 +31,10 @@ for pd_compare_version in release master; do
   cmake --install "$pd_compare_build" > "$pd_compare_evidence/install.log" 2>&1
   # Use the tested runtime's own root class exactly as its ARC tests do.
   clang -O2 -fblocks -fobjc-runtime=gnustep-2.2 -I"$pd_compare_source/Test" \
-    -I"$pd_compare_prefix/include" -c "$pd_compare_source/Test/Test.m" \
+    -I"$pd_compare_prefix/include" -I"$pd_compare_prefix/include/objc" -c "$pd_compare_source/Test/Test.m" \
     -o "$pd_compare_evidence/Test.o" > "$pd_compare_evidence/root-build.log" 2>&1
   clang -O2 -fblocks -fobjc-arc -fobjc-arc-exceptions -fobjc-runtime=gnustep-2.2 \
-    -I"$pd_compare_source/Test" -I"$pd_compare_prefix/include" \
+    -I"$pd_compare_source/Test" -I"$pd_compare_prefix/include" -I"$pd_compare_prefix/include/objc" \
     -c "$pd_compare_root/Tests/standalone/block-capture-runtime-only.m" \
     -o "$pd_compare_evidence/probe.o" > "$pd_compare_evidence/probe-build.log" 2>&1
   clang "$pd_compare_evidence/Test.o" "$pd_compare_evidence/probe.o" \
