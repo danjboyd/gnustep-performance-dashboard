@@ -5,6 +5,7 @@
 #import "GSPTrace.h"
 
 @class GSPCallTree;
+@class GSPHangBreakdown;
 
 /* ------------------------------------------------------------------ */
 /* Hangs                                                               */
@@ -52,6 +53,36 @@ typedef NS_ENUM(NSInteger, GSPHangSeverity)
    function and total weight where it is anywhere in the stack, so each
    function's share of the hang is its weight over the tree's total.  */
 - (GSPCallTree *) busyTreeForHang: (GSPHang *)hang options: (NSUInteger)options;
+/* Where a hang's time went, from busyTreeForHang: with
+   GSPCallTreeTopFunctions: one computation for every place that shows it
+   (gstrace report hangs, the exports and the Hangs view).  */
+- (GSPHangBreakdown *) breakdownForHang: (GSPHang *)hang inTrace: (GSPTrace *)trace;
+@end
+
+/* How many functions each ranking shows by default: gstrace report hangs
+   (without --limit), the JSON export and the Hangs view.  */
+extern const NSUInteger GSPHangBreakdownTopCount;
+
+@interface GSPHangBreakdown : NSObject
+/* The hang's busy main-thread samples.  0 means the breakdown was not
+   recorded (no such samples), never that every function had 0%.  */
+@property (nonatomic, readonly) uint64_t sampleCount;
+@property (nonatomic, readonly) GSPCallTree *tree;
+/* GSPCallTreeNode functions by self weight (then total, then name).  */
+@property (nonatomic, readonly) NSArray *bySelf;
+/* By total weight (then name), leaving out the callers that every sample
+   passes through (main, the run loop): they say nothing about this hang.  */
+@property (nonatomic, readonly) NSArray *byTotal;
+@property (nonatomic, readonly) NSUInteger commonCallerCount;
+/* The main thread, and the hang's samples as a call-tree range in seconds
+   from the trace start: from its first sample to half a sample period
+   before its end, so the run-loop wait that ended it stays out.  The
+   values gstrace report calltree --kind wall --thread --range takes.  */
+@property (nonatomic, readonly) uint32_t thread;
+@property (nonatomic, readonly) double rangeFrom;
+@property (nonatomic, readonly) double rangeTo;
+/* A node's self or total weight as a share (0..1) of the hang's samples.  */
+- (double) shareOfWeight: (uint64_t)weight;
 @end
 
 /* ------------------------------------------------------------------ */

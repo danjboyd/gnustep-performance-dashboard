@@ -177,6 +177,9 @@ gstrace export trace.gstrace --format collapsed --table allocations | flamegraph
 gstrace report trace.gstrace calltree --weight bytes --persistent
 gstrace export trace.gstrace --format collapsed --table allocations --weight count --persistent
 gstrace export trace.gstrace --format csv --table allocations
+# each hang's samples and call-tree range; every function's share of each hang
+gstrace export trace.gstrace --format csv --table hangs
+gstrace export trace.gstrace --format csv --table hang-functions
 
 gstrace symbolicate trace.gstrace --embed   # store symbol names in the bundle
 

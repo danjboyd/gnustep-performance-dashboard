@@ -118,7 +118,8 @@ usage(void)
       @"    --hide-known   leave out leaks GNUstep is known to have (leaks report)\n"
       @"  export <trace> --format <json|chrome|speedscope|collapsed|csv> [--table <name>]\n"
       @"         [--output <file>] [--pid <pid>] [--physical-frames]\n"
-      @"         csv tables: samples (default), allocations, signposts, signpost-rollup, hangs, leaks, logs, io\n"
+      @"         csv tables: samples (default), allocations, signposts, signpost-rollup, hangs,\n"
+      @"                     hang-functions, leaks, logs, io\n"
       @"         collapsed tables: samples (CPU weight, default), allocations (total allocated bytes per stack)\n"
       @"         --physical-frames: json top functions without [inline] frames\n"
       @"         collapsed --table allocations [--weight bytes|count] [--persistent]   (still alive at the end)\n"
@@ -1362,16 +1363,15 @@ report_hangs(GSPTrace *t, GSPProcess *p, report_opts *o, NSString *path, NSUInte
   out([NSString stringWithFormat: @"%lu hang(s) of 250 ms or longer\n\n",
        (unsigned long)[h.hangs count]]);
   double interval = (p.wallIntervalMicroseconds ?: 10000) / 1e6;
-  uint32_t mainTid = p.mainThread ? p.mainThread.tid : (uint32_t)p.pid;
-  NSUInteger limit = o->limit ? o->limit : 5;
+  NSUInteger limit = o->limit ? o->limit : GSPHangBreakdownTopCount;
   for (GSPHang *hang in h.hangs)
     {
       out([NSString stringWithFormat: @"%@ at %.3fs, %@\n", hang.severityName,
            [t relativeTime: hang.startTime], GSPFormatDuration(hang.duration)]);
       /* Where the hang's time went: every main-thread sample inside it, not
          one stack, which can stand for a small part of a hang.  */
-      GSPCallTree *tree = [h busyTreeForHang: hang options: GSPCallTreeTopFunctions];
-      uint64_t total = tree.totalWeight;
+      GSPHangBreakdown *bd = [h breakdownForHang: hang inTrace: t];
+      uint64_t total = bd.sampleCount;
       out([NSString stringWithFormat: @"  %llu main-thread sample(s) in the hang; share of the hang by function:\n",
            (unsigned long long)total]);
       void (^table)(NSString *, NSArray *, NSString *) = ^(NSString *title, NSArray *rows, NSString *none) {
@@ -1396,46 +1396,20 @@ report_hangs(GSPTrace *t, GSPProcess *p, report_opts *o, NSString *path, NSUInte
           out([NSString stringWithFormat: @"    ... %lu more (--limit n shows more)\n",
                (unsigned long)([rows count] - limit)]);
       };
-      NSArray *bySelf = [tree.root.children sortedArrayUsingComparator:
-        ^NSComparisonResult(GSPCallTreeNode *a, GSPCallTreeNode *b) {
-          if (a.selfWeight != b.selfWeight)
-            return a.selfWeight > b.selfWeight ? NSOrderedAscending : NSOrderedDescending;
-          if (a.totalWeight != b.totalWeight)
-            return a.totalWeight > b.totalWeight ? NSOrderedAscending : NSOrderedDescending;
-          return [a.name compare: b.name];
-        }];
-      table(@"by self", bySelf, @"no samples");
+      table(@"by self", bd.bySelf, @"no samples");
       /* A cause can be a caller with little self time (a layout pass whose
          time is in many small leaves): rank by total too, leaving out the
          callers every sample of the hang passes through (main, the run
          loop), which say nothing about this hang.  */
-      NSMutableArray *byTotal = [NSMutableArray array];
-      NSUInteger common = 0;
-      for (GSPCallTreeNode *nd in tree.root.children)
-        {
-          if (nd.totalWeight >= total)
-            common++;
-          else
-            [byTotal addObject: nd];
-        }
-      [byTotal sortUsingComparator: ^NSComparisonResult(GSPCallTreeNode *a, GSPCallTreeNode *b) {
-        if (a.totalWeight != b.totalWeight)
-          return a.totalWeight > b.totalWeight ? NSOrderedAscending : NSOrderedDescending;
-        return [a.name compare: b.name];
-      }];
       table([NSString stringWithFormat: @"by total (%lu caller(s) common to every sample left out)",
-             (unsigned long)common], byTotal, @"none: every function is in every sample");
-      /* The same samples as a call tree: from the hang's first sample to
-         half a sample period after its last, so the run-loop wait that
-         ended it stays out.  */
-      double from = floor([t relativeTime: hang.startTime] * 1e6) / 1e6;
-      double to = floor(([t relativeTime: hang.endTime] - interval / 2) * 1e6) / 1e6;
+             (unsigned long)bd.commonCallerCount], bd.byTotal, @"none: every function is in every sample");
+      /* The same samples as a call tree (see GSPHangBreakdown's range).  */
       NSMutableString *cmd = [NSMutableString stringWithFormat: @"gstrace report %@ calltree", paste_arg(path)];
       if (runIndex)
         [cmd appendFormat: @" --run %lu", (unsigned long)runIndex];
       if ([t.processes count] > 1)
         [cmd appendFormat: @" --pid %d", p.pid];
-      [cmd appendFormat: @" --kind wall --thread %u --range %.6f-%.6f", mainTid, from, to];
+      [cmd appendFormat: @" --kind wall --thread %u --range %.6f-%.6f", bd.thread, bd.rangeFrom, bd.rangeTo];
       out([NSString stringWithFormat: @"  Call tree of the hang: %@\n", cmd]);
       NSNumber *repCount = [h evidenceForHang: hang][@"stacks"][@(hang.representativeStack)];
       out([NSString stringWithFormat: @"  Most common single stack (%llu of %llu samples):\n",

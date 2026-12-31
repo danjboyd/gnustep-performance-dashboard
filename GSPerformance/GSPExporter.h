@@ -7,7 +7,8 @@
    collapsed  folded stacks for flamegraph.pl / inferno; table samples (CPU
               sample weight, the default) or allocations (total allocated bytes
               per stack: every allocation in the recording, freed or not)
-   csv        one table (samples, allocations, signposts, signpost-rollup, hangs, leaks) */
+   csv        one table (samples, allocations, signposts, signpost-rollup, hangs,
+              hang-functions, leaks, logs, io) */
 
 #import <Foundation/Foundation.h>
 #include <stdio.h>

@@ -54,6 +54,33 @@ GSPFormatCPUSampleSummary(double cpuSeconds, uint64_t weightTicks, uint64_t samp
 }
 @end
 
+const NSUInteger GSPHangBreakdownTopCount = 5;
+
+@implementation GSPHangBreakdown
+- (instancetype) initWithTree: (GSPCallTree *)tree bySelf: (NSArray *)bySelf
+                      byTotal: (NSArray *)byTotal common: (NSUInteger)common
+                       thread: (uint32_t)thread from: (double)from to: (double)to
+{
+  if ((self = [super init]) != nil)
+    {
+      _tree = tree;
+      _sampleCount = tree.totalWeight;
+      _bySelf = bySelf;
+      _byTotal = byTotal;
+      _commonCallerCount = common;
+      _thread = thread;
+      _rangeFrom = from;
+      _rangeTo = to;
+    }
+  return self;
+}
+
+- (double) shareOfWeight: (uint64_t)weight
+{
+  return _sampleCount ? (double)weight / (double)_sampleCount : 0.0;
+}
+@end
+
 @implementation GSPHangAnalysis
 {
   GSPProcess *_process;
@@ -276,6 +303,40 @@ base_symbol(NSString *name)
   [tree buildFromStacks: input count: count];
   free(input);
   return tree;
+}
+
+- (GSPHangBreakdown *) breakdownForHang: (GSPHang *)hang inTrace: (GSPTrace *)trace
+{
+  GSPCallTree *tree = [self busyTreeForHang: hang options: GSPCallTreeTopFunctions];
+  uint64_t total = tree.totalWeight;
+  NSArray *bySelf = [tree.root.children sortedArrayUsingComparator:
+    ^NSComparisonResult(GSPCallTreeNode *a, GSPCallTreeNode *b) {
+      if (a.selfWeight != b.selfWeight)
+        return a.selfWeight > b.selfWeight ? NSOrderedAscending : NSOrderedDescending;
+      if (a.totalWeight != b.totalWeight)
+        return a.totalWeight > b.totalWeight ? NSOrderedAscending : NSOrderedDescending;
+      return [a.name compare: b.name];
+    }];
+  NSMutableArray *byTotal = [NSMutableArray array];
+  NSUInteger common = 0;
+  for (GSPCallTreeNode *nd in tree.root.children)
+    {
+      if (nd.totalWeight >= total)
+        common++;
+      else
+        [byTotal addObject: nd];
+    }
+  [byTotal sortUsingComparator: ^NSComparisonResult(GSPCallTreeNode *a, GSPCallTreeNode *b) {
+    if (a.totalWeight != b.totalWeight)
+      return a.totalWeight > b.totalWeight ? NSOrderedAscending : NSOrderedDescending;
+    return [a.name compare: b.name];
+  }];
+  double interval = (_process.wallIntervalMicroseconds ?: 10000) / 1e6;
+  double start = [trace relativeTime: hang.startTime];
+  double end = [trace relativeTime: hang.endTime];
+  return [[GSPHangBreakdown alloc] initWithTree: tree bySelf: bySelf byTotal: byTotal
+    common: common thread: _mainTid
+      from: floor(start * 1e6) / 1e6 to: floor((end - interval / 2) * 1e6) / 1e6];
 }
 
 - (NSArray *) hangs { return _hangs; }

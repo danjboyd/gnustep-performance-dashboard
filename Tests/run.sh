@@ -1720,7 +1720,7 @@ else
 fi
 
 if python3 Tests/hang-breakdown-checks.py >"$OUT/hang-breakdown.log" 2>&1; then
-  pass "hangs report: each hang's functions by self and by total share of all its samples, its call tree command, its most common stack labelled"
+  pass "hangs report and exports: each hang's functions by self and by total share of all its samples, its call tree range, its most common stack labelled; old CSV columns unchanged"
 else
   cat "$OUT/hang-breakdown.log"
   fail "hangs report breakdown"

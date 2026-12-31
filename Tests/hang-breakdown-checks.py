@@ -11,7 +11,15 @@ leaving out the callers every sample passes through.  The report must give
 each function's share of the hang, say that the stack it shows is one stack
 and how many samples it covers, and print a calltree command whose range
 holds exactly the hang's samples.
+
+The CSV and JSON exports carry the same breakdown: the hangs table keeps its
+first four columns exactly as before and adds the hang number, its samples
+and call-tree range; the hang-functions table has every function of every
+hang with both shares; the JSON hangs carry the top five by self and total.
 """
+import csv
+import io
+import json
 import plistlib
 from pathlib import Path
 import shlex
@@ -174,4 +182,47 @@ with tempfile.TemporaryDirectory(prefix='pd-hang-breakdown-') as tmp:
     # The caller every sample passes through: no self time, all of the hang.
     assert row('-[Controller tick:]', by_self)[:6] == ['0.00', 'µs', '0.0%', '300.00', 'ms', '100.0%'], more
     assert row('format5', by_total)[3:6] == ['30.00', 'ms', '10.0%'], more
+
+    # CSV hangs: the four columns of v0.1.20 (its exporter's output for this
+    # recording, byte for byte), then the new ones.
+    rows = list(csv.reader(io.StringIO(run('export', trace, '--format', 'csv', '--table', 'hangs'))))
+    old = [['start', 'duration', 'severity', 'stack'],
+           ['0.110000', '0.300000', 'Microhang',
+            'parseHot <- -[Controller tick:] <- -[NSRunLoop runMode:beforeDate:] <- main'],
+           ['0.510000', '0.300000', 'Microhang', None]]
+    assert [r[:4] for r in rows][:2] == old[:2], rows
+    assert rows[2][:3] == old[2][:3] and rows[2][3].endswith(
+        ' <- -[Controller tick:] <- -[NSRunLoop runMode:beforeDate:] <- main'), rows
+    assert rows[0][4:] == ['hang', 'samples', 'breakdown', 'thread', 'range_from', 'range_to'], rows
+    assert rows[1][4:] == ['1', '30', 'recorded', '42', '0.110000', '0.405000'], rows
+    assert rows[2][4:] == ['2', '30', 'recorded', '42', '0.510000', '0.805000'], rows
+
+    # CSV hang-functions: every function once per hang; self shares add up
+    # to the whole hang, and the callers in every sample have no total rank.
+    rows = list(csv.DictReader(io.StringIO(run('export', trace, '--format', 'csv', '--table', 'hang-functions'))))
+    for hang in ('1', '2'):
+        mine = [r for r in rows if r['hang'] == hang]
+        assert sum(int(r['self_samples']) for r in mine) == 30, mine
+        assert abs(sum(float(r['self_pct']) for r in mine) - 100.0) < 0.01, mine
+        assert [int(r['self_rank']) for r in mine] == list(range(1, len(mine) + 1)), mine
+        common = sorted(r['function'] for r in mine if r['total_rank'] == '')
+        assert common == ['-[Controller tick:]', '-[NSRunLoop runMode:beforeDate:]', 'main'], common
+    first = {r['function']: r for r in rows if r['hang'] == '1'}
+    assert (first['parseHot']['self_pct'], first['parseHot']['total_pct']) == ('40.000', '40.000'), first
+    second = {r['function']: r for r in rows if r['hang'] == '2'}
+    palette = second['-[Palette layout]']
+    assert (palette['self_samples'], palette['total_pct'], palette['total_rank']) == ('0', '40.000', '1'), palette
+
+    # JSON: the same numbers as the report, after each hang's old fields.
+    summary = json.loads(run('export', trace, '--format', 'json'))
+    hangs = summary['hangs'] if 'hangs' in summary else summary['processes'][0]['hangs']
+    assert len(hangs) == 2, hangs
+    h1, h2 = hangs
+    assert {'start', 'duration', 'severity'} <= set(h1), h1
+    assert (h1['samples'], h1['breakdown'], h1['thread'], h1['commonCallers']) == (30, 'recorded', 42, 3), h1
+    assert h1['callTreeRange'] == {'from': 0.11, 'to': 0.405}, h1
+    assert [e['symbol'] for e in h1['topBySelf']][:1] == ['parseHot'] and len(h1['topBySelf']) == 5, h1
+    assert h1['topBySelf'][0]['selfPercent'] == 40.0, h1
+    assert h2['topByTotal'][0]['symbol'] == '-[Palette layout]', h2
+    assert h2['topByTotal'][0]['totalPercent'] == 40.0 and h2['topByTotal'][0]['selfSamples'] == 0, h2
 print('hang breakdown checks passed')

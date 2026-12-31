@@ -3728,6 +3728,43 @@ limited_map_calloc(size_t count, size_t size)
      end time, which is why the breakdown uses its own.  */
   XCTAssertEqual([h wallTreeForHang: hang options: 0].totalWeight, (uint64_t)31);
   XCTAssertEqual([h busyTreeForHang: hang options: 0].totalWeight, (uint64_t)30);
+
+  /* The breakdown that the report, the exports and the Hangs view show:
+     by self, the leaves (compute 12, helper 11, recurse 7) and then the
+     callers; by total, the three callers in every sample left out.  */
+  GSPHangBreakdown *bd = [h breakdownForHang: hang inTrace: trace];
+  XCTAssertEqual(bd.sampleCount, (uint64_t)30);
+  XCTAssertEqual(bd.commonCallerCount, (NSUInteger)3);
+  NSArray *selfNames = [bd.bySelf valueForKey: @"name"];
+  XCTAssertEqualObjects([selfNames subarrayWithRange: NSMakeRange(0, 3)],
+    (@[@"-[Worker compute]", @"helper", @"recurse"]));
+  XCTAssertEqualObjects([bd.byTotal valueForKey: @"name"],
+    (@[@"-[Worker compute]", @"helper", @"recurse"]));
+  uint64_t selfSum = 0;
+  double shareSum = 0;
+  for (GSPCallTreeNode *n in bd.bySelf)
+    {
+      selfSum += n.selfWeight;
+      shareSum += [bd shareOfWeight: n.selfWeight];
+    }
+  XCTAssertEqual(selfSum, (uint64_t)30);
+  XCTAssertEqualWithAccuracy(shareSum, 1.0, 1e-9);
+  XCTAssertEqualWithAccuracy([bd shareOfWeight: child(tree.root, @"-[Worker compute]").totalWeight],
+                             17.0 / 30.0, 1e-9);
+  XCTAssertEqual(bd.thread, (uint32_t)4242);
+  XCTAssertEqualWithAccuracy(bd.rangeFrom, [trace relativeTime: hangStart], 1e-6);
+  XCTAssertEqualWithAccuracy(bd.rangeTo, [trace relativeTime: hangStart + 300 * MS] - 0.005, 1e-6);
+
+  /* A hang-shaped range with no busy sample (the Hangs view builds one for
+     a selection): its breakdown is not recorded, not 0% for everything.  */
+  GSPHang *quiet = [GSPHang new];
+  quiet.startTime = b.start;
+  quiet.endTime = b.start + 90 * MS;
+  GSPHangBreakdown *none = [h breakdownForHang: quiet inTrace: trace];
+  XCTAssertEqual(none.sampleCount, (uint64_t)0);
+  XCTAssertEqual([none.bySelf count], (NSUInteger)0);
+  XCTAssertEqual([none.byTotal count], (NSUInteger)0);
+  XCTAssertEqual([none shareOfWeight: 0], 0.0);
 }
 
 #if defined(__linux__)

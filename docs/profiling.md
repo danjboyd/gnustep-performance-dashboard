@@ -862,3 +862,39 @@ the tree instead roots at that symbol with its callers beneath it, including
 when the focused symbol is a leaf. Samples whose stack does not contain the
 exact symbol name are excluded. Dashboard's Focus on Symbol uses the same
 call-tree implementation and follows the selected orientation.
+
+## Hangs in exports
+
+`gstrace report hangs` breaks each hang down by all of its busy main-thread
+samples. The exports carry the same numbers, from the same computation:
+
+```sh
+gstrace export run.gstrace --format csv --table hangs -o hangs.csv
+gstrace export run.gstrace --format csv --table hang-functions -o hang-functions.csv
+gstrace export run.gstrace --format json -o summary.json
+```
+
+The `hangs` table has one row per hang. Its first four columns are as
+before (`start`, `duration`, `severity`, and `stack`, the most common single
+stack); then `hang` (its number, 1 for the first), `samples` (its busy
+main-thread samples), `breakdown` (`recorded`, or `not recorded` when it
+has no such samples), and `thread`, `range_from` and `range_to`: the values
+for `gstrace report run.gstrace calltree --kind wall --thread <thread>
+--range <range_from>-<range_to>`, which shows the same samples as a call
+tree.
+
+The `hang-functions` table has one row per function per hang: `hang`,
+`hang_start`, `function`, `image`, `self_samples`, `self_pct`,
+`total_samples`, `total_pct`, `self_rank` and `total_rank`. A share is of
+the hang's samples, so each hang's `self_pct` adds up to 100. The rows are
+in self-rank order; `total_rank` is empty for the callers that every sample
+of the hang passes through (main, the run loop), which the report's
+by-total list also leaves out. It is a separate table, not top-N columns in
+`hangs`, so that every function is there and a spreadsheet can filter and
+sort it; join it to `hangs` on `hang`.
+
+In the JSON summary each hang adds `samples`, `breakdown`, `thread`,
+`callTreeRange` (`from`, `to`), `commonCallers`, and `topBySelf` and
+`topByTotal`: the report's default top five, each with `symbol`, `image`,
+`selfSamples`, `totalSamples`, `selfPercent` and `totalPercent`. A hang
+whose breakdown is not recorded has no top lists.

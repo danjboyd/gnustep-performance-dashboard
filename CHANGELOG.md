@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The CSV and JSON exports carry the same hang breakdown as `gstrace
+  report hangs`. The CSV `hangs` table keeps its four columns and adds
+  `hang`, `samples`, `breakdown`, `thread`, `range_from` and `range_to`; a
+  new `hang-functions` table lists every function of every hang with its
+  self and total samples, shares and ranks. Each JSON hang adds `samples`,
+  `breakdown`, `thread`, `callTreeRange`, `commonCallers` and the top five
+  functions by self and by total time. A hang without busy samples says
+  "not recorded" instead of showing 0%.
+
 - `gstrace report hangs` breaks each hang down by all of its main-thread
   samples: the top functions (`--limit`, default 5) by self time and by
   total time, each with its self and total share of the hang (the total

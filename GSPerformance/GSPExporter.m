@@ -236,6 +236,43 @@ has_frames(GSPProcess *p, uint32_t stack)
   return n > 0;
 }
 
+/* A hang's breakdown for the JSON summary, after its existing fields: the
+   same GSPHangBreakdown that gstrace report hangs prints.  */
+static NSDictionary *
+hang_breakdown_json(GSPTrace *trace, GSPHangAnalysis *hangs, GSPHang *hang)
+{
+  GSPHangBreakdown *bd = [hangs breakdownForHang: hang inTrace: trace];
+  NSMutableDictionary *d = [NSMutableDictionary dictionary];
+  [d setObject: [NSNumber numberWithUnsignedLongLong: bd.sampleCount] forKey: @"samples"];
+  [d setObject: bd.sampleCount ? @"recorded" : @"not recorded" forKey: @"breakdown"];
+  [d setObject: [NSNumber numberWithUnsignedInt: bd.thread] forKey: @"thread"];
+  [d setObject: [NSDictionary dictionaryWithObjectsAndKeys:
+    [NSNumber numberWithDouble: bd.rangeFrom], @"from",
+    [NSNumber numberWithDouble: bd.rangeTo], @"to", nil] forKey: @"callTreeRange"];
+  if (bd.sampleCount == 0)
+    return d;
+  NSArray *(^top)(NSArray *) = ^NSArray *(NSArray *rows) {
+    NSMutableArray *out = [NSMutableArray array];
+    for (GSPCallTreeNode *n in rows)
+      {
+        if ([out count] >= GSPHangBreakdownTopCount)
+          break;
+        [out addObject: [NSDictionary dictionaryWithObjectsAndKeys:
+          n.name, @"symbol", n.imageName ?: @"", @"image",
+          [NSNumber numberWithUnsignedLongLong: n.selfWeight], @"selfSamples",
+          [NSNumber numberWithUnsignedLongLong: n.totalWeight], @"totalSamples",
+          [NSNumber numberWithDouble: 100.0 * [bd shareOfWeight: n.selfWeight]], @"selfPercent",
+          [NSNumber numberWithDouble: 100.0 * [bd shareOfWeight: n.totalWeight]], @"totalPercent", nil]];
+      }
+    return out;
+  };
+  [d setObject: top(bd.bySelf) forKey: @"topBySelf"];
+  [d setObject: top(bd.byTotal) forKey: @"topByTotal"];
+  [d setObject: [NSNumber numberWithUnsignedInteger: bd.commonCallerCount] forKey: @"commonCallers"];
+  return d;
+}
+
+
 @implementation GSPExporter
 
 + (NSArray *) formats
@@ -247,7 +284,8 @@ has_frames(GSPProcess *p, uint32_t stack)
 + (NSArray *) csvTables
 {
   return [NSArray arrayWithObjects: @"samples", @"allocations", @"signposts",
-          @"hangs", @"leaks", @"logs", @"io", @"signpost-rollup", nil];
+          @"hangs", @"leaks", @"logs", @"io", @"signpost-rollup",
+          @"hang-functions", nil];
 }
 
 + (NSDictionary *) summaryOfTrace: (GSPTrace *)trace process: (GSPProcess *)p
@@ -336,10 +374,14 @@ has_frames(GSPProcess *p, uint32_t stack)
                                                       thresholdSeconds: 0.25];
       NSMutableArray *h = [NSMutableArray array];
       for (GSPHang *hang in hangs.hangs)
-        [h addObject: [NSDictionary dictionaryWithObjectsAndKeys:
-          [NSNumber numberWithDouble: [trace relativeTime: hang.startTime]], @"start",
-          [NSNumber numberWithDouble: hang.duration], @"duration",
-          hang.severityName, @"severity", nil]];
+        {
+          NSMutableDictionary *e = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithDouble: [trace relativeTime: hang.startTime]], @"start",
+            [NSNumber numberWithDouble: hang.duration], @"duration",
+            hang.severityName, @"severity", nil];
+          [e addEntriesFromDictionary: hang_breakdown_json(trace, hangs, hang)];
+          [h addObject: e];
+        }
       [d setObject: h forKey: @"hangs"];
       [d setObject: [NSNumber numberWithBool: hangs.runLoopDetected] forKey: @"runLoopDetected"];
     }
@@ -774,12 +816,50 @@ json_data(id obj, NSError **error)
   else if ([table isEqual: @"hangs"])
     {
       GSPHangAnalysis *h = [[GSPHangAnalysis alloc] initWithProcess: p thresholdSeconds: 0.25];
-      put(f, @"start,duration,severity,stack\n");
+      /* The first four columns as before; then the hang's number (the key
+         of the hang-functions table), its busy main-thread samples, whether
+         a breakdown was recorded, and its call-tree thread and range.  */
+      put(f, @"start,duration,severity,stack,hang,samples,breakdown,thread,range_from,range_to\n");
+      NSUInteger number = 0;
       for (GSPHang *hang in h.hangs)
-        emit(f, @"%.6f,%.6f,%@,%@\n", [trace relativeTime: hang.startTime],
-          hang.duration, hang.severityName,
-          csv_escape([symbol_names(p, hang.representativeStack, NO)
-                       componentsJoinedByString: @" <- "]));
+        {
+          GSPHangBreakdown *bd = [h breakdownForHang: hang inTrace: trace];
+          emit(f, @"%.6f,%.6f,%@,%@,%lu,%llu,%@,%u,%.6f,%.6f\n", [trace relativeTime: hang.startTime],
+            hang.duration, hang.severityName,
+            csv_escape([symbol_names(p, hang.representativeStack, NO)
+                         componentsJoinedByString: @" <- "]),
+            (unsigned long)++number, (unsigned long long)bd.sampleCount,
+            bd.sampleCount ? @"recorded" : @"not recorded", bd.thread, bd.rangeFrom, bd.rangeTo);
+        }
+    }
+  else if ([table isEqual: @"hang-functions"])
+    {
+      /* Every function of every hang's breakdown, one row each: its share of
+         the hang's samples by self and by total weight, and its rank in each
+         list (total_rank is empty for a caller common to every sample).  A
+         hang with no recorded breakdown has no rows.  */
+      GSPHangAnalysis *h = [[GSPHangAnalysis alloc] initWithProcess: p thresholdSeconds: 0.25];
+      put(f, @"hang,hang_start,function,image,self_samples,self_pct,total_samples,total_pct,self_rank,total_rank\n");
+      NSUInteger number = 0;
+      for (GSPHang *hang in h.hangs)
+        {
+          number++;
+          GSPHangBreakdown *bd = [h breakdownForHang: hang inTrace: trace];
+          NSMapTable *totalRank = [NSMapTable strongToStrongObjectsMapTable];
+          NSUInteger r = 0;
+          for (GSPCallTreeNode *n in bd.byTotal)
+            [totalRank setObject: [NSNumber numberWithUnsignedInteger: ++r] forKey: n];
+          r = 0;
+          for (GSPCallTreeNode *n in bd.bySelf)
+            {
+              NSNumber *tr = [totalRank objectForKey: n];
+              emit(f, @"%lu,%.6f,%@,%@,%llu,%.3f,%llu,%.3f,%lu,%@\n", (unsigned long)number,
+                [trace relativeTime: hang.startTime], csv_escape(n.name), csv_escape(n.imageName ?: @""),
+                (unsigned long long)n.selfWeight, 100.0 * [bd shareOfWeight: n.selfWeight],
+                (unsigned long long)n.totalWeight, 100.0 * [bd shareOfWeight: n.totalWeight],
+                (unsigned long)++r, tr ? [tr stringValue] : @"");
+            }
+        }
     }
   else if ([table isEqual: @"leaks"])
     {
