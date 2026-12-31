@@ -19,8 +19,9 @@
 extern void *_Block_copy(const void *block);
 extern void _Block_release(const void *block);
 
-enum { CopyRelease, EscapingNoCopy, Nonescaping, CaseCount };
-static const char *case_names[] = { "explicit-copy-release", "escaping-no-copy", "noescape" };
+enum { CopyRelease, EscapingNoCopy, Nonescaping, CaseCount = 6 };
+static const char *case_names[] = { "explicit-copy-release", "escaping-no-copy", "noescape",
+  "frame-exit-copy-release", "frame-exit-escaping-no-copy", "frame-exit-noescape" };
 static unsigned freed[CaseCount], invoked[CaseCount];
 static __weak id observed[CaseCount];
 
@@ -72,7 +73,7 @@ provider(const char *name, const void *address)
     printf("PROVIDER symbol=%s path=UNKNOWN\n", name);
 }
 
-static int
+static __attribute__((noinline)) int
 run_case(unsigned slot)
 {
   @autoreleasepool
@@ -83,7 +84,7 @@ run_case(unsigned slot)
       SynchronousConsumer *consumer = [SynchronousConsumer new];
       @autoreleasepool
         {
-          switch (slot)
+          switch (slot % 3)
             {
             case CopyRelease:
               {
@@ -107,6 +108,10 @@ run_case(unsigned slot)
       consumer = nil;
       owner = nil;
     }
+  /* Slots3..5 deliberately return before inspecting the weak reference.
+     Their caller observes only after this literal-creating frame has exited. */
+  if (slot >= 3)
+    return invoked[slot] == 1;
   unsigned count = freed[slot];
   BOOL alive = observed[slot] != nil;
   printf("RESULT case=%s invoked=%u deallocated=%u alive_after_pools=%d\n",
@@ -132,8 +137,17 @@ main(void)
   provider("_Block_copy", (const void *)&_Block_copy);
   provider("_Block_release", (const void *)&_Block_release);
   int valid = 1;
-  for (unsigned slot = 0; slot < CaseCount; slot++)
+  for (unsigned slot = 0; slot < 3; slot++)
     valid &= run_case(slot);
+  for (unsigned slot = 3; slot < CaseCount; slot++)
+    {
+      @autoreleasepool { valid &= run_case(slot); }
+      unsigned count = freed[slot];
+      BOOL alive = observed[slot] != nil;
+      printf("RESULT case=%s invoked=%u deallocated=%u alive_after_frame_and_pool=%d\n",
+        case_names[slot], invoked[slot], count, alive);
+      valid &= invoked[slot] == 1 && count <= 1 && (slot % 3 != Nonescaping || (!alive && count == 1));
+    }
   printf("DIAGNOSTIC valid_controls=%d escaping_lifetime_pass_assertions=0\n", valid);
   return valid ? 0 : 1;
 }
