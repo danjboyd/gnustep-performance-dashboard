@@ -141,10 +141,11 @@ class only; all other checker diagnostics remain enabled. This is a
 syntax-only compatibility result, **not GCC execution of the lifetime test**.
 The executables above were built and run with Clang.
 
-No AI-generated source, patch or suggested runtime fix accompanies the
-proposed report. The illustration remains local unless separately approved.
+No patch or suggested runtime fix accompanies this report. The illustration
+(about 230 lines, a single .m file, written as an illustration of the problem
+and not as a proposed change) is available on request.
 
-Investigated, reproduced and written up with AI assistance (OpenAI Codex).
+Investigated, reproduced and written up with AI assistance (OpenAI Codex, reviewed by Anthropic Claude).
 
 ## Local policy and review notes (not part of proposed upstream body)
 
