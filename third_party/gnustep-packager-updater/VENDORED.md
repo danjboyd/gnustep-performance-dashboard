@@ -14,14 +14,14 @@ pin in `packaging/release-inputs.json`), with these local build changes:
   pass reproducible source-prefix maps while keeping SDK flags and caller
   `OBJCFLAGS`. The parent passes its explicit `GNUSTEP_CONFIG` too.
 
-- Source: gnustep-packager v0.1.30
-  (`b4d4c0ed331090d8ab98c855bae04a9a2fca8df5`), from the release tag, with
+- Source: gnustep-packager v0.1.31
+  (`306dd5d84ba2bdd2af6aa78368ccc2a219a941c2`), from the release tag, with
   no other upstream commits. Its `updater/objc` is byte-identical to
-  v0.1.29's (`2c5f378`), which this copy was first taken from; v0.1.30
-  changes only the packager's own scripts. The relaunch commits this copy carried before
+  v0.1.29's (`2c5f378`), which this copy was first taken from; v0.1.30 and
+  v0.1.31 change only the packager's own scripts. The relaunch commits this copy carried before
   (`c51eb94`, `c74947f` on branch `fix/relaunch-argv`) are no longer
   applied: the release has the same behavior in its own commits.
-- The **whole** `objc/` source tree equals `updater/objc` at v0.1.30 once
+- The **whole** `objc/` source tree equals `updater/objc` at v0.1.31 once
   exactly `OBJCFLAGS += -DHAVE_MODE_T` and the documented
   `$(GP_EXTRA_OBJCFLAGS)` recipe additions are removed from each of the three
   Makefiles. `VENDORED.sha256` records the full file inventory and
