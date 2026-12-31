@@ -74,3 +74,5 @@ such release is listed here with exactly the files it changes (paths under
 
 - v0.1.32 reviewed 2026-12-31: Windows argument and PATH handling; a clearer message when a prepared update is gone. No Linux behaviour change; adopted in v0.1.20.
   Files: `GPUpdaterCore/Source/GPUpdaterApplyOutcome.m`, `gp-update-helper/Source/main.m`
+- v0.1.33 reviewed 2026-12-31: a clear error on Windows when the download folder's path is too long. No Linux behaviour change; adopted in v0.1.20.
+  Files: `gp-update-helper/Source/main.m`

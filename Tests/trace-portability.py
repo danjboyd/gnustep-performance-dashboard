@@ -171,6 +171,56 @@ def capture(cli, trace, output):
     print("Captured portable native fixture:", output)
 
 
+OVERHEAD = "<Recording Overhead>"
+
+
+def functions_equivalent(expected, actual):
+    """topFunctions, allowing one difference: the agent's recording-overhead
+    samples.  The recording host reads them with the agent's real-call marker
+    (from the agent file it recorded with) and counts them as one
+    <Recording Overhead> row; a host without that file applies the earlier
+    rule and counts the same samples under the agent's ordinary frames.  So
+    when exactly one side has the row, its n samples may move: shared rows
+    keep their self time and their totals differ by at most n, rows on one
+    side only total at most n, and the self time that moves adds up to n."""
+    def rows(summary):
+        return {(row["image"], row["symbol"]): row for row in summary}
+    ours, theirs = rows(expected), rows(actual)
+    marked = [side for side in (ours, theirs) if any(symbol == OVERHEAD for _, symbol in side)]
+    if len(marked) != 1:
+        equivalent(canonical(expected), canonical(actual), "summary.topFunctions")
+        return 0
+    n = sum(row["self"] for (_, symbol), row in marked[0].items() if symbol == OVERHEAD)
+    moved = 0
+    for key in ours.keys() | theirs.keys():
+        a, b = ours.get(key), theirs.get(key)
+        where = f"summary.topFunctions {key}"
+        if key[1] == OVERHEAD:
+            continue
+        if a and b:
+            assert set(a) == set(b), where
+            for field in set(a) - {"self", "total"}:
+                assert a[field] == b[field], where
+            assert abs(a["total"] - b["total"]) <= n, where
+            moved += abs(a["self"] - b["self"])
+        else:
+            row = a or b
+            assert row["total"] <= n, where
+            moved += row["self"]
+    assert moved == n, f"summary.topFunctions: {moved} samples moved, {n} recording overhead"
+    return n
+
+
+def summary_equivalent(expected, actual):
+    """The summary, with topFunctions compared by functions_equivalent."""
+    assert expected.keys() == actual.keys(), "summary"
+    rest = lambda s: {key: value for key, value in s.items() if key != "topFunctions"}
+    equivalent(canonical(rest(expected)), canonical(rest(actual)))
+    if "topFunctions" in expected:
+        return functions_equivalent(expected["topFunctions"], actual["topFunctions"])
+    return 0
+
+
 def verify(cli, bundle):
     for name, digest in json.loads((bundle / "hashes.json").read_text()).items():
         path = (bundle / name).resolve()
@@ -178,9 +228,10 @@ def verify(cli, bundle):
         assert hashlib.sha256(path.read_bytes()).hexdigest() == digest, name
     trace = bundle / "recording.gstrace"
     expected = json.loads((bundle / "summary.json").read_text(encoding="utf-8"))
-    equivalent(canonical(expected), canonical(summary(cli, trace)))
+    moved = summary_equivalent(expected, summary(cli, trace))
     check_exports(cli, trace)
-    print("Native trace summary and exports match on this host:", bundle)
+    print("Native trace summary and exports match on this host:", bundle,
+          f"({moved} recording-overhead samples read without the agent's marker)" if moved else "")
 
 
 def main():
