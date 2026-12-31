@@ -385,6 +385,9 @@ jobs:
             mingw-w64-clang-x86_64-python
             mingw-w64-clang-x86_64-clang
             mingw-w64-clang-x86_64-libobjc2
+            mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-robin-map
             mingw-w64-clang-x86_64-libdispatch
             mingw-w64-clang-x86_64-gnustep-make
             mingw-w64-clang-x86_64-gnustep-base
@@ -409,6 +412,20 @@ jobs:
         with:
           name: standalone-exception-lifetime-${{ runner.os }}-${{ runner.arch }}
           path: Tests/out/standalone-exception-lifetime
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Compare source release and master exception lifetimes (isolated DLLs)
+        run: |
+          . /clang64/share/GNUstep/Makefiles/GNUstep.sh
+          bash Tests/standalone/compare-windows-exception-runtimes.sh
+
+      - name: Keep source runtime exception comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-source-exception-runtimes
+          path: Tests/out/windows-exception-runtimes
           if-no-files-found: error
           retention-days: 7
 
