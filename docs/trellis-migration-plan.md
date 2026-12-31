@@ -110,6 +110,102 @@ These are required future checks, not results of this documentation task.
    unchanged document/recording behavior. A pin, fallback removal or release is
    a separate reviewed implementation step.
 
+## G1 sizing and current call-tree behavior
+
+Source answers below are from reviewed PD commit `7070c3b38f1b4c385736f7e19558ea8fd2e094e6`.
+They distinguish existing behavior from the desired shared outline contract.
+Real-trace node sizes are pending a measurement, not inferred from event or
+stack counts. Per lead triage, performance-dashboard-linux owns one read-only
+bigtrace allocation-tree measurement when its host is otherwise idle.
+
+### Real-trace sizing ledger
+
+Count **non-root tree nodes** (the maximum rows if all are expanded), maximum
+rows at one depth, maximum siblings under one parent, and maximum depth with
+first-level displayed nodes at depth 1. Also record default expanded rows
+separately from pixel-visible rows: viewport height, row height and scroll
+position affect visibility. Include trace identity/hash, process/epoch, time
+range, CPU versus allocation view, live/all allocations, options, filter,
+mining settings, model/source revision and full versus truncated export.
+Thread grouping, inversion, flattening and Top Functions change tree shape.
+
+| Real input | Known input metadata and provenance | Actual total nodes / widest level / max siblings / max depth / expanded-visible rows |
+|---|---|---|
+| `big.gstrace`, recorded 2026-12-25 | Lead's retained ledger (message #9158307): event stream 2,739,788,360 bytes, SHA prefix `06c8dd66…`; 46,978,563 alloc+free events, 12,094,618 tag events, 1,022 defined stacks. Allocation trace, **no CPU samples**. Full identity and selected allocation-tree options must accompany the measurement. | **Pending** the owner-run allocation-tree/export measurement. These metadata counts are not measured tree nodes, width, depth or rendered rows, and no row estimate is substituted. |
+| Arlen soak trace | No existing tree-size export/measurement supplied; input is retained with the laptop workload. | **Pending / not measured.** No new laptop capture or database query is requested by this planning document. |
+
+No maximum real-world scale is established yet. A synthetic test size or the
+128-frame recording limit is not a measured deepest real tree. Likewise,
+`expandHeaviest`'s limit of 24 iterations is an initial expansion policy, not a
+maximum tree depth or a cap on user-expandable rows.
+
+### Columns required by existing views
+
+`PDDetailController` removes and recreates native columns in `setColumns:`,
+with a 40-point minimum per column. The call tree has four columns: Symbol
+Name, Weight/Bytes, Self Weight/Self Bytes and Library. The same four remain
+for charge-to-caller, prune/focus and restore; data mining is not a separate
+outline schema. GNUstep disclosure placement makes the symbol column first.
+
+| View at this source revision | Number of columns |
+|---|---:|
+| Every hierarchical call tree (CPU, system, hangs, allocations, leaks, I/O) and its data-mining state | 4 |
+| Flat Threads / Hangs | 5 / 6 |
+| Flat signpost Summary / Intervals | 7 / 5 |
+| Flat log Messages | 5 |
+| Allocation Statistics / Allocations List | 6 / 6 |
+| Leaks / unavailable-leak-scan message | 6 / 1 |
+| Leak Checks | 6 |
+| Files or Connections summaries / I/O Events | 8 / 6 |
+| Zombies | 4 |
+| Investigation: generation Categories / Stacks or Allocations | 4 / 3 |
+| Investigation: Growth per Cycle / baseline Comparison | 4 / 5 |
+| Inspector stack-frame table / welcome attach-process table | 3 / 3 |
+
+Thus G1 needs the existing four-column hierarchy first. Eight is the
+largest **flat** detail-table column count in this inventory; it is not a
+measured count of call-tree columns or a proposed new hierarchy requirement.
+
+### Selection: today versus the desired contract
+
+| Operation | What PD does today (source-level finding, not a new GUI run) | Desired shared contract |
+|---|---|---|
+| Sort | Hierarchical header clicks return without sorting. Flat-table sorting reorders `_rows` and reloads; it has no explicit keyed selection restoration. | Sibling sort in a hierarchy, or flat-table sort, preserves the selected occurrence, focus and scroll anchor by stable key while it exists. |
+| Filter/search | `searchChanged:` updates the filtered child arrays, reloads the outline and calls `expandHeaviest`. The model node objects remain, but PD does not explicitly save/reselect a key; native widget behavior is not a promised preservation rule. | Keep a still-present occurrence; define a predictable ancestor/empty-selection fallback if filtered out. Never select a different recursive occurrence merely because its symbol matches. |
+| Refresh while recording / range or option change | Normal `reload` replaces `_tree`, rebuilds/filter/sorts, reloads, expands the heavy path and clears the inspector; no keyed selection or expansion restoration. Live trace changes can trigger detail reload every fourth 0.5-second tick. | Preserve selection/expansion/scroll through a model refresh when identity survives; cancel stale pending work when the owner closes. This improves the current app contract rather than documenting an existing guarantee. |
+| Collapse a parent | Double-click delegates expand/collapse to `NSOutlineView`; no app-defined selected-descendant fallback. | Specify selected-hidden-descendant handling, preferably its nearest visible ancestor, with keyboard/accessibility focus consistent. Confirm with the shared-library owner. |
+| Charge-to-caller / prune / focus / restore | `applyDataMining` sets tree rules, calls `rebuild`, applies the filter, reloads and expands the heavy path. Restore uses normal `reload`. No selection/expansion snapshot is restored. | Preserve an unchanged occurrence; for removed/reparented nodes define an explicit fallback. A new path is not automatically the same occurrence. |
+| Source-location update | Special limited restoration: save `selected.symbol.key`, rebuild/reload/re-expand, then select the **first currently visible** row with that symbol key. No path, repeated-occurrence identity or previous expansion set is restored. | Stable occurrence identity, not just symbol identity, across a symbol/source metadata refresh. Retain the selected node's path and focused row if still present. |
+
+A candidate occurrence key should include process epoch, tree mode/options,
+optional thread identity and the ancestor symbol-key path (with repeated
+frames distinguished by path position). A raw row index, object pointer,
+display name or symbol key alone is insufficient. This is a design input for
+the library/model adapter, not an API implemented in PD today.
+
+### Ordering and child loading
+
+`GSPCallTreeNode.children` sorts **each parent's siblings** by descending
+`totalWeight`, then ascending `name`, and caches that sorted array. It does
+not globally sort all nodes. Tree-column clicks are disabled in
+`outlineView:didClickTableColumn:`. Flat detail rows instead use the selected
+column's numeric/string sort key, with the allocation-statistics total row
+pinned at the top. Top Functions creates a different, intentionally flattened
+model; it is not global sorting of an otherwise hierarchical tree.
+
+All tree nodes/child maps are built eagerly by `GSPCallTree buildFromStacks:`.
+The native outline asks for children on demand, and the sorted child array is
+created on first access, but neither is lazy loading of the tree's data.
+Filtering also recursively walks the built tree. There is **no per-node
+asynchronous loading, progress placeholder, retry or error state** today.
+Whole-trace loading and symbolication are separate controller operations.
+
+PD would benefit from virtualized row views now; optional lazy child-data
+adapters could help future large traces, but they need a separate measured
+model change. A generic loading/empty/error/retry contract, cancellation and
+stable parent identity are sensible future Trellis requirements, not current
+PD behaviors or a reason to delay the initial eager-data four-column tree.
+
 ## General gaps for shared-library triage
 
 | ID | General requirement to agree with gnustep-cssbox | Evidence and proposed regression | PD fallback / next actor |
