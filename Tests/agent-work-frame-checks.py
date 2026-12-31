@@ -16,7 +16,18 @@ and with a control agent rebuilt with the test-only
 GSP_TEST_NO_AGENT_WORK_FRAME and GSP_TEST_NO_REAL_CALL_FRAME switches, where it
 must be above 0.5%, so the fixture still reaches the case. x86_64 only: the AArch64 agent does not call
 libunwind for allocation stacks.
+
+The case needs a libunwind without frame pointers, as Debian builds it. Where
+libunwind keeps them (Ubuntu 24.04 builds with frame pointers), the frame
+walk reaches the agent's own gsp_unwind_here frame with or without the marker,
+and readers count those samples as recording overhead, so even the control's
+table has no libunwind row. Only then, when
+no control row is in libunwind at all and the loaded libunwind's
+_ULx86_64_step sets up a frame pointer, does the check skip, saying why; the
+release agent is still checked. A control without libunwind rows on a
+libunwind without frame pointers still fails.
 """
+import ctypes
 import os
 from pathlib import Path
 import re
@@ -78,13 +89,45 @@ def libunwind_self(name, agent):
     return total
 
 
+def loaded_libunwind():
+    """The file the agent's dlopen("libunwind.so.8") gets on this host."""
+    ctypes.CDLL('libunwind.so.8')
+    for line in Path('/proc/self/maps').read_text().splitlines():
+        path = line.split()[-1]
+        if '/libunwind.so.8' in path:
+            return path
+    return None
+
+
+def keeps_frame_pointer(library):
+    """Whether _ULx86_64_step starts with push %rbp; mov %rsp,%rbp."""
+    symbols = subprocess.run(['objdump', '-T', library], capture_output=True, text=True).stdout
+    address = next((line.split()[0] for line in symbols.splitlines()
+                    if line.split()[-1:] == ['_ULx86_64_step']), None)
+    if address is None:
+        return None
+    start = int(address, 16)
+    code = subprocess.run(['objdump', '-d', '--no-show-raw-insn', '--start-address=%d' % start,
+                           '--stop-address=%d' % (start + 16), library],
+                          capture_output=True, text=True).stdout
+    instructions = [line.split('\t', 1)[1].split() for line in code.splitlines()
+                    if re.match(r'^\s+[0-9a-f]+:\t', line)]
+    return instructions[:2] == [['push', '%rbp'], ['mov', '%rsp,%rbp']]
+
+
 fixed = libunwind_self('release', None)
 unfixed = libunwind_self('control', control)
 print(f'libunwind self: release agent {fixed:.1f}%, control without the work frame {unfixed:.1f}%')
 failures = []
 if fixed > LIMIT:
     failures.append(f'release agent charges {fixed:.1f}% to libunwind (limit {LIMIT}%)')
-if unfixed <= LIMIT:
+control_rows = re.search(r'\(libunwind[^)]*\)\s*$', (out / 'control-top.txt').read_text(), re.M)
+library = loaded_libunwind() if not control_rows else None
+if unfixed <= LIMIT and not control_rows and library and keeps_frame_pointer(library):
+    print(f'skip - control: not reached on this host: the control has no libunwind row, because '
+          f'{library} keeps frame pointers, so the frame walk reaches the agent\'s own frame without the '
+          f'marker; the release agent was checked')
+elif unfixed <= LIMIT:
     failures.append(f'control agent shows only {unfixed:.1f}% libunwind: the fixture no longer '
                     'reaches the agent-unwind case')
 for failure in failures:

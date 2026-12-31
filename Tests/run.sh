@@ -216,7 +216,11 @@ fi
 if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
   echo "== Agent unwinding is not charged to the target as libunwind time"
   if python3 "$ROOT/Tests/agent-work-frame-checks.py" >"$OUT/agent-work-frame.log" 2>&1; then
-    pass "agent: $(sed -n 's/^libunwind self: //p' "$OUT/agent-work-frame.log")"
+    if grep -q '^skip - ' "$OUT/agent-work-frame.log"; then
+      skip "agent: $(sed -n 's/^skip - //p' "$OUT/agent-work-frame.log") ($(sed -n 's/^libunwind self: //p' "$OUT/agent-work-frame.log"))"
+    else
+      pass "agent: $(sed -n 's/^libunwind self: //p' "$OUT/agent-work-frame.log")"
+    fi
   else
     cat "$OUT/agent-work-frame.log"
     fail "agent: its own unwinding shows as libunwind under the target (see above)"

@@ -194,6 +194,8 @@ jobs:
             Tests/out/*.txt
             Tests/out/*.log
             Tests/out/gui-*
+            Tests/out/agent-work-frame/*/*.txt
+            Tests/out/agent-work-frame/*/*.log
           if-no-files-found: ignore
 
   # make check counts the libc e2e as a skip here (the runner has Ubuntu's
