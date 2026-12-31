@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- The bundled updater matches gnustep-packager v0.1.29, a release, with no
+  separate relaunch commits. The restart after an update keeps the app's
+  launch arguments, as since 0.1.14, now with the packager's own code. When
+  two windows have each prepared an update, restarting one installs only
+  the update it prepared; the other says so (an alert titled "Update Check
+  Failed", whose text gives the reason) and stays open.
+
+- Every library in the AppImage is named by a licence notice: the
+  GSPerformance, Trellis, GNUstep Base and GUI, libobjc2 and libdispatch
+  notices list their libraries (gnustep-packager v0.1.28's `libraries`),
+  libBlocksRuntime is covered by libdispatch's notice, which it is built
+  with, and the GNUstep tools' notice adds the GPL version 2 text for
+  `gdnc`. The packager pin moves from v0.1.12 to v0.1.29, and
+  `scripts/package-linux.sh` fails when the packager reports a library
+  without a licence text.
+
 - File exports remove temporary output if writing or finalizing the file
   fails, including out-of-memory exceptions during close-error or rename
   handling. Failed exports do not replace the destination.
