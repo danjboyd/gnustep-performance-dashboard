@@ -29,6 +29,12 @@ static const char *names[CaseCount] = {
 
 /* The public runtime's own Test root uses this retain/release/dealloc
    contract. This small independent root has no Foundation behavior. */
+#if !defined(__clang__)
+/* GCC has no equivalent of Clang's root-class annotation. This class is
+   intentionally the root; keep all other policy-check diagnostics enabled. */
+# pragma GCC diagnostic push
+# pragma GCC diagnostic ignored "-Wobjc-root-class"
+#endif
 #if defined(__clang__)
 __attribute__((objc_root_class))
 #endif
@@ -53,6 +59,9 @@ __attribute__((objc_root_class))
 - (void) dealloc { object_dispose(self); }
 - (void) _ARCCompliantRetainRelease {}
 @end
+#if !defined(__clang__)
+# pragma GCC diagnostic pop
+#endif
 
 @interface ProbePayload : ProbeRoot
 {
