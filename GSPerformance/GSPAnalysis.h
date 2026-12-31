@@ -74,6 +74,8 @@ extern const NSUInteger GSPHangBreakdownTopCount;
    passes through (main, the run loop): they say nothing about this hang.  */
 @property (nonatomic, readonly) NSArray *byTotal;
 @property (nonatomic, readonly) NSUInteger commonCallerCount;
+/* Those callers, by name.  */
+@property (nonatomic, readonly) NSArray *commonCallers;
 /* The main thread, and the hang's samples as a call-tree range in seconds
    from the trace start: from its first sample to half a sample period
    before its end, so the run-loop wait that ended it stays out.  The

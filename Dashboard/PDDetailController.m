@@ -727,16 +727,17 @@ col(NSString *ident, NSString *title, CGFloat width)
       r.end = hang.endTime;
       r.payload = hang;
       GSPHangBreakdown *breakdown = [h breakdownForHang: hang inTrace: _renderer.trace];
-      r.detail = [NSString stringWithFormat: @"%@ lasting %@ (%lu main-thread samples).\n%@"
-        @"The stack under it is one sample: the stack the main thread was in most often, "
-        @"which can stand for a small part of the hang.",
-        hang.severityName, GSPFormatDuration(hang.duration), (unsigned long)hang.sampleCount,
+      NSString *common = [[breakdown.commonCallers valueForKey: @"name"] componentsJoinedByString: @", "];
+      r.detail = [NSString stringWithFormat: @"%@ lasting %@. %@"
+        @"The stack under it is one sample, the most common, which can stand for a small part of the hang.",
+        hang.severityName, GSPFormatDuration(hang.duration),
         breakdown.sampleCount
-          ? [NSString stringWithFormat: @"The table below shows where its time went, as a share of its %llu busy samples; "
-              @"by total time it leaves out the %lu caller%@ in every sample (main, the run loop). ",
-              (unsigned long long)breakdown.sampleCount, (unsigned long)breakdown.commonCallerCount,
-              breakdown.commonCallerCount == 1 ? @"" : @"s"]
-          : @"Where its time went was not recorded: it has no busy main-thread samples. "];
+          ? [NSString stringWithFormat: @"The table shows where its time went, as shares of its %llu main-thread samples%@. ",
+              (unsigned long long)breakdown.sampleCount,
+              breakdown.commonCallerCount ? [NSString stringWithFormat:
+                @"; by total it does not rank the callers in every sample (%@)", common] : @""]
+          : [NSString stringWithFormat: @"Where its time went was not recorded: none of its %lu main-thread samples was busy. ",
+              (unsigned long)hang.sampleCount]];
       NSDictionary *evidence = [h evidenceForHang: hang];
       NSIndexSet *indices = evidence[@"ioIndices"];
       NSArray *recorded = _renderer.trace.instrumentIdentifiers;
@@ -751,12 +752,12 @@ col(NSString *ident, NSString *title, CGFloat width)
       [r set: @"cpu" text: cpuText sort: cpuRecorded ? evidence[@"cpuSeconds"] : @(-1)];
       [r set: @"io" text: ioText sort: ioRecorded ? @(indices.count) : @(-1)];
       NSMutableString *detail = [NSMutableString stringWithFormat:
-        @"%@\n%@\nDouble-click for the call tree of the hang's samples (%.3f–%.3f s on thread %u).\n\n%@\n\nMissing CPU samples do not prove blocking. I/O overlap is correlation, not causation.\n",
-        cpuRecorded ? [NSString stringWithFormat: @"Estimated main-thread CPU: %@.", cpuText]
+        @"%@\n%@\n%@\nDouble-click: call tree of these samples (%.3f–%.3f s, thread %u).\n\nMissing CPU samples do not prove blocking. I/O overlap is correlation, not causation.\n",
+        r.detail, cpuRecorded ? [NSString stringWithFormat: @"Estimated main-thread CPU: %@.", cpuText]
           : @"Main-thread CPU: not recorded (record with Time Profiler to estimate it).",
         ioRecorded ? [NSString stringWithFormat: @"%lu overlapping main-thread I/O calls.", (unsigned long)indices.count]
           : @"Main-thread I/O: not recorded (record with File Activity to see it).",
-        breakdown.rangeFrom, breakdown.rangeTo, breakdown.thread, r.detail];
+        breakdown.rangeFrom, breakdown.rangeTo, breakdown.thread];
       [indices enumerateIndexesUsingBlock: ^(NSUInteger index, BOOL *stop) {
         const GSPIOEvent *event = &p.ioEvents[index];
         [detail appendFormat: @"%@ %@ — %@\n", [GSPIOAnalysis operationName: event->op],
@@ -769,7 +770,8 @@ col(NSString *ident, NSString *title, CGFloat width)
     }
   NSString *msg = !h.hasWallSamples ? @"No main-thread samples were recorded."
     : (!h.runLoopDetected ? @"The main thread never waited in a run loop, so hangs cannot be measured (normal for command-line tools)."
-       : [NSString stringWithFormat: @"%lu hangs of 250 ms or longer", (unsigned long)[_rows count]]);
+       : [NSString stringWithFormat: @"%lu %@ of 250 ms or longer", (unsigned long)[_rows count],
+           [_rows count] == 1 ? @"hang" : @"hangs"]);
   [_status setStringValue: msg];
 }
 

@@ -119,6 +119,9 @@ static const CGFloat PDShareColumnWidth = 64;
           if ([c[0] isEqual: @"function"])
             [_breakdown setOutlineTableColumn: column];
         }
+      /* Compact rows in the small font: both lists stay in view, with room
+         left for the stack, in tall-row themes too.  */
+      [_breakdown setRowHeight: MAX(18, ceil([[PDTheme smallFont] defaultLineHeightForFont]) + 6)];
       [_breakdown setDataSource: self];
       [_breakdown setDelegate: self];
       [_breakdown setUsesAlternatingRowBackgroundColors: YES];
@@ -186,10 +189,22 @@ static const CGFloat PDShareColumnWidth = 64;
 {
   CGFloat w = NSWidth(self.bounds), h = NSHeight(self.bounds);
   BOOL shown = _hangBreakdown != nil;
+  /* A hang's text can be longer than the box, and some themes show no
+     scroller until it is touched: the box grows to fit it, up to 40%
+     of the pane.  */
+  CGFloat textHeight = 92;
+  if (shown)
+    {
+      [[_text layoutManager] ensureLayoutForTextContainer: [_text textContainer]];
+      CGFloat used = NSHeight([[_text layoutManager] usedRectForTextContainer: [_text textContainer]]);
+      textHeight = MAX(92, MIN(ceil(used + 2 * [_text textContainerInset].height + 8), floor(h * 0.4)));
+    }
+  CGFloat grow = textHeight - 92;
+  [_textScroll setFrame: NSMakeRect(4, h - 28 - textHeight, w - 8, textHeight)];
   CGFloat height = shown ? [self breakdownHeight] : 0;
-  CGFloat extra = shown ? height + 4 : 0;
+  CGFloat extra = shown ? height + 4 + grow : 0;
   [_breakdownScroll setHidden: !shown];
-  [_breakdownScroll setFrame: NSMakeRect(4, h - 124 - height, w - 8, MAX(height, 1))];
+  [_breakdownScroll setFrame: NSMakeRect(4, h - 124 - grow - height, w - 8, MAX(height, 1))];
   [_sourceLines setFrame: NSMakeRect(4, h - 146 - extra, w - 8, 20)];
   [_framesScroll setFrame: NSMakeRect(4, 4, w - 8, MAX(40, h - 154 - extra))];
   if (shown)
@@ -247,7 +262,13 @@ static const CGFloat PDShareColumnWidth = 64;
           ? [rows subarrayWithRange: NSMakeRange(0, GSPHangBreakdownTopCount)] : rows;
       };
       _groups = @[@"By self time", @"By total time"];
-      _groupRows = @[top(breakdown.bySelf), top(breakdown.byTotal)];
+      NSMutableArray *byTotal = [top(breakdown.byTotal) mutableCopy];
+      /* As gstrace report hangs says: the callers in every sample are left
+         out of this list, so name them rather than drop them silently.  */
+      if (breakdown.commonCallerCount)
+        [byTotal addObject: @{@"note": [NSString stringWithFormat: @"Not ranked: %@",
+          [[breakdown.commonCallers valueForKey: @"name"] componentsJoinedByString: @", "]]}];
+      _groupRows = @[top(breakdown.bySelf), byTotal];
     }
   [[[_frames tableColumnWithIdentifier: @"symbol"] headerCell]
     setStringValue: label ?: @"Stack Trace"];
@@ -354,6 +375,8 @@ static const CGFloat PDShareColumnWidth = 64;
   NSString *ident = [col identifier];
   if ([item isKindOfClass: [NSString class]])
     return [ident isEqual: @"function"] ? item : @"";
+  if ([item isKindOfClass: [NSDictionary class]])
+    return [ident isEqual: @"function"] ? item[@"note"] : @"";
   GSPCallTreeNode *n = item;
   if ([ident isEqual: @"self"])
     return [NSString stringWithFormat: @"%.1f%%", 100.0 * [_hangBreakdown shareOfWeight: n.selfWeight]];
@@ -366,10 +389,11 @@ static const CGFloat PDShareColumnWidth = 64;
       forTableColumn: (NSTableColumn *)col item: (id)item
 {
   BOOL group = [item isKindOfClass: [NSString class]];
+  BOOL note = [item isKindOfClass: [NSDictionary class]];
   if ([cell respondsToSelector: @selector(setFont:)])
     [cell setFont: group ? [PDTheme boldLabelFont] : [PDTheme smallFont]];
   if ([cell respondsToSelector: @selector(setTextColor:)])
-    [cell setTextColor: (!group && [(GSPCallTreeNode *)item symbol].isSystem)
+    [cell setTextColor: (note || (!group && [(GSPCallTreeNode *)item symbol].isSystem))
       ? [PDTheme secondaryTextColor] : [PDTheme textColor]];
   if ([cell respondsToSelector: @selector(setAlignment:)])
     [cell setAlignment: [[col identifier] isEqual: @"function"] ? NSLeftTextAlignment : NSRightTextAlignment];

@@ -58,7 +58,7 @@ const NSUInteger GSPHangBreakdownTopCount = 5;
 
 @implementation GSPHangBreakdown
 - (instancetype) initWithTree: (GSPCallTree *)tree bySelf: (NSArray *)bySelf
-                      byTotal: (NSArray *)byTotal common: (NSUInteger)common
+                      byTotal: (NSArray *)byTotal common: (NSArray *)common
                        thread: (uint32_t)thread from: (double)from to: (double)to
 {
   if ((self = [super init]) != nil)
@@ -67,7 +67,8 @@ const NSUInteger GSPHangBreakdownTopCount = 5;
       _sampleCount = tree.totalWeight;
       _bySelf = bySelf;
       _byTotal = byTotal;
-      _commonCallerCount = common;
+      _commonCallers = common;
+      _commonCallerCount = [common count];
       _thread = thread;
       _rangeFrom = from;
       _rangeTo = to;
@@ -318,14 +319,17 @@ base_symbol(NSString *name)
       return [a.name compare: b.name];
     }];
   NSMutableArray *byTotal = [NSMutableArray array];
-  NSUInteger common = 0;
+  NSMutableArray *common = [NSMutableArray array];
   for (GSPCallTreeNode *nd in tree.root.children)
     {
       if (nd.totalWeight >= total)
-        common++;
+        [common addObject: nd];
       else
         [byTotal addObject: nd];
     }
+  [common sortUsingComparator: ^NSComparisonResult(GSPCallTreeNode *a, GSPCallTreeNode *b) {
+    return [a.name compare: b.name];
+  }];
   [byTotal sortUsingComparator: ^NSComparisonResult(GSPCallTreeNode *a, GSPCallTreeNode *b) {
     if (a.totalWeight != b.totalWeight)
       return a.totalWeight > b.totalWeight ? NSOrderedAscending : NSOrderedDescending;

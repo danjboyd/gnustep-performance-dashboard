@@ -223,14 +223,15 @@ int main(int argc, char **argv)
          gstrace report hangs, and the stack labelled as one sample.  */
       NSOutlineView *breakdown = [inspector valueForKey: @"breakdown"];
       check(![[inspector valueForKey: @"breakdownScroll"] isHidden], @"the selected hang shows its breakdown");
-      check(breakdown.numberOfRows == 2 + 4 + 2,
-        @"hang breakdown: two lists; by self every function (main with no self time last), by total the two below the common callers");
+      check(breakdown.numberOfRows == 2 + 4 + 3,
+        @"hang breakdown: two lists; by self every function (main with no self time last), by total the two below the common callers and a row naming those");
       check([[breakdown itemAtRow: 0] isEqual: @"By self time"]
         && [[[breakdown itemAtRow: 1] name] isEqual: @"make_document"]
         && [[[breakdown itemAtRow: 2] name] isEqual: @"-[Palette layout]"]
         && [[[breakdown itemAtRow: 4] name] isEqual: @"main"]
         && [[breakdown itemAtRow: 5] isEqual: @"By total time"]
-        && [[[breakdown itemAtRow: 6] name] isEqual: @"-[Palette layout]"],
+        && [[[breakdown itemAtRow: 6] name] isEqual: @"-[Palette layout]"]
+        && [[breakdown itemAtRow: 8][@"note"] isEqual: @"Not ranked: main, make_document"],
         @"hang breakdown rows in the report's order");
       NSString *selfShare = [[breakdown dataSource] outlineView: breakdown
         objectValueForTableColumn: [breakdown tableColumnWithIdentifier: @"self"] byItem: [breakdown itemAtRow: 1]];
@@ -241,6 +242,18 @@ int main(int argc, char **argv)
       check(NSMaxX([breakdown rectOfColumn: 2])
               <= NSWidth([[[inspector valueForKey: @"breakdownScroll"] contentView] bounds]) + 1,
         @"the breakdown's share columns fit across the pane");
+      NSTextView *detailText = [inspector valueForKey: @"text"];
+      [[detailText layoutManager] ensureLayoutForTextContainer: [detailText textContainer]];
+      check(NSHeight([[detailText layoutManager] usedRectForTextContainer: [detailText textContainer]])
+              <= NSHeight([[[inspector valueForKey: @"textScroll"] contentView] bounds]) + 1,
+        [NSString stringWithFormat: @"the hang's whole detail text fits its box, with no hidden lines (text %.0f, box %.0f)",
+          NSHeight([[detailText layoutManager] usedRectForTextContainer: [detailText textContainer]]),
+          NSHeight([[[inspector valueForKey: @"textScroll"] contentView] bounds])]);
+      check([[detailText string] containsString: @"(main, make_document)"],
+        @"the detail names the callers the by-total list does not rank");
+      check([[detailText string] hasPrefix: @"Microhang lasting 400.00 ms. The table shows where its time went, as shares of its 40 main-thread samples"],
+        @"the hang's detail starts with what the hang was");
+      check([[[detail valueForKey: @"status"] stringValue] isEqual: @"1 hang of 250 ms or longer"], @"one hang, singular");
       NSTableView *stackTable = [inspector valueForKey: @"frames"];
       NSString *stackLabel = [[[stackTable tableColumnWithIdentifier: @"symbol"] headerCell] stringValue];
       check([stackLabel isEqual: @"One Sample (14 of 40 samples)"],
