@@ -252,6 +252,13 @@ jobs:
           ulimit -c unlimited
           python3 scripts/with-private-home.py "$RUNNER_TEMP/pd-arm-check-home" -- \
             make HEADLESS=1 CC=clang check
+      - name: Poisoned reload explicit-local-release diagnostic
+        if: always()
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          python3 scripts/with-private-home.py "$RUNNER_TEMP/pd-arm-poison-lifetime-home" -- \
+            env PD_POISON_CLEAR_LOCALS=1 make -C Tests/Unit check
       - name: libc symbol table pins
         id: libc-pins
         run: echo "key=$(bash .github/scripts/libc-e2e-ci.sh key)" >>"$GITHUB_OUTPUT"

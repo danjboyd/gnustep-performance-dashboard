@@ -2554,7 +2554,18 @@ r2_rest(TraceBuilder *b, uint32_t tid, unsigned what)
       XCTAssertFalse(maps_path_containing(path), @"%@: the stream is still mapped", name);
       weakTrace = t;
       weakFailed = failed;
+      fprintf(stderr, "POISON-LIFETIME %s before-drop trace=%d process=%d clear=%d\n",
+        name.UTF8String, weakTrace != nil, weakFailed != nil, getenv("PD_POISON_CLEAR_LOCALS") != NULL);
+      if (getenv("PD_POISON_CLEAR_LOCALS"))
+        {
+          t = nil;
+          failed = nil;
+          fprintf(stderr, "POISON-LIFETIME %s after-drop trace=%d process=%d\n",
+            name.UTF8String, weakTrace != nil, weakFailed != nil);
+        }
     }
+  fprintf(stderr, "POISON-LIFETIME %s after-pool trace=%d process=%d\n",
+    name.UTF8String, weakTrace != nil, weakFailed != nil);
   XCTAssertNil(weakTrace, @"%@: the failed trace was not freed", name);
   XCTAssertNil(weakFailed, @"%@: the failed process was not freed", name);
 
