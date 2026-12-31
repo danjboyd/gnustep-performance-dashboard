@@ -4,6 +4,7 @@
 #import <XCTest/XCTest.h>
 #import <GSPerformance/GSPerformance.h>
 #import "TraceBuilder.h"
+#import "GSPerformance/GSPAnalysisTesting.h"
 #import "Dashboard/PDRecordingStatus.h"
 #include <errno.h>
 #if defined(__linux__)
@@ -299,6 +300,39 @@ static unsigned dropped_analyses;
 @implementation CountingAllocationAnalysis
 - (void) dealloc { dropped_analyses++; }
 @end
+
+static GSPGrowthSiteFactoryFunction saved_growth_site_factory;
+static unsigned growth_site_factory_hits;
+static __weak GSPGrowthSite *first_growth_site;
+static GSPGrowthSite *
+failing_growth_site_factory(void)
+{
+  growth_site_factory_hits++;
+  if (growth_site_factory_hits == 2)
+    [NSException raise: NSMallocException format: @"simulated growth-site factory failure"];
+  GSPGrowthSite *site = saved_growth_site_factory();
+  if (growth_site_factory_hits == 1) first_growth_site = site;
+  return site;
+}
+
+static NSArray *
+growth_site_signature(GSPGrowthAnalysis *analysis)
+{
+  NSMutableArray *sites = [NSMutableArray array];
+  for (GSPGrowthSite *site in analysis.sites)
+    [sites addObject: @[site.name, @(site.keptBytes), @(site.releasedBytes), @(site.netCount)]];
+  return @[@(analysis.keptBytes), @(analysis.releasedBytes), @(analysis.netBytes),
+    @(analysis.netCount), sites];
+}
+
+static GSPGrowthAnalysis *
+growth_capture_analysis(GSPAllocationAnalysis *allocations, GSPProcess *process, BOOL within)
+{
+  return within ? [[GSPGrowthAnalysis alloc] initWithAllocations: allocations process: process
+                    withinInterval: @"Request" message: nil skip: 0 keptAtIntervalEnd: NO]
+    : [[GSPGrowthAnalysis alloc] initWithAllocations: allocations process: process
+        from: process.startTime + 10 * MS to: process.startTime + 20 * MS cycles: 1];
+}
 
 /* An exception that records when it is deallocated, for the rethrow test.  */
 static int rethrow_probe_deallocated;
@@ -2314,6 +2348,73 @@ raised_name(__attribute__((noescape)) void (^block)(void))
           owner = nil;
         }
       XCTAssertNil(observed, @"The synchronous exception helper retained its capture (%@)", throwing);
+    }
+}
+
+- (void) testGrowthFactoryFailureReleasesCapturedProcessAndCaches
+{
+  for (NSNumber *within in @[@NO, @YES])
+    {
+      TraceBuilder *builder = named_builder();
+      uint64_t helper[] = { A_HELPER + 0x10, A_MAIN + 0x10 };
+      uint64_t compute[] = { A_COMPUTE + 0x10, A_MAIN + 0x10 };
+      [builder stack: 1 frames: helper count: 2];
+      [builder stack: 2 frames: compute count: 2];
+      [builder string: 1 value: "Request"]; [builder string: 2 value: "PointsOfInterest"];
+      [builder signpostAt: builder.start + MS kind: GSP_SIGNPOST_BEGIN spid: 1 name: 1 category: 2 message: ""];
+      [builder signpostAt: builder.start + 10 * MS kind: GSP_SIGNPOST_END spid: 1 name: 1 category: 2 message: ""];
+      [builder signpostAt: builder.start + 11 * MS kind: GSP_SIGNPOST_BEGIN spid: 2 name: 1 category: 2 message: ""];
+      [builder allocAt: builder.start + 12 * MS address: 0x100000 size: 32 stack: 1];
+      [builder allocAt: builder.start + 13 * MS address: 0x200000 size: 64 stack: 2];
+      [builder signpostAt: builder.start + 20 * MS kind: GSP_SIGNPOST_END spid: 2 name: 1 category: 2 message: ""];
+      [builder end: builder.start + 30 * MS];
+      NSString *path = [builder writeBundleNamed: within.boolValue ? @"growth-capture-within" : @"growth-capture-window" instruments: nil];
+      [_bundles addObject: path];
+      NSArray *reference = nil;
+      @autoreleasepool
+        {
+          GSPTrace *trace = [GSPTrace traceWithPath: path error: NULL];
+          GSPAllocationAnalysis *allocations = [[GSPAllocationAnalysis alloc] initWithProcess: trace.targetProcess];
+          GSPGrowthAnalysis *control = growth_capture_analysis(allocations, trace.targetProcess, within.boolValue);
+          XCTAssertEqual(control.sites.count, (NSUInteger)2);
+          XCTAssertEqual(control.keptBytes, (uint64_t)96);
+          reference = growth_site_signature(control);
+        }
+      __weak GSPTrace *weakTrace = nil;
+      __weak GSPProcess *weakProcess = nil;
+      __weak GSPAllocationAnalysis *weakAllocations = nil;
+      first_growth_site = nil;
+      @autoreleasepool
+        {
+          GSPTrace *trace = [GSPTrace traceWithPath: path error: NULL];
+          GSPProcess *process = trace.targetProcess;
+          GSPAllocationAnalysis *allocations = [[GSPAllocationAnalysis alloc] initWithProcess: process];
+          weakTrace = trace; weakProcess = process; weakAllocations = allocations;
+          saved_growth_site_factory = GSPGrowthSiteFactory;
+          growth_site_factory_hits = 0;
+          GSPGrowthSiteFactory = failing_growth_site_factory;
+          NSString *raised = nil;
+          @try
+            { raised = raised_name(^{ (void)growth_capture_analysis(allocations, process, within.boolValue); }); }
+          @finally
+            { GSPGrowthSiteFactory = saved_growth_site_factory; saved_growth_site_factory = NULL; }
+          XCTAssertEqualObjects(raised, NSMallocException);
+          XCTAssertEqual(growth_site_factory_hits, 2u, @"Failure must follow a populated finder cache");
+          XCTAssertNotNil(first_growth_site);
+          XCTAssertFalse(trace.poisoned);
+          XCTAssertFalse(process.poisoned);
+          allocations = nil; process = nil; trace = nil;
+        }
+      XCTAssertNil(weakTrace);
+      XCTAssertNil(weakAllocations);
+      XCTAssertNil(weakProcess, @"Growth finder retained its process after simulated failure (within=%@)", within);
+      XCTAssertNil(first_growth_site, @"Growth finder retained a populated site cache (within=%@)", within);
+      @autoreleasepool
+        {
+          GSPTrace *fresh = [GSPTrace traceWithPath: path error: NULL];
+          GSPAllocationAnalysis *allocations = [[GSPAllocationAnalysis alloc] initWithProcess: fresh.targetProcess];
+          XCTAssertEqualObjects(growth_site_signature(growth_capture_analysis(allocations, fresh.targetProcess, within.boolValue)), reference);
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #import "GSPAnalysis.h"
+#import "GSPAnalysisTesting.h"
 #import "GSPCallTree.h"
 #import "GSPStackTable.h"
 #import "GSPSymbolicator.h"
@@ -937,6 +938,14 @@ GSPFormatSignedBytes(int64_t bytes)
 
 /* A call site per stack, named by its first non-system frame; stacks that
    share that name share the site.  */
+static GSPGrowthSite *
+new_growth_site(void)
+{
+  return [GSPGrowthSite new];
+}
+
+GSPGrowthSiteFactoryFunction GSPGrowthSiteFactory = new_growth_site;
+
 static GSPGrowthSite *(^growth_site_finder(GSPProcess *process, NSMutableDictionary *byName))(uint32_t)
 {
   NSMutableDictionary *byStack = [NSMutableDictionary dictionary];  /* stack -> site */
@@ -954,7 +963,7 @@ static GSPGrowthSite *(^growth_site_finder(GSPProcess *process, NSMutableDiction
     site = byName[name];
     if (!site)
       {
-        site = [GSPGrowthSite new];
+        site = GSPGrowthSiteFactory();
         site.name = name;
         site.stack = stack;
         byName[name] = site;
