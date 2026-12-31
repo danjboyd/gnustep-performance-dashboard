@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The message-port socket path the AppImage smoke launch gives the app.
 
-gnustep-packager v0.1.12 (packaging/release-inputs.json) starts the smoke
+gnustep-packager v0.1.29 (packaging/release-inputs.json), as v0.1.12, starts the smoke
 launch with TMPDIR=<logRoot>/validate-appimage/smoke-env/tmp
 (Get-GpAppImageSmokeBaseEnvironment; logRoot is the manifest's
 outputs.logRoot, resolved beside the manifest). It does not make that
@@ -35,7 +35,7 @@ WORST_PORT_NAME = "4194303.99"
 
 
 def smoke_tmpdir(manifest_dir, log_root):
-    """The packager v0.1.12 smoke TMPDIR for a manifest's outputs.logRoot."""
+    """The packager smoke TMPDIR (v0.1.12 to v0.1.29) for a manifest's outputs.logRoot."""
     root = PurePosixPath(os.path.normpath(str(PurePosixPath(manifest_dir) / log_root)))
     return root / "validate-appimage" / "smoke-env" / "tmp"
 

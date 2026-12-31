@@ -130,12 +130,23 @@ packager_commit="$(git -C "$packager_root" rev-parse HEAD)"
 echo "package-linux: Performance Dashboard $version from ${commit:0:7}, gnustep-packager ${packager_commit:0:7}"
 
 # Package and validate. The smoke launch runs on a private display with a
-# private GNUstep home.
+# private GNUstep home. The packager's output is kept to check its licence
+# warnings below.
+packager_log="$work/packager.log"
+packager_step() {
+  pwsh "$packager" -Manifest "$manifest" "$@" "${version_args[@]}" 2>&1 | tee -a "$packager_log"
+}
 rm -rf dist/packages
 for command in manifest-check build stage validate; do
-  pwsh "$packager" -Manifest "$manifest" -Command "$command" "${version_args[@]}"
+  packager_step -Command "$command"
 done
-pwsh "$packager" -Manifest "$manifest" -Command package -Backend appimage "${version_args[@]}"
+packager_step -Command package -Backend appimage
+# Every bundled library must have a licence text: the packager warns, with a
+# time and "WARNING:" in front, when one has none, and that fails the build.
+if grep -q "No licence text was found for" "$packager_log"; then
+  grep "No licence text was found for" "$packager_log" >&2
+  die "a bundled library has no licence text; add it to compliance.runtimeNotices"
+fi
 
 . "$repo_root/scripts/private-xvfb.sh"
 pd_start_private_xvfb "$work/xvfb.log" || die "private pinned Xvfb did not start"

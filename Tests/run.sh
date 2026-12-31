@@ -316,7 +316,7 @@ if [ "$(uname -s)" = Linux ]; then
   # suite with that pin.
   echo "== AppImage smoke socket path model"
   if python3 "$ROOT/Tests/smoke-socket-path-checks.py" >"$OUT/smoke-socket-path.log" 2>&1; then
-    pass "smoke socket path model: packager v0.1.12 TMPDIR, GNUstepSecure subdirectory, sun_path bytes"
+    pass "smoke socket path model: packager v0.1.29 TMPDIR, GNUstepSecure subdirectory, sun_path bytes"
   else
     cat "$OUT/smoke-socket-path.log"
     fail "smoke socket path model"
