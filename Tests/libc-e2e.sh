@@ -30,6 +30,22 @@ libc_e2e() {
   if [ $rc -eq 0 ]; then
     grep -E '^PASS |checks:' "$OUT/libc-symbols-e2e.log"
     pass "libc symbol table: libc frames named from the table, the locator without it"
+    # The packaged agent is stripped: the same checks with a stripped copy
+    # (GSP_AGENT_PATH), so readers that need the agent's own symbol names
+    # fail here at push time, not first in the Release run.
+    rm -rf "$OUT/stripped-agent" "$OUT/libc-e2e-stripped.gstrace"
+    mkdir -p "$OUT/stripped-agent"
+    strip --strip-all -o "$OUT/stripped-agent/libgsperf-agent.so" "$ROOT/Runtime/obj/libgsperf-agent.so" &&
+      GSP_AGENT_PATH="$OUT/stripped-agent/libgsperf-agent.so" \
+      python3 "$ROOT/Tests/libc-symbols-e2e.py" --gstrace "$GSTRACE" --httpish "$OUT/httpish" \
+        --tables "$tables" ${PD_LIBC_RECIPE:+--recipe "$PD_LIBC_RECIPE"} $require \
+        --keep-trace "$OUT/libc-e2e-stripped.gstrace" >"$OUT/libc-symbols-e2e-stripped.log" 2>&1
+    if [ $? -eq 0 ]; then
+      pass "libc symbol table with a stripped agent, as packaged: the same frames and locators"
+    else
+      cat "$OUT/libc-symbols-e2e-stripped.log"
+      fail "libc symbol table with a stripped agent, as packaged"
+    fi
     # The AppImage's layout, with GSP_LIBC_SYMBOLS unset: the table in
     # usr/runtime/share (the packager rewrites usr/share), found by gstrace
     # from usr/runtime/bin and by the app from usr/app/<name>.app.
