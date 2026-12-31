@@ -2,7 +2,8 @@
 """The vendored-updater release check's newest-release guard, on a small
 local repository: a newer packager release with the same updater/objc
 passes, and one that changes it fails, naming the release where the
-difference starts."""
+difference starts, unless VENDORED.md records that release as reviewed and
+deferred with exactly the files it changes."""
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -38,8 +39,8 @@ class Guard(unittest.TestCase):
         self.git('commit', '-q', '--allow-empty', '-m', tag)
         self.git('tag', tag)
 
-    def failure(self, recorded, releases):
-        return release_checks.newer_release_failure(self.repo, recorded, releases)
+    def failure(self, recorded, releases, reviewed=None):
+        return release_checks.newer_release_failure(self.repo, recorded, releases, reviewed)
 
     def test_identical_newer_release_passes(self):
         self.release('v0.1.1', {'updater/objc/a.m': 'one\n', 'scripts/x.ps1': '1\n'})
@@ -64,6 +65,44 @@ class Guard(unittest.TestCase):
         self.release('v0.1.1', {'updater/objc/a.m': 'one\n'})
         self.release('v0.1.2', {'updater/objc/b.m': 'new\n'})
         self.assertIn('starts in v0.1.2', self.failure('v0.1.1', ['v0.1.1', 'v0.1.2']) or '')
+
+    def changed_later(self):
+        self.release('v0.1.29', {'updater/objc/a.m': 'one\n', 'updater/objc/b.m': 'one\n'})
+        self.release('v0.1.31', {'scripts/x.ps1': '1\n'})
+        self.release('v0.1.32', {'updater/objc/a.m': 'two\n', 'updater/objc/b.m': 'two\n'})
+
+    def test_reviewed_deferred_release_passes_with_a_note(self):
+        self.changed_later()
+        failure, notes = release_checks.newer_release_check(
+            self.repo, 'v0.1.31', ['v0.1.29', 'v0.1.31', 'v0.1.32'], {'v0.1.32': {'a.m', 'b.m'}})
+        self.assertIsNone(failure)
+        self.assertEqual(notes, ['v0.1.32 changes updater/objc and is recorded as reviewed and deferred'])
+        self.assertIn('starts in v0.1.32', self.failure('v0.1.31', ['v0.1.29', 'v0.1.31', 'v0.1.32']) or '')
+
+    def test_later_unreviewed_change_fails_again(self):
+        self.changed_later()
+        self.release('v0.1.33', {'scripts/x.ps1': '2\n'})
+        self.assertIsNone(self.failure('v0.1.31', ['v0.1.31', 'v0.1.32', 'v0.1.33'], {'v0.1.32': {'a.m', 'b.m'}}))
+        self.release('v0.1.34', {'updater/objc/c.m': 'new\n'})
+        message = self.failure('v0.1.31', ['v0.1.31', 'v0.1.32', 'v0.1.33', 'v0.1.34'], {'v0.1.32': {'a.m', 'b.m'}})
+        self.assertIn('newest release v0.1.34', message or '')
+        self.assertIn('the difference starts in v0.1.34', message or '')
+
+    def test_reviewed_entry_must_name_exactly_the_changed_files(self):
+        self.changed_later()
+        message = self.failure('v0.1.31', ['v0.1.31', 'v0.1.32'], {'v0.1.32': {'a.m'}})
+        self.assertIn('starts in v0.1.32', message or '')
+        self.assertIn("VENDORED.md lists other files: ['a.m']", message or '')
+
+    def test_vendored_md_entries_parse(self):
+        text = ('# Vendored\n\nSource: x\n\n## Reviewed and deferred\n\nIntro.\n\n'
+                '- v0.1.32 reviewed 2026-12-31: Windows argument and PATH handling. Adopted in v0.1.20.\n'
+                '  Files: `GPUpdaterCore/Source/GPUpdaterApplyOutcome.m`, `gp-update-helper/Source/main.m`\n')
+        self.assertEqual(release_checks.reviewed_releases(text),
+                         {'v0.1.32': {'GPUpdaterCore/Source/GPUpdaterApplyOutcome.m', 'gp-update-helper/Source/main.m'}})
+        self.assertEqual(release_checks.reviewed_releases('# Vendored\n'), {})
+        real = (ROOT/'third_party/gnustep-packager-updater/VENDORED.md').read_text()
+        self.assertIsInstance(release_checks.reviewed_releases(real), dict)
 
 
 if __name__ == '__main__':

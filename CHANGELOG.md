@@ -18,6 +18,16 @@
   `scripts/package-linux.sh` fails when the packager reports a library
   without a licence text.
 
+- Packaged (stripped) agent: recording overhead and libc frame names are
+  kept. Readers found the agent's real-call marker only in its full symbol
+  table, which the packaged agent does not have; the marker is now
+  exported.
+
+- The release publishes the app icon
+  (`PerformanceDashboard-<version>-x86_64.icon.png`) that the packager
+  writes and the update feed links as `package.icon`; the release checks
+  require the feed's link to name it with matching bytes and size.
+
 - File exports remove temporary output if writing or finalizing the file
   fails, including out-of-memory exceptions during close-error or rename
   handling. Failed exports do not replace the destination.
