@@ -2284,11 +2284,40 @@ table_failing_realloc(void *ptr, size_t size)
 }
 
 static NSString *
-raised_name(void (^block)(void))
+raised_name(__attribute__((noescape)) void (^block)(void))
 {
   @try { block(); }
   @catch (NSException *e) { return [e name]; }
   return nil;
+}
+
+/* Diagnostic only: a block which raises while retaining an ordinary object,
+   with no trace reader in the ownership graph. */
+static NSString *
+escaping_raised_name(void (^block)(void))
+{
+  @try { block(); }
+  @catch (NSException *e) { return [e name]; }
+  return nil;
+}
+
+- (void) testPoisonedBlockLifetimeDiagnostic
+{
+  for (NSNumber *noescape in @[@NO, @YES])
+    {
+      __weak NSObject *observed = nil;
+      @autoreleasepool
+        {
+          NSObject *owner = [NSObject new];
+          observed = owner;
+          if (noescape.boolValue)
+            (void)raised_name(^{ (void)[owner class]; [NSException raise: @"Probe" format: @"probe"]; });
+          else
+            (void)escaping_raised_name(^{ (void)[owner class]; [NSException raise: @"Probe" format: @"probe"]; });
+          owner = nil;
+        }
+      fprintf(stderr, "POISON-BLOCK noescape=%d alive=%d\n", noescape.boolValue, observed != nil);
+    }
 }
 
 static NSString *
