@@ -83,7 +83,7 @@ PY
   clang -I"$probe_prefix/include" -O2 -fobjc-runtime=gnustep-2.0 \
     -fno-objc-arc -fexceptions -fobjc-exceptions \
     "$probe_root/Tests/standalone/exception-lifetime-mrc.m" \
-    -L"$probe_prefix/lib" -lobjc -lwinpthread \
+    -L"$probe_prefix/lib" -lobjc -lwinpthread -lc++ \
     -o "$probe_prefix/bin/mrc-probe.exe" \
     > "$probe_evidence/mrc-build.log" 2>&1
   env PATH="$probe_prefix/bin:$PATH" "$probe_prefix/bin/mrc-probe.exe" \

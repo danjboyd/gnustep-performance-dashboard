@@ -12,7 +12,7 @@ case "$(uname -s)" in
   MINGW*|MSYS*)
     probe_suffix=.exe
     probe_runtime_lib=/clang64/lib
-    probe_libs=(-lwinpthread)
+    probe_libs=(-lwinpthread -lc++)
     ;;
   *) probe_runtime_lib="${PREFIX:?CI GNUstep PREFIX is required}/System/Library/Libraries" ;;
 esac
