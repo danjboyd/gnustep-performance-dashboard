@@ -61,6 +61,21 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: .github/scripts/install-gnustep.sh
 
+      - name: Standalone Foundation exception lifetime (evidence only)
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          bash Tests/standalone/exception-lifetime.sh
+
+      - name: Keep standalone exception lifetime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: standalone-exception-lifetime-${{ runner.os }}-${{ runner.arch }}
+          path: Tests/out/standalone-exception-lifetime
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Acquire pinned Trellis source
         run: scripts/pinned-checkout.sh gnustep-trellis "$PWD/out/gnustep-trellis"
 
@@ -239,6 +254,21 @@ jobs:
       - name: Build GNUstep and tools-xctest
         if: steps.cache.outputs.cache-hit != 'true'
         run: .github/scripts/install-gnustep.sh
+      - name: Standalone Foundation exception lifetime (evidence only)
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          bash Tests/standalone/exception-lifetime.sh
+
+      - name: Keep standalone exception lifetime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: standalone-exception-lifetime-${{ runner.os }}-${{ runner.arch }}
+          path: Tests/out/standalone-exception-lifetime
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Build CLI and agent
         run: |
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
@@ -367,6 +397,20 @@ jobs:
         run: |
           sed -i 's/BLOCK_SCOPE GSScheduledBlock _block;/GSScheduledBlock _block;/' \
             /clang64/include/Foundation/NSBackgroundActivityScheduler.h
+
+      - name: Standalone Foundation exception lifetime (evidence only)
+        run: |
+          . /clang64/share/GNUstep/Makefiles/GNUstep.sh
+          bash Tests/standalone/exception-lifetime.sh
+
+      - name: Keep standalone exception lifetime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: standalone-exception-lifetime-${{ runner.os }}-${{ runner.arch }}
+          path: Tests/out/standalone-exception-lifetime
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Build and install tools-xctest
         run: |
