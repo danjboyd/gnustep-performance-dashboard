@@ -1927,6 +1927,76 @@ rethrow_probe(void)
   XCTAssertEqual(end.from, b.start + 5 * MS);
 }
 
+- (void) checkFormatterPoolControlThrowing: (BOOL)shouldThrow
+{
+  NSNumber *throwing = @(shouldThrow);
+  __weak NSObject *weakOwner = nil;
+  __weak GSPTrace *weakTrace = nil;
+  __weak GSPProcess *weakProcess = nil;
+  __block unsigned formatterHits = 0;
+  NSString *path = nil, *reference = nil;
+  @autoreleasepool
+    {
+      GSPTrace *trace = [self traceFrom: [self cpuBuilder] name: throwing.boolValue ? @"formatter-throw" : @"formatter-return" instruments: nil];
+      path = trace.path;
+      GSPProcess *process = trace.targetProcess;
+      GSPCallTree *tree = [GSPCallTree cpuTreeForProcess: process start: 0 end: 0 threads: nil options: 0];
+      reference = [tree textWithMaxDepth: 0 minPercent: 0 weightFormatter: nil];
+      XCTAssertTrue([reference rangeOfString: @"-[Worker compute]"].location != NSNotFound);
+      NSObject *owner = [NSObject new];
+      weakOwner = owner; weakTrace = trace; weakProcess = process;
+      NSString *actual = nil;
+      NSString *raised = nil;
+      @autoreleasepool
+        {
+          @try
+            {
+              actual = [tree textWithMaxDepth: 0 minPercent: 0 weightFormatter: ^NSString *(uint64_t weight) {
+                (void)[owner class];
+                (void)[process class];
+                formatterHits++;
+                if (throwing.boolValue && formatterHits == 3)
+                  [NSException raise: @"FormatterLifetimeProbe" format: @"simulated formatter failure"];
+                return [NSString stringWithFormat: @"%llu", (unsigned long long)weight];
+              }];
+            }
+          @catch (NSException *exception) { raised = exception.name; }
+        }
+      XCTAssertTrue(formatterHits > 0, @"The real renderer must invoke its formatter");
+      if (throwing.boolValue)
+        {
+          XCTAssertEqualObjects(raised, @"FormatterLifetimeProbe");
+          XCTAssertEqual(formatterHits, 3u, @"Failure must occur after rendering enters a child node");
+        }
+      else
+        {
+          XCTAssertNil(raised);
+          XCTAssertEqualObjects(actual, reference);
+          XCTAssertEqualObjects([tree textWithMaxDepth: 0 minPercent: 0 weightFormatter: nil], reference);
+        }
+      owner = nil; tree = nil; process = nil; trace = nil;
+    }
+  XCTAssertNil(weakOwner, @"Formatter retained its capture after %@", throwing.boolValue ? @"throw" : @"return");
+  XCTAssertNil(weakTrace);
+  XCTAssertNil(weakProcess, @"Formatter retained its captured process after %@", throwing.boolValue ? @"throw" : @"return");
+  @autoreleasepool
+    {
+      GSPTrace *fresh = [GSPTrace traceWithPath: path error: NULL];
+      GSPCallTree *tree = [GSPCallTree cpuTreeForProcess: fresh.targetProcess start: 0 end: 0 threads: nil options: 0];
+      XCTAssertEqualObjects([tree textWithMaxDepth: 0 minPercent: 0 weightFormatter: nil], reference);
+    }
+}
+
+- (void) testFormatterPoolControlReleasesCapturesOnReturn
+{
+  [self checkFormatterPoolControlThrowing: NO];
+}
+
+- (void) testFormatterPoolControlReleasesCapturesOnThrow
+{
+  [self checkFormatterPoolControlThrowing: YES];
+}
+
 - (void) testRethrownExceptionSurvives
 {
   rethrow_probe_deallocated = 0;
