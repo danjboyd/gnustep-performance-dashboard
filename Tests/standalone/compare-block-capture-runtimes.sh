@@ -29,6 +29,10 @@ for pd_compare_version in release master; do
     -DCMAKE_INSTALL_LIBDIR=lib > "$pd_compare_evidence/configure.log" 2>&1
   cmake --build "$pd_compare_build" -j2 > "$pd_compare_evidence/build.log" 2>&1
   cmake --install "$pd_compare_build" > "$pd_compare_evidence/install.log" 2>&1
+  # Source-tree public headers include this generated header by basename.
+  # Keep GCC's exact policy checker from stopping at a missing header before
+  # it ever reaches the illustration's unsupported block syntax.
+  cp "$pd_compare_prefix/include/objc/objc-config.h" "$pd_compare_source/objc/objc-config.h"
   # Use the tested runtime's own root class exactly as its ARC tests do.
   clang -O2 -fblocks -fobjc-runtime=gnustep-2.2 -I"$pd_compare_source/Test" \
     -I"$pd_compare_prefix/include" -I"$pd_compare_prefix/include/objc" -c "$pd_compare_source/Test/Test.m" \
