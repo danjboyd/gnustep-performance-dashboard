@@ -2283,11 +2283,31 @@ table_failing_realloc(void *ptr, size_t size)
   return realloc(ptr, size);
 }
 
+static __weak NSException *poisonCaughtException;
+static __weak GSPTrace *poisonProbeTrace;
+static __weak GSPProcess *poisonProbeProcess;
+static const char *poisonProbeName;
+
 static NSString *
 raised_name(__attribute__((noescape)) void (^block)(void))
 {
   @try { block(); }
-  @catch (NSException *e) { return [e name]; }
+  @catch (NSException *e)
+    {
+      if (poisonProbeName)
+        {
+          BOOL holdsTrace = NO, holdsProcess = NO;
+          for (id value in e.userInfo.allValues)
+            {
+              holdsTrace |= value == poisonProbeTrace;
+              holdsProcess |= value == poisonProbeProcess;
+            }
+          if ([e.name isEqual: NSMallocException]) poisonCaughtException = e;
+          fprintf(stderr, "POISON-EXCEPTION %s name=%s userInfo=%lu direct-trace=%d direct-process=%d\n",
+            poisonProbeName, e.name.UTF8String, (unsigned long)e.userInfo.count, holdsTrace, holdsProcess);
+        }
+      return [e name];
+    }
   return nil;
 }
 
@@ -2519,6 +2539,10 @@ r2_rest(TraceBuilder *b, uint32_t tid, unsigned what)
       GSPTrace *t = [GSPTrace traceWithPath: path error: NULL];
       XCTAssertNotNil(t, @"%@", name);
       GSPProcess *failed = [t processWithPID: 4242 + (int)failing];
+      poisonProbeName = name.UTF8String;
+      poisonProbeTrace = t;
+      poisonProbeProcess = failed;
+      poisonCaughtException = nil;
       NSMutableArray *before = [NSMutableArray array];
       for (NSUInteger i = 0; i < [whats count]; i++)
         {
@@ -2595,6 +2619,11 @@ r2_rest(TraceBuilder *b, uint32_t tid, unsigned what)
     }
   fprintf(stderr, "POISON-LIFETIME %s after-pool trace=%d process=%d\n",
     name.UTF8String, weakTrace != nil, weakFailed != nil);
+  fprintf(stderr, "POISON-EXCEPTION %s after-pool malloc-exception=%d\n",
+    name.UTF8String, poisonCaughtException != nil);
+  poisonProbeName = NULL;
+  poisonProbeTrace = nil;
+  poisonProbeProcess = nil;
   XCTAssertNil(weakTrace, @"%@: the failed trace was not freed", name);
   XCTAssertNil(weakFailed, @"%@: the failed process was not freed", name);
 
