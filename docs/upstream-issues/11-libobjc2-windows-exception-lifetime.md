@@ -4,8 +4,8 @@ Repository: https://github.com/gnustep/libobjc2
 
 Proposed title: **MSYS2 clang64: manually owned thrown objects remain undeallocated after catches and joins on v2.3 and master**
 
-Status: local review draft. No upstream proposal, post or code submission has
-been made. The prose below is the proposed report; the illustration is kept in
+Status: local review draft. The proposed body has been filed for review; no
+upstream post or code submission has been made. The prose below is the proposed report; the illustration is kept in
 `Tests/standalone/exception-lifetime-mrc.m` for local review, not attached to an
 upstream report without a separate decision.
 
