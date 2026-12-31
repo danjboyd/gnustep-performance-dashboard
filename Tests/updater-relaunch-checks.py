@@ -65,8 +65,9 @@ class Relaunch(unittest.TestCase):
                 self.assertEqual(json.loads(output.read_text()),args)
                 self.assertEqual(json.loads((d/'state.json').read_text())['status'],'completed')
                 self.assertFalse((d/'SHOULD_NOT_EXIST').exists())
-                self.assertFalse((d/'apply-appimage.sh').exists())
-                self.assertFalse(plan.exists())
+                # The script and plan stay in this run's own folder; the
+                # restarted app clears that folder when it starts.
+                self.assertTrue((d/'apply-appimage.sh').exists())
             finally:
                 if sleeper.poll() is None: sleeper.terminate();sleeper.wait()
 if __name__=='__main__': unittest.main(verbosity=2)

@@ -28,7 +28,7 @@ int main(int argc, const char **argv) {
   if (argc <= offset || !GPUpdaterCaptureLaunchArguments(argc - offset, argv + offset)) return 2;
   if ([mode isEqual:@"script"]) {
     NSString *root = [NSString stringWithUTF8String:argv[2]];
-    NSString *path = GPHelperWriteAppImageApplyScript(root, @"appimage-replace",
+    NSString *path = GPHelperWriteAppImageApplyScript(@"appimage-replace",
       [NSString stringWithUTF8String:argv[3]], [NSString stringWithUTF8String:argv[4]], nil,
       [root stringByAppendingPathComponent:@"state.json"], GPUpdaterLaunchArguments());
     if (path == nil) return 3;

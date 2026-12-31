@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import "GPUpdater.h"
+#import "GPUpdaterPrivateFile.h"
 #import "GPUpdaterDownload.h"
 #import "monocypher/monocypher-ed25519.h"
 
@@ -198,6 +199,17 @@ static NSString *GPHelperFindExecutable(NSArray *candidateNames) {
   return nil;
 }
 
+// A tool's output as text. Windows tools such as certutil print paths in the
+// ANSI code page, so output that isn't UTF-8 is read as Latin-1, which takes
+// any bytes: a path may look wrong, but the ASCII around it survives.
+static NSString *GPHelperToolText(NSData *data) {
+  NSString *text = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
+  if (text == nil) {
+    text = [[[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding] autorelease];
+  }
+  return text != nil ? text : @"";
+}
+
 static NSDictionary *GPHelperRunTask(NSString *launchPath, NSArray *arguments) {
   NSTask *task = [[[NSTask alloc] init] autorelease];
   NSPipe *stdoutPipe = [NSPipe pipe];
@@ -221,14 +233,8 @@ static NSDictionary *GPHelperRunTask(NSString *launchPath, NSArray *arguments) {
 
   NSData *stdoutData = [[stdoutPipe fileHandleForReading] readDataToEndOfFile];
   NSData *stderrData = [[stderrPipe fileHandleForReading] readDataToEndOfFile];
-  NSString *stdoutText = [[[NSString alloc] initWithData:stdoutData encoding:NSUTF8StringEncoding] autorelease];
-  NSString *stderrText = [[[NSString alloc] initWithData:stderrData encoding:NSUTF8StringEncoding] autorelease];
-  if (stdoutText == nil) {
-    stdoutText = @"";
-  }
-  if (stderrText == nil) {
-    stderrText = @"";
-  }
+  NSString *stdoutText = GPHelperToolText(stdoutData);
+  NSString *stderrText = GPHelperToolText(stderrData);
 
   return [NSDictionary dictionaryWithObjectsAndKeys:
     [NSNumber numberWithInt:[task terminationStatus]], @"exitCode",
@@ -330,6 +336,23 @@ static void GPHelperDiscardStagedPayload(NSString *payloadPath) {
   }
 }
 
+// The SHA-256 in a hashing tool's output, in lower case: the first line that
+// starts with one. sha256sum and shasum put the file name after it; certutil
+// gives it a line of its own, after one that names the file.
+static NSString *GPHelperSHA256InText(NSString *text) {
+  NSCharacterSet *notHex = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"] invertedSet];
+  NSEnumerator *enumerator = [[text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] objectEnumerator];
+  NSString *line = nil;
+  while ((line = [enumerator nextObject]) != nil) {
+    NSString *trimmed = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    NSString *word = [[trimmed componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] objectAtIndex:0];
+    if ([word length] == 64 && [word rangeOfCharacterFromSet:notHex].location == NSNotFound) {
+      return [word lowercaseString];
+    }
+  }
+  return nil;
+}
+
 static NSString *GPHelperSHA256ForFile(NSString *path) {
 #if defined(_WIN32)
   NSString *toolPath = GPHelperSystemExecutable(@"certutil.exe");
@@ -338,16 +361,6 @@ static NSString *GPHelperSHA256ForFile(NSString *path) {
   }
 
   NSDictionary *result = GPHelperRunTask(toolPath, [NSArray arrayWithObjects:@"-hashfile", path, @"SHA256", nil]);
-  NSString *stdoutText = GPHelperStringValue([result objectForKey:@"stdout"]);
-  NSArray *lines = [stdoutText componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
-  NSEnumerator *enumerator = [lines objectEnumerator];
-  NSString *line = nil;
-  while ((line = [enumerator nextObject]) != nil) {
-    NSString *trimmed = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if ([trimmed length] == 64) {
-      return [trimmed lowercaseString];
-    }
-  }
 #else
   NSString *toolPath = GPHelperFindExecutable([NSArray arrayWithObjects:@"sha256sum", @"shasum", nil]);
   if ([toolPath length] == 0) {
@@ -362,17 +375,9 @@ static NSString *GPHelperSHA256ForFile(NSString *path) {
   }
 
   NSDictionary *result = GPHelperRunTask(toolPath, arguments);
-  NSString *stdoutText = GPHelperStringValue([result objectForKey:@"stdout"]);
-  NSArray *parts = [stdoutText componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-  if ([parts count] > 0) {
-    NSString *value = [[parts objectAtIndex:0] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if ([value length] == 64) {
-      return [value lowercaseString];
-    }
-  }
 #endif
 
-  return nil;
+  return GPHelperSHA256InText(GPHelperStringValue([result objectForKey:@"stdout"]));
 }
 
 static BOOL GPHelperVerifySHA256(NSString *path, NSString *expectedSHA256, NSError **error) {
@@ -547,8 +552,7 @@ static NSString *GPHelperShellQuote(NSString *value) {
 // minutes, when quitting was cancelled), then either swaps the downloaded
 // AppImage in (appimage-replace) or has appimageupdatetool overwrite the
 // current one (appimage-update), and starts the AppImage at its path again.
-static NSString *GPHelperWriteAppImageApplyScript(NSString *workingRoot,
-                                                  NSString *mode,
+static NSString *GPHelperWriteAppImageApplyScript(NSString *mode,
                                                   NSString *currentAppImagePath,
                                                   NSString *downloadedPath,
                                                   NSString *toolPath,
@@ -614,12 +618,12 @@ static NSString *GPHelperWriteAppImageApplyScript(NSString *workingRoot,
     "  rm -f \"$backup\" \"$downloaded\"\n"
     "fi\n"
     "state completed 'The AppImage update was applied.'\n"
-    "rm -f \"$0\" \"${state%/*}/update-plan.json\"\n"
     "nohup \"$current\" \"$@\" >/dev/null 2>&1 </dev/null &\n"
     "exit 0\n"];
 
-  NSString *scriptPath = [workingRoot stringByAppendingPathComponent:@"apply-appimage.sh"];
-  [[NSFileManager defaultManager] createDirectoryAtPath:workingRoot withIntermediateDirectories:YES attributes:nil error:NULL];
+  // Beside the download, in this run's own folder: another window's update
+  // must not replace it.
+  NSString *scriptPath = [[downloadedPath stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"apply-appimage.sh"];
   if (!GPUpdaterWritePrivateData([script dataUsingEncoding:NSUTF8StringEncoding], scriptPath)) {
     return nil;
   }
@@ -810,12 +814,13 @@ static int GPHelperPrepare(NSDictionary *plan, NSString *statePath, BOOL dryRun)
   NSString *channel = GPHelperStringValue([package objectForKey:@"channel"]);
   NSString *workingRoot = GPHelperStringValue([execution objectForKey:@"workingRoot"]);
   NSString *currentAppImagePath = GPHelperStringValue([linuxInfo objectForKey:@"currentAppImagePath"]);
+  NSString *payloadSuffix = GPHelperPayloadSuffix(backend);
+  NSDictionary *owner = GPHelperDictionaryValue([execution objectForKey:@"owner"]);
   NSArray *relaunchArguments = [execution objectForKey:@"relaunchArguments"] ?: [NSArray array];
   if (!GPUpdaterRelaunchArgumentsAreValid(relaunchArguments)) {
     GPHelperUpdateState(statePath, GPHelperStatusFailed, @"Invalid relaunch arguments.", nil, nil, nil, nil);
     return 1;
   }
-  NSString *payloadSuffix = GPHelperPayloadSuffix(backend);
 
   GPHelperUpdateState(statePath, GPHelperStatusPreparing, @"Preparing update...", nil, nil, nil, nil);
 
@@ -957,8 +962,12 @@ static int GPHelperPrepare(NSDictionary *plan, NSString *statePath, BOOL dryRun)
       currentAppImagePath, @"currentAppImagePath",
       nil
     ];
+    // So the app can tell its own prepared update from another window's.
+    if (owner != nil) {
+      [apply setObject:owner forKey:@"owner"];
+    }
 #if !defined(_WIN32)
-    NSString *scriptPath = GPHelperWriteAppImageApplyScript(workingRoot, @"appimage-replace", currentAppImagePath, downloadedPath, nil, statePath, relaunchArguments);
+    NSString *scriptPath = GPHelperWriteAppImageApplyScript(@"appimage-replace", currentAppImagePath, downloadedPath, nil, statePath, relaunchArguments);
     if ([scriptPath length] == 0) {
       GPHelperUpdateState(statePath, GPHelperStatusFailed, @"The update apply script could not be written.", nil, nil, nil, nil);
       return 1;
@@ -969,10 +978,10 @@ static int GPHelperPrepare(NSDictionary *plan, NSString *statePath, BOOL dryRun)
     return 0;
   }
 
-  NSDictionary *apply = [NSDictionary dictionaryWithObjectsAndKeys:
-    @"msi-install", @"mode",
-    nil
-  ];
+  NSMutableDictionary *apply = [NSMutableDictionary dictionaryWithObject:@"msi-install" forKey:@"mode"];
+  if (owner != nil) {
+    [apply setObject:owner forKey:@"owner"];
+  }
   GPHelperUpdateState(statePath, GPHelperStatusReadyToApply, @"Restart to launch the MSI installer.", nil, apply, downloadedPath, nil);
   return 0;
 }

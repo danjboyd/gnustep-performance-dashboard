@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Check the vendored updater against the gnustep-packager release it names.
 
-VENDORED.md records the packager release commit and the relaunch commits
-added to it. This check reads those from gnustep-packager itself and
-requires:
+VENDORED.md records the packager release and its commit. This check reads
+the release from gnustep-packager itself and requires:
 
 - the recorded release is the packager's newest release tag (vX.Y.Z), so
   the check fails when the packager publishes a newer release, not only
@@ -11,9 +10,7 @@ requires:
 - the release tag resolves to the recorded release commit;
 - the vendored file set equals the release's updater/objc file set;
 - with the documented local Makefile changes removed, the vendored copy
-  differs from the release only by the relaunch commits: the files it
-  changes are files those commits change, and its added and removed lines
-  are exactly the lines those commits add and remove.
+  equals the release's updater/objc, file for file.
 
 Usage: vendored-updater-release-checks.py [--packager GIT_DIR_OR_URL]
 The default clones the public repository into a temporary directory. When
@@ -21,7 +18,6 @@ it cannot be reached (offline), the check skips with a message and exit 0;
 set PD_REQUIRE_PACKAGER=1 to make that a failure (push CI does).
 """
 import argparse
-import collections
 import os
 from pathlib import Path
 import re
@@ -48,25 +44,7 @@ def recorded():
     release = re.search(r'Source: gnustep-packager (v\d+\.\d+\.\d+)\s*\(`([0-9a-f]{40})`\)', text)
     if not release:
         sys.exit('VENDORED.md names no packager release with a full commit')
-    relaunch = re.search(r'`(c51eb94)` and\s*`([0-9a-f]{40})`', text)
-    if not relaunch:
-        sys.exit('VENDORED.md names no relaunch commits')
-    return release.group(1), release.group(2), relaunch.group(2)
-
-
-def changed_lines(diff):
-    lines = collections.Counter()
-    for line in diff.splitlines():
-        if line.startswith(('+++ ', '--- ')):
-            continue
-        if line.startswith(('+', '-')):
-            lines[line] += 1
-    return lines
-
-
-def changed_files(diff, prefix):
-    return {line.split(' b/', 1)[1][len(prefix):] for line in diff.splitlines()
-            if line.startswith('diff --git ')}
+    return release.group(1), release.group(2)
 
 
 def tree(repo, revision, destination):
@@ -85,7 +63,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--packager', default=DEFAULT_PACKAGER)
     args = parser.parse_args()
-    tag, release, relaunch = recorded()
+    tag, release = recorded()
     failures = []
     with tempfile.TemporaryDirectory(prefix='pd-vendored-release-') as temporary:
         work = Path(temporary)
@@ -103,12 +81,9 @@ def main():
         newest = max(releases, key=lambda t: tuple(map(int, t[1:].split('.'))), default=None)
         if newest != tag:
             failures.append('the packager\'s newest release is %s; the vendored copy is %s' % (newest, tag))
-        if git(repo, 'cat-file', '-t', relaunch).strip() != 'commit':
-            git(repo, 'fetch', '-q', 'origin', relaunch)
         tagged = git(repo, 'rev-parse', tag + '^{commit}').strip()
         if tagged != release:
             failures.append('%s is %s upstream, VENDORED.md records %s' % (tag, tagged, release))
-        base = git(repo, 'merge-base', release, relaunch).strip()
 
         upstream = work/'release'
         tree(repo, release, upstream)
@@ -134,26 +109,17 @@ def main():
                               cwd=work, capture_output=True, text=True)
         if ours.returncode not in (0, 1):
             sys.exit(ours.stderr)
-        ours_diff = ours.stdout
-        theirs = git(repo, 'diff', '--no-color', base, relaunch, '--', 'updater/objc')
-
-        extra_files = changed_files(ours_diff, 'vendored/') - changed_files(theirs, 'updater/objc/')
-        if extra_files:
-            failures.append('files changed from %s that the relaunch commits do not change: %s'
-                            % (tag, sorted(extra_files)))
-        ours_lines, theirs_lines = changed_lines(ours_diff), changed_lines(theirs)
-        if ours_lines != theirs_lines:
-            failures.append('changed lines differ from the relaunch commits: only vendored %d, only relaunch %d'
-                            % (sum((ours_lines - theirs_lines).values()), sum((theirs_lines - ours_lines).values())))
-            for line in sorted((ours_lines - theirs_lines) + (theirs_lines - ours_lines))[:20]:
-                print('  ' + line[:160])
+        if ours.stdout:
+            changed = [line.split(' b/', 1)[1] for line in ours.stdout.splitlines()
+                       if line.startswith('diff --git ')]
+            failures.append('differs from %s beyond the documented Makefile changes: %s' % (tag, changed))
 
     for failure in failures:
         print('FAIL - ' + failure)
     if failures:
         return 1
-    print('ok - vendored updater = gnustep-packager %s (%s) plus the relaunch commits up to %s; '
-          '%d changed lines, all theirs' % (tag, release[:7], relaunch[:7], sum(ours_lines.values())))
+    print('ok - vendored updater = gnustep-packager %s (%s), apart from the documented Makefile changes'
+          % (tag, release[:7]))
     return 0
 
 
