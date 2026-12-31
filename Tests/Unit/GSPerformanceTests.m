@@ -20,6 +20,7 @@
 #include <zlib.h>
 #endif
 #include <stdint.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -328,11 +329,11 @@ rethrow_probe(void)
 
 /* Evidence-only lifetime probes. Counters do not retain observed objects;
    weak observers are read only after all counter snapshots are complete. */
-enum { RethrowDiagnosticCases = 5 };
+enum { RethrowDiagnosticCases = 8 };
 static unsigned rethrow_diagnostic_exception_freed[RethrowDiagnosticCases];
 static unsigned rethrow_diagnostic_payload_freed[RethrowDiagnosticCases];
 static BOOL rethrow_diagnostic_caught[RethrowDiagnosticCases];
-static __weak NSException *rethrow_diagnostic_exceptions[RethrowDiagnosticCases];
+static __weak NSObject *rethrow_diagnostic_exceptions[RethrowDiagnosticCases];
 static __weak NSObject *rethrow_diagnostic_payloads[RethrowDiagnosticCases];
 static unsigned rethrow_diagnostic_creating_slot;
 
@@ -362,6 +363,37 @@ static unsigned rethrow_diagnostic_creating_slot;
 }
 - (void) dealloc { rethrow_diagnostic_exception_freed[_slot]++; }
 @end
+
+/* A non-NSException payload distinguishes throw ownership from any special
+   behavior of NSException's own factory or implementation. */
+@interface RethrowDiagnosticObject : NSObject
+@property (nonatomic) unsigned slot;
+@property (nonatomic, strong) RethrowDiagnosticPayload *payload;
++ (instancetype) object;
+@end
+@implementation RethrowDiagnosticObject
++ (instancetype) object { return [self new]; }
+- (instancetype) init
+{
+  if ((self = [super init]))
+    {
+      _slot = rethrow_diagnostic_creating_slot;
+      _payload = [RethrowDiagnosticPayload new];
+      _payload.slot = _slot;
+      rethrow_diagnostic_exceptions[_slot] = self;
+      rethrow_diagnostic_payloads[_slot] = _payload;
+    }
+  return self;
+}
+- (void) dealloc { rethrow_diagnostic_exception_freed[_slot]++; }
+@end
+
+static void
+rethrow_diagnostic_plain_throw(unsigned slot)
+{
+  rethrow_diagnostic_creating_slot = slot;
+  @throw [RethrowDiagnosticObject object];
+}
 
 static void
 rethrow_diagnostic_throw(unsigned slot, unsigned depth)
@@ -413,6 +445,32 @@ rethrow_diagnostic_case(unsigned slot, unsigned depth, BOOL unsafeOuter)
       rethrow_diagnostic_snapshot("after-extra-pool", slot);
     }
   rethrow_diagnostic_snapshot("after-outer-pool", slot);
+}
+
+static void
+rethrow_diagnostic_plain_case(unsigned slot)
+{
+  @autoreleasepool
+    {
+      @try { rethrow_diagnostic_plain_throw(slot); }
+      @catch (RethrowDiagnosticObject *object)
+        { rethrow_diagnostic_caught[slot] = object.payload != nil; }
+      rethrow_diagnostic_snapshot("plain-after-handler", slot);
+    }
+  rethrow_diagnostic_snapshot("plain-after-pool", slot);
+}
+
+static void *
+rethrow_diagnostic_thread(void *argument)
+{
+  unsigned slot = (unsigned)(uintptr_t)argument;
+  @autoreleasepool
+    {
+      (void)[NSThread currentThread];
+      if (slot == 5) rethrow_diagnostic_case(slot, 1, NO);
+      else rethrow_diagnostic_plain_case(slot);
+    }
+  return NULL;
 }
 
 @interface GSPerformanceTests : XCTestCase
@@ -2028,6 +2086,18 @@ rethrow_diagnostic_case(unsigned slot, unsigned depth, BOOL unsafeOuter)
   rethrow_diagnostic_case(2, 2, NO);
   rethrow_diagnostic_case(3, 1, YES);
   rethrow_diagnostic_case(4, 0, NO);
+  /* Join is the observation boundary: the worker's autorelease pool and
+     thread teardown have both finished before the parent reads counters. */
+  pthread_t thread;
+  int created = pthread_create(&thread, NULL, rethrow_diagnostic_thread, (void *)(uintptr_t)5);
+  XCTAssertEqual(created, 0);
+  if (created == 0) XCTAssertEqual(pthread_join(thread, NULL), 0);
+  rethrow_diagnostic_snapshot("after-exception-thread-join", 5);
+  rethrow_diagnostic_plain_case(6);
+  created = pthread_create(&thread, NULL, rethrow_diagnostic_thread, (void *)(uintptr_t)7);
+  XCTAssertEqual(created, 0);
+  if (created == 0) XCTAssertEqual(pthread_join(thread, NULL), 0);
+  rethrow_diagnostic_snapshot("after-plain-thread-join", 7);
   @autoreleasepool { (void)[NSMutableDictionary dictionaryWithCapacity: 32]; }
   rethrow_diagnostic_snapshot("after-followup-and-pool", RethrowDiagnosticCases - 1);
   for (unsigned slot = 0; slot < RethrowDiagnosticCases; slot++)
