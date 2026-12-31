@@ -455,7 +455,7 @@ heavier(const stack_group *g, GSPCallTreeNode *node)
 static void
 render(GSPCallTreeNode *node, NSMutableString *out, NSUInteger depth,
        NSUInteger maxDepth, double minPercent, uint64_t total,
-       NSString *(^fmt)(uint64_t), GSPSymbolicator *symbolicator, BOOL lines)
+       __attribute__((noescape)) NSString *(^fmt)(uint64_t), GSPSymbolicator *symbolicator, BOOL lines)
 {
   for (GSPCallTreeNode *c in node.children)
     {
@@ -480,7 +480,7 @@ render(GSPCallTreeNode *node, NSMutableString *out, NSUInteger depth,
 
 - (NSString *) textWithMaxDepth: (NSUInteger)depth
                      minPercent: (double)minPercent
-                 weightFormatter: (NSString *(^)(uint64_t weight))formatter
+                 weightFormatter: (__attribute__((noescape)) NSString *(^)(uint64_t weight))formatter
 {
   NSMutableString *out = [NSMutableString string];
   if (formatter == nil)

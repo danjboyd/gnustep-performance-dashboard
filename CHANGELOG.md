@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Call-tree text formatting declares its formatter callback synchronous, so
+  captures can be released when rendering returns or raises an exception.
+
 - `gstrace report hangs` breaks each hang down by all of its main-thread
   samples: the top functions (`--limit`, default 5) by self time and by
   total time, each with its self and total share of the hang (the total
