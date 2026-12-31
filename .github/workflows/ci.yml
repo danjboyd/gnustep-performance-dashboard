@@ -100,6 +100,7 @@ jobs:
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           Tests/standalone/run-block-capture-lifetime.sh "$RUNNER_TEMP/block-capture-standalone"
+          Tests/standalone/compare-block-capture-runtimes.sh "$RUNNER_TEMP/block-capture-standalone/runtime-comparison"
       - name: Keep standalone block diagnostic evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -262,6 +263,7 @@ jobs:
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           Tests/standalone/run-block-capture-lifetime.sh "$RUNNER_TEMP/block-capture-standalone"
+          Tests/standalone/compare-block-capture-runtimes.sh "$RUNNER_TEMP/block-capture-standalone/runtime-comparison"
       - name: Keep standalone block diagnostic evidence
         if: always()
         uses: actions/upload-artifact@v4
