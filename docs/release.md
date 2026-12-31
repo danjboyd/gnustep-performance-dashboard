@@ -13,11 +13,13 @@ production mode at the exact `package.version`. `vX.Y.Z-rcN` tags are not
 used with the custom producer: production mode requires the exact
 `package.version`, so such a tag's Release run fails at its custom job. The
 `X.Y.Z-review` and `X.Y.Z-review.N` versions are csd-review.yml's review
-mode, started only by dispatch. Every tag and every
-publication requires Daniel's approval in-session. Workflows only build and
-validate; they do not create tags or publish releases or feeds. The one
-script that does is `.github/scripts/publish-execute.py`, and only when run
-by hand for one step of a frozen publication plan that Daniel approved (see
+mode, started only by dispatch. The owner (the project lead, under
+Daniel's 12-30 rule) approves and runs the tag and publication steps once
+every check passes; security-sensitive content, releases to colleagues and
+any new hold still go to Daniel. Workflows only build and validate; they do
+not create tags or publish releases or feeds. The one script that does is
+`.github/scripts/publish-execute.py`, and only when run by hand, one step at
+a time, from a frozen publication plan that the owner approved (see
 Publication steps below).
 Commits use Daniel Boyd <danieljboyd@icloud.com>.
 
@@ -150,9 +152,13 @@ manifest and selects `packaging/linux/v0119-review-inputs.json`, which keeps
 every v0.1.18 input and differs only in its texts. v0.1.18's record is
 unchanged and pinned by SHA-256 (its bytes at the v0.1.18 tag, `5719873`)
 with the earlier ones. The release push's aarch64 stress run compares against
-v0.1.18 (`5719873`) as its before arm. Push CI also
-checks that the vendored updater equals gnustep-packager's newest release plus
-the relaunch commits it carries, and runs the update-chain checks. See the
+v0.1.18 (`5719873`) as its before arm. The packager pin is
+gnustep-packager v0.1.29, whose licence check requires every bundled library
+to be named in a notice; `scripts/package-stage-notices.sh` adds the GPL-2.0
+text after `package-stage.sh`, whose bound digest is unchanged. Push CI also
+checks that the vendored updater equals the recorded packager release apart
+from the documented Makefile changes, fails only when a newer packager release
+changes `updater/objc`, and runs the update-chain checks. See the
 [v0.1.19 release notes](releases/v0.1.19.md) for feature scope and limitations.
 
 ### Debian snapshot serial
