@@ -3649,7 +3649,7 @@ tag_cases(uint64_t base)
                 XCTAssertLessThan(total, n * sizeof(GSPTagEvent), @"case %lu", (unsigned long)c);
             }
           /* Class lookups at every tag time and just before it, for each
-             address, against the old order.  */
+             address, against the independent stable order.  */
           for (NSUInteger i = 0; i < n; i++)
             for (int before = 0; before < 2; before++)
               {
@@ -3658,8 +3658,8 @@ tag_cases(uint64_t base)
                   {
                     NSString *want = nil;
                     for (NSUInteger j = 0; j < n; j++)
-                      if (old[j].address == tags[a].address && old[j].time <= when)
-                        want = [NSString stringWithFormat: @"Class%u", old[j].cls - 100];
+                      if (stable[j].address == tags[a].address && stable[j].time <= when)
+                        want = [NSString stringWithFormat: @"Class%u", stable[j].cls - 100];
                     XCTAssertEqualObjects([p classNameForAddress: tags[a].address before: when], want,
                                           @"case %lu", (unsigned long)c);
                   }
