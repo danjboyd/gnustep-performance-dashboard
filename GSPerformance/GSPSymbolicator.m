@@ -1426,11 +1426,18 @@ is_agent(GSPSymbol *s)
   NSMutableArray *addrs = [NSMutableArray arrayWithCapacity: n];
   NSUInteger i = 0;
   BOOL sawAgent = NO;
+  uint32_t attribution = [_process.stacks attributionForStack: stack];
 
   if (_stackSymbols == nil)
     {
       _stackSymbols = [NSMutableDictionary dictionary];
       _stackAddresses = [NSMutableDictionary dictionary];
+    }
+  if (attribution == GSP_FRAMES_RECORDING_OVERHEAD)
+    {
+      [_stackSymbols setObject: [NSNull null] forKey: key];
+      [_stackAddresses setObject: [NSNull null] forKey: key];
+      return;
     }
   /* Leading run: a sample taken while the agent was working starts with a
      few libunwind/libc frames and then the agent itself.  Agent frames any
@@ -1454,18 +1461,19 @@ is_agent(GSPSymbol *s)
           lead++;
         break;
       }
-  /* The rules need the agent's symbol names; when its file cannot be read
+  /* Legacy streams need the agent's symbol names; when its file cannot be read
      (another machine, a cleared runtime directory) or it predates the
      markers, the earlier rule stays: the run is dropped and the sample is
      charged to the caller.  That never hides a real call as overhead.  The
      same holds for stacks that are not CPU samples' alone (blocked waits,
      event stacks).  */
   GSPSymbol *leafAgent = sawAgent ? [self symbolForFrame: f[first] index: first] : nil;
-  if (sawAgent && [self agentMarksRealCalls: f[first]] && [self stackIsCPUOnly: stack])
+  if (sawAgent && [self stackIsCPUOnly: stack]
+      && (attribution == GSP_FRAMES_REAL_CALL || [self agentMarksRealCalls: f[first]]))
     {
-      if ([leafAgent.name isEqualToString: @"gsp_real_call"])
+      if (attribution == GSP_FRAMES_REAL_CALL || [leafAgent.name isEqualToString: @"gsp_real_call"])
         keepLeaf = YES;
-      else
+      else if (!_process.sampleAttributionRecorded)
         {
           /* That agent never leaves a real call unmarked, so a run of
              interposer frames alone is its bookkeeping, inlined into the

@@ -347,3 +347,27 @@ into itself, so readers drop frame 1 when frames 0 and 1 resolve to the same
 function (same image and symbol start) and keep both otherwise, including
 when either frame is unresolved. x86_64 agents set neither bit. Older readers
 ignore both and show the LR frame as an ordinary caller.
+
+### Persisted CPU sample attribution
+
+Streams with `GSP_STREAM_SAMPLE_ATTRIBUTION` (bit 7) can set one of
+`GSP_FRAMES_RECORDING_OVERHEAD` (16) or `GSP_FRAMES_REAL_CALL` (32) on a
+CPU/perf `SAMPLE`. Both flags together are invalid and readers ignore them.
+The flags have no meaning on wall samples or event `STACK` records, or
+without the stream capability. The version, record size and physical frame
+payload stay unchanged; older readers ignore the additional bits.
+
+The overhead flag records known agent bookkeeping at capture time and reads
+as `<Recording Overhead>` even when the agent binary is absent. Linux uses
+its interrupted bookkeeping state and validated real-call boundary; a real
+call takes precedence. Windows conservatively marks a CPU sample only when
+its interrupted PC is inside the recording DLL's mapped image. Calls into
+other libraries are retained. A real-call flag preserves frames above a
+leading agent run without needing the marker symbol's name. Unmarked samples
+in a capable stream retain normal attribution; readers do not infer overhead
+from the presence of a newer agent binary. Legacy streams retain their
+existing symbol-based fallback.
+
+Attribution participates in stack identity: CPU overhead, real calls and
+identical unmarked wall/event stacks stay separate. Raw physical addresses
+remain available, and leaf-caller folding preserves attribution.

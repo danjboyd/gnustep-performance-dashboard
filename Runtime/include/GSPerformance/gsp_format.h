@@ -56,7 +56,8 @@ enum
   GSP_STREAM_BLOCKED_STACKS = 1 << 3, /* blocked wall samples, including partial leaves */
   GSP_STREAM_BLOCKED_BUDGET = 1 << 4, /* header budget is recorded, including zero */
   GSP_STREAM_ALLOCATOR_FALLBACK = 1 << 5, /* SAMPLE records may set GSP_FRAMES_FP_FALLBACK */
-  GSP_STREAM_LR_CALLER = 1 << 6 /* SAMPLE records may set GSP_FRAMES_LR_CALLER */
+  GSP_STREAM_LR_CALLER = 1 << 6, /* SAMPLE records may set GSP_FRAMES_LR_CALLER */
+  GSP_STREAM_SAMPLE_ATTRIBUTION = 1 << 7 /* authoritative CPU sample attribution */
 };
 
 typedef struct gsp_record
@@ -174,7 +175,12 @@ enum
   GSP_FRAMES_TRUNCATED = 1,
   GSP_FRAMES_KERNEL_SPLIT = 2,
   GSP_FRAMES_FP_FALLBACK = 4,
-  GSP_FRAMES_LR_CALLER = 8
+  GSP_FRAMES_LR_CALLER = 8,
+  /* v0.1.20: CPU SAMPLE records only, gated by SAMPLE_ATTRIBUTION.
+     Mutually exclusive. These classify the sample, not an address or a
+     shared event stack. The original frames remain in the stream. */
+  GSP_FRAMES_RECORDING_OVERHEAD = 16,
+  GSP_FRAMES_REAL_CALL = 32
 };
 
 enum { GSP_RC_RETAIN = 1, GSP_RC_RELEASE = 2, GSP_RC_AUTORELEASE = 3 };

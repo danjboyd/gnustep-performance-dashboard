@@ -179,6 +179,8 @@ typedef struct GSPIOEvent
    the sample (GSP_FRAMES_LR_CALLER). Readers drop that frame when it lies in
    the sample's own function (a stale LR); the folded counts say how often. */
 @property (nonatomic, readonly) BOOL leafCallerRecorded;
+/* v0.1.20 agents persist CPU work/real-call classification in sample records. */
+@property (nonatomic, readonly) BOOL sampleAttributionRecorded;
 @property (nonatomic, readonly) NSUInteger leafCallerSampleCount;
 @property (nonatomic, readonly) NSUInteger foldedLeafCallerStackCount;
 @property (nonatomic, readonly) NSUInteger foldedLeafCallerSampleCount;

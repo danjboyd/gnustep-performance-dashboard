@@ -5157,6 +5157,73 @@ elf_symbol_value(NSString *path, const char *want)
   return 0;
 }
 
+/* Classification survives loss of the recording agent and cannot contaminate
+   identical wall/event stacks, nor consume flags from older streams. */
+- (void) testPersistedSampleAttributionWithoutAgentFile
+{
+  for (unsigned capped = 0; capped < 2; capped++)
+    {
+      TraceBuilder *b = named_builder();
+      if (capped)
+        [b sampleAttributionStream];
+      const uint64_t frames[] = { A_HELPER + 0x10, A_RUN + 0x10, A_MAIN + 0x10 };
+      [b image: "/no-such-recording-machine/libgsperf-agent.so" base: 0x70000000
+           start: 0x70000000 end: 0x70010000];
+      const uint16_t flags[] = { GSP_FRAMES_RECORDING_OVERHEAD, GSP_FRAMES_REAL_CALL,
+        0, GSP_FRAMES_RECORDING_OVERHEAD | GSP_FRAMES_REAL_CALL };
+      for (unsigned i = 0; i < 4; i++)
+        [b sampleAt: b.start + (i + 1) * MS tid: 4242 kind: GSP_SAMPLE_CPU weight: 3
+               flags: flags[i] frames: frames count: 3];
+      [b sampleAt: b.start + 5 * MS tid: 4242 kind: GSP_SAMPLE_WALL weight: 1
+             flags: GSP_FRAMES_RECORDING_OVERHEAD frames: frames count: 3];
+      [b stack: 7 frames: frames count: 3];
+      [b allocAt: b.start + 6 * MS address: 0x100000 size: 64 stack: 7];
+      [b end: b.start + 7 * MS];
+      GSPTrace *t = [self traceFrom: b name: capped ? @"persisted-attribution" : @"legacy-attribution"
+                       instruments: nil];
+      GSPProcess *p = t.targetProcess;
+      XCTAssertEqual(p.sampleAttributionRecorded, (BOOL)capped);
+      XCTAssertEqual(p.sampleCount, (NSUInteger)5);
+      for (unsigned i = 0; i < 5; i++)
+        {
+          NSArray *symbols = [p.symbolicator symbolsForStack: p.samples[i].stack];
+          if (capped && i == 0)
+            XCTAssertNil(symbols);
+          else
+            XCTAssertEqualObjects([[symbols firstObject] name], @"helper");
+        }
+      XCTAssertEqual(p.samples[2].stack, p.samples[4].stack);
+      XCTAssertEqual(p.allocationEventCount, (NSUInteger)1);
+      XCTAssertEqual(p.allocationEvents[0].stack, p.samples[4].stack);
+      if (capped)
+        {
+          XCTAssertNotEqual(p.samples[0].stack, p.samples[4].stack);
+          XCTAssertNotEqual(p.samples[1].stack, p.samples[4].stack);
+        }
+    }
+}
+
+- (void) testPersistedRealCallKeepsLibraryLeafWithoutAgentSymbols
+{
+  TraceBuilder *b = named_builder();
+  [b sampleAttributionStream];
+  const uint64_t agent = 0x70000000;
+  [b image: "/no-such-recording-machine/libgsperf-agent.so" base: agent
+       start: agent end: agent + 0x10000];
+  const uint64_t frames[] = { A_HELPER + 0x10, agent + 0x100, A_RUN + 0x10, A_MAIN + 0x10 };
+  [b sampleAt: b.start + MS tid: 4242 kind: GSP_SAMPLE_CPU weight: 1
+         flags: GSP_FRAMES_REAL_CALL frames: frames count: 4];
+  [b sampleAt: b.start + 2 * MS tid: 4242 kind: GSP_SAMPLE_CPU weight: 1
+         flags: 0 frames: frames count: 4];
+  [b end: b.start + 3 * MS];
+  GSPProcess *p = [self traceFrom: b name: @"persisted-real-call" instruments: nil].targetProcess;
+  NSArray *real = [p.symbolicator symbolsForStack: p.samples[0].stack];
+  NSArray *plain = [p.symbolicator symbolsForStack: p.samples[1].stack];
+  XCTAssertEqualObjects([[real firstObject] name], @"helper");
+  XCTAssertEqualObjects([[plain firstObject] name], @"run");
+  XCTAssertEqual([real count], (NSUInteger)3);
+}
+
 /* A sample taken while the agent's own libunwind call runs: the agent puts
    an address inside gsp_unwind_here at frame 1 (libunwind has no frame
    records, so nothing else of the agent appears).  It is the agent's own

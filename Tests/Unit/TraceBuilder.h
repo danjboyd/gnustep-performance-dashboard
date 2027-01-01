@@ -26,6 +26,7 @@
 - (void) sampleAt: (uint64_t)t tid: (uint32_t)tid kind: (uint32_t)kind weight: (uint16_t)w
             flags: (uint16_t)flags frames: (const uint64_t *)frames count: (unsigned)n;
 - (void) allocatorFallbackStream;   /* GSP_STREAM_ALLOCATOR_FALLBACK */
+- (void) sampleAttributionStream;   /* GSP_STREAM_SAMPLE_ATTRIBUTION */
 - (void) leafCallerStream;          /* GSP_STREAM_LR_CALLER */
 - (void) allocAt: (uint64_t)t address: (uint64_t)a size: (uint64_t)size stack: (uint32_t)stack;
 - (void) allocAt: (uint64_t)t address: (uint64_t)a size: (uint64_t)size stack: (uint32_t)stack tid: (uint32_t)tid;

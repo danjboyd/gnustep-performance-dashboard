@@ -145,6 +145,9 @@ def record(name, target, args, instruments, agent=None, interval=None):
                             capture_output=True, text=True, timeout=180)
     (out / (name + '.log')).write_text(result.stdout + result.stderr)
     assert result.returncode == 0, result.stderr
+    if agent is None and len(instruments) > 1:
+        run([sys.executable, str(ROOT / 'Tests/sample-attribution-checks.py'),
+             '--gstrace', GSTRACE, '--trace', str(trace), '--require-overhead'])
     top = run([GSTRACE, 'report', str(trace), 'top', '--limit', '1000'],
               capture_output=True, text=True).stdout
     (out / (name + '-top.txt')).write_text(top)

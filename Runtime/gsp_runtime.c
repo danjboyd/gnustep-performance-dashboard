@@ -1493,6 +1493,7 @@ gsp_init(void)
     + (uint64_t)rt.tv_nsec;
   hdr.pointer_size = sizeof(void *);
   hdr.flags = GSP_STREAM_FROM_AGENT | GSP_STREAM_ALLOCATOR_FALLBACK
+    | GSP_STREAM_SAMPLE_ATTRIBUTION
 #if defined(__aarch64__)
     | GSP_STREAM_LR_CALLER
 #endif

@@ -173,6 +173,11 @@
   ((gsp_file_header *)[_data mutableBytes])->flags |= GSP_STREAM_ALLOCATOR_FALLBACK;
 }
 
+- (void) sampleAttributionStream
+{
+  ((gsp_file_header *)[_data mutableBytes])->flags |= GSP_STREAM_SAMPLE_ATTRIBUTION;
+}
+
 - (void) leafCallerStream
 {
   ((gsp_file_header *)[_data mutableBytes])->flags |= GSP_STREAM_LR_CALLER;

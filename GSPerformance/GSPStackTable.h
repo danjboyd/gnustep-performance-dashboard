@@ -10,6 +10,11 @@
 @interface GSPStackTable : NSObject
 
 - (uint32_t) internFrames: (const uint64_t *)frames count: (NSUInteger)count;
+/* CPU sample attribution is part of stack identity. Identical event/wall
+   frames must never acquire a CPU sample's overhead classification. */
+- (uint32_t) internFrames: (const uint64_t *)frames count: (NSUInteger)count
+             attribution: (uint32_t)attribution;
+- (uint32_t) attributionForStack: (uint32_t)index;
 - (const uint64_t *) framesForStack: (uint32_t)index count: (NSUInteger *)count;
 - (NSUInteger) count;
 

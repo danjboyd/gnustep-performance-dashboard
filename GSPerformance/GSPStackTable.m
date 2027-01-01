@@ -10,6 +10,7 @@ typedef struct stack_entry
   uint32_t count;
   uint32_t next;     /* hash chain, 0 = end */
   uint64_t hash;
+  uint32_t attribution;
 } stack_entry;
 
 @implementation GSPStackTable
@@ -74,15 +75,22 @@ hash_frames(const uint64_t *f, NSUInteger n)
 
 - (uint32_t) internFrames: (const uint64_t *)frames count: (NSUInteger)count
 {
+  return [self internFrames: frames count: count attribution: 0];
+}
+
+- (uint32_t) internFrames: (const uint64_t *)frames count: (NSUInteger)count
+             attribution: (uint32_t)attribution
+{
   uint64_t h;
   uint32_t b, i;
 
   if (count == 0)
     return 0;
-  h = hash_frames(frames, count);
+  h = hash_frames(frames, count) ^ ((uint64_t)attribution << 32);
   b = (uint32_t)(h & _bucketMask);
   for (i = _buckets[b]; i != 0; i = _entries[i].next)
     if (_entries[i].hash == h && _entries[i].count == count
+        && _entries[i].attribution == attribution
         && memcmp(_frames + _entries[i].offset, frames, count * 8) == 0)
       return i;
 
@@ -101,12 +109,18 @@ hash_frames(const uint64_t *f, NSUInteger n)
   _entries[i].offset = _framesUsed;
   _entries[i].count = (uint32_t)count;
   _entries[i].hash = h;
+  _entries[i].attribution = attribution;
   _entries[i].next = _buckets[b];
   _buckets[b] = i;
   _framesUsed += count;
   if (_entryCount > (_bucketMask + 1) * 2)
     [self rehash];
   return i;
+}
+
+- (uint32_t) attributionForStack: (uint32_t)index
+{
+  return index > 0 && index < _entryCount ? _entries[index].attribution : 0;
 }
 
 - (const uint64_t *) framesForStack: (uint32_t)index count: (NSUInteger *)count

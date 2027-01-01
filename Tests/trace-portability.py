@@ -228,7 +228,14 @@ def verify(cli, bundle):
         assert hashlib.sha256(path.read_bytes()).hexdigest() == digest, name
     trace = bundle / "recording.gstrace"
     expected = json.loads((bundle / "summary.json").read_text(encoding="utf-8"))
-    moved = summary_equivalent(expected, summary(cli, trace))
+    actual = summary(cli, trace)
+    capped = any(struct.unpack_from("<I", stream.read_bytes(), 20)[0] & 128
+                 for stream in trace.glob("events-*.bin"))
+    if capped:
+        equivalent(canonical(expected), canonical(actual))
+        moved = 0
+    else:
+        moved = summary_equivalent(expected, actual)
     check_exports(cli, trace)
     print("Native trace summary and exports match on this host:", bundle,
           f"({moved} recording-overhead samples read without the agent's marker)" if moved else "")

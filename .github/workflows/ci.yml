@@ -192,6 +192,7 @@ jobs:
         run: |
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          python3 Tests/sample-attribution-checks.py --gstrace Tools/gstrace/obj/gstrace
           python3 Tests/trace-portability.py --gstrace Tools/gstrace/obj/gstrace --synthetic
           python3 Tests/trace-portability.py --gstrace Tools/gstrace/obj/gstrace \
             --capture Tests/out/cburn.gstrace --output Tests/out/native-linux
@@ -434,6 +435,8 @@ jobs:
         run: |
           . /clang64/share/GNUstep/Makefiles/GNUstep.sh
           export PATH="$PWD/GSPerformance/obj:$PWD/Runtime/obj:$PATH"
+          python Tests/sample-attribution-checks.py --gstrace Tools/gstrace/obj/gstrace.exe
+          python Tests/sample-attribution-checks.py --gstrace Tools/gstrace/obj/gstrace.exe --trace Tests/out/spin.gstrace
           python Tests/trace-portability.py --gstrace Tools/gstrace/obj/gstrace.exe --synthetic
           python Tests/trace-portability.py --gstrace Tools/gstrace/obj/gstrace.exe --verify Tests/out/native-linux
           python Tests/trace-portability.py --gstrace Tools/gstrace/obj/gstrace.exe \

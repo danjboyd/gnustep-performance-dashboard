@@ -64,6 +64,8 @@ static uint8_t out_buf[256 * 1024];
 static size_t out_used;
 static char out_dir[1024];
 static DWORD self_pid;
+/* Immutable after attach; testing the interrupted PC needs no loader lock. */
+static uintptr_t agent_start, agent_end;
 static DWORD main_tid;
 static DWORD sampler_tid;
 static DWORD meta_thread_id;
@@ -646,7 +648,12 @@ sample_thread(sampled_thread *t, uint32_t kind, uint16_t weight)
   fp->count = n;
   fp->kernel_count = 0;
   fp->weight = weight;
-  emit(GSP_REC_SAMPLE, kind, truncated || n >= MAX_FRAMES ? GSP_FRAMES_TRUNCATED : 0, when, t->tid,
+  uint16_t flags = truncated || n >= MAX_FRAMES ? GSP_FRAMES_TRUNCATED : 0;
+  /* Only instructions in this DLL are known bookkeeping. Real calls into
+     the allocator/runtime and wall samples retain their original frames. */
+  if (gsp_sample_is_cpu(kind) && buf[1] >= agent_start && buf[1] < agent_end)
+    flags |= GSP_FRAMES_RECORDING_OVERHEAD;
+  emit(GSP_REC_SAMPLE, kind, flags, when, t->tid,
        buf, sizeof(*fp) + n * 8, NULL, 0);
 }
 
@@ -1009,7 +1016,7 @@ start(void)
   hdr.start_realtime_ns = ((((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime)
                            - 116444736000000000ull) * 100;
   hdr.pointer_size = sizeof(void *);
-  hdr.flags = GSP_STREAM_FROM_AGENT;
+  hdr.flags = GSP_STREAM_FROM_AGENT | GSP_STREAM_SAMPLE_ATTRIBUTION;
   hdr.sample_interval_us = cpu_sampling ? sample_interval_us : 0;
   hdr.wall_interval_us = wall_sampling ? wall_interval_us : 0;
   DWORD len = GetModuleFileNameW(NULL, wexe, MAX_PATH);
@@ -1080,9 +1087,12 @@ gsp_agent_attach(LPVOID arg)
 BOOL WINAPI
 DllMain(HINSTANCE dll, DWORD reason, LPVOID reserved)
 {
-  (void)dll;
   if (reason == DLL_PROCESS_ATTACH)
     {
+      const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)dll;
+      const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)((const char *)dll + dos->e_lfanew);
+      agent_start = (uintptr_t)dll;
+      agent_end = agent_start + nt->OptionalHeader.SizeOfImage;
       DisableThreadLibraryCalls(dll);
       start();
     }

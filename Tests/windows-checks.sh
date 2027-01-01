@@ -98,6 +98,14 @@ if command -v gnustep-config >/dev/null 2>&1; then
   "$GSTRACE" report "$OUT/objc.gstrace" signposts >"$OUT/objc-sp.txt" 2>&1
   check "Objective-C: 5 Round signposts" "grep -E -q '^Round +PointsOfInterest +5 ' '$OUT/objc-sp.txt'"
 
+  # Native writer: bookkeeping stays overhead after the agent DLL is absent.
+  clang -O2 -g -fno-omit-frame-pointer "$ROOT/Tests/fixtures/overhead-mix.c" -o "$OUT/overhead-mix.exe"
+  timeout 180 "$GSTRACE" record --instrument time-profiler --instrument allocations \
+    -o "$OUT/attribution.gstrace" --launch "$OUT/overhead-mix.exe" 4 400 \
+    >"$OUT/attribution-record.log" 2>&1
+  python "$ROOT/Tests/sample-attribution-checks.py" --gstrace "$GSTRACE" \
+    --trace "$OUT/attribution.gstrace" --require-overhead
+
   # Allocations: CRT heap and Objective-C allocation hooks
   rm -rf "$OUT/objalloc.gstrace"
   timeout 180 "$GSTRACE" record --template Allocations -o "$OUT/objalloc.gstrace" --launch "$OUT/objcwork.exe" \

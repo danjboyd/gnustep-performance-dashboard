@@ -412,6 +412,7 @@ GSP_DEFINE_RUN_SORT(tag_sort_wide, GSPTagEvent, NSUInteger)
      original stack (UINT32_MAX = untouched), indexed like _samples, which
      only resolve reorders: resolve restores the raw stacks first. */
   BOOL _lrCallerRecorded, _lrFoldReady, _lrFolding;
+  BOOL _sampleAttributionRecorded;
   NSUInteger _lrCallerSampleCount, _lrFoldedStackCount, _lrFoldedSampleCount;
   uint32_t *_lrRaw;
   NSUInteger _lrRawCount;
@@ -513,6 +514,7 @@ GSP_DEFINE_RUN_SORT(tag_sort_wide, GSPTagEvent, NSUInteger)
 - (BOOL) blockedWallSamplesEnabled { return _blockedEnabled; }
 - (BOOL) allocatorFallbackRecorded { return _allocatorFallbackRecorded; }
 - (BOOL) leafCallerRecorded { return _lrCallerRecorded; }
+- (BOOL) sampleAttributionRecorded { return _sampleAttributionRecorded; }
 - (NSUInteger) leafCallerSampleCount { return _lrCallerSampleCount; }
 - (NSUInteger) foldedLeafCallerStackCount { [self foldLeafCallers]; return _lrFoldedStackCount; }
 - (NSUInteger) foldedLeafCallerSampleCount { [self foldLeafCallers]; return _lrFoldedSampleCount; }
@@ -603,7 +605,8 @@ same_known_function(GSPSymbol *a, GSPSymbol *b)
               for (NSUInteger j = 0; j < n; j++)
                 if (j != 1)
                   copy[m++] = f[j];
-              to = [_stacks internFrames: copy count: m];
+              to = [_stacks internFrames: copy count: m
+                            attribution: [_stacks attributionForStack: s->stack]];
             }
           result = [NSNumber numberWithUnsignedInt: to];
           [decided setObject: result forKey: key];
@@ -902,7 +905,15 @@ payload_string(const uint8_t *p, size_t max)
           if (n > 256)
             n = 256;
           memcpy(frames, p + sizeof(*fp), n * 8);
-          uint32_t local = [_stacks internFrames: frames count: n];
+          uint32_t attribution = 0;
+          if (r->type == GSP_REC_SAMPLE && _sampleAttributionRecorded
+              && gsp_sample_is_cpu(r->aux))
+            {
+              attribution = r->flags & (GSP_FRAMES_RECORDING_OVERHEAD | GSP_FRAMES_REAL_CALL);
+              if (attribution == (GSP_FRAMES_RECORDING_OVERHEAD | GSP_FRAMES_REAL_CALL))
+                attribution = 0; /* conflicting flags cannot hide a real call */
+            }
+          uint32_t local = [_stacks internFrames: frames count: n attribution: attribution];
           if (r->type == GSP_REC_STACK)
             [self mapAgentStack: r->aux toLocal: local];
           else
@@ -1761,6 +1772,7 @@ compare_raw_signposts(const void *a, const void *b)
       _fromPerf = (h->flags & GSP_STREAM_FROM_PERF) != 0;
       _allocatorFallbackRecorded = (h->flags & GSP_STREAM_ALLOCATOR_FALLBACK) != 0;
       _lrCallerRecorded = (h->flags & GSP_STREAM_LR_CALLER) != 0;
+      _sampleAttributionRecorded = (h->flags & GSP_STREAM_SAMPLE_ATTRIBUTION) != 0;
       _blockedEnabled = (h->flags & GSP_STREAM_BLOCKED_STACKS) != 0;
       _blockedBudgetRecorded = _blockedEnabled && h->header_size >= sizeof(gsp_file_header)
         && (h->flags & GSP_STREAM_BLOCKED_BUDGET) != 0;

@@ -252,6 +252,7 @@ GSP_HIDDEN extern GSP_TLS volatile sig_atomic_t gsp_unwind_in_agent;
 GSP_HIDDEN extern GSP_TLS volatile sig_atomic_t gsp_unwind_cpu;
 /* 1 after gsp_unwind_signal when frame 1 of that sample came from LR (AArch64). */
 GSP_HIDDEN extern GSP_TLS volatile sig_atomic_t gsp_unwind_lr_frame;
+GSP_HIDDEN extern GSP_TLS volatile sig_atomic_t gsp_unwind_sample_attribution;
 GSP_HIDDEN unsigned gsp_unwind_signal(gsp_thread *t, void *ucontext,
                                       uint64_t *frames, unsigned max);
 GSP_HIDDEN unsigned gsp_unwind_here(gsp_thread *t, uint64_t *frames,

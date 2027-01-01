@@ -76,6 +76,7 @@ GSP_TLS volatile sig_atomic_t gsp_unwind_in_agent;
 GSP_TLS volatile sig_atomic_t gsp_unwind_cpu;
 /* Set by gsp_unwind_signal when frame 1 of that sample came from LR. */
 GSP_TLS volatile sig_atomic_t gsp_unwind_lr_frame;
+GSP_TLS volatile sig_atomic_t gsp_unwind_sample_attribution;
 GSP_TLS volatile uintptr_t gsp_real_frame;
 GSP_TLS volatile uintptr_t gsp_real_caller_fp;
 GSP_TLS volatile uintptr_t gsp_real_ra;
@@ -398,6 +399,7 @@ real_call_frames(gsp_thread *t, uintptr_t pc, uintptr_t sp, uint64_t *frames,
     return 0;
   frames[0] = gsp_strip_return_address(pc);
   frames[1] = (uint64_t)(uintptr_t)gsp_real_call + 1;
+  gsp_unwind_sample_attribution = GSP_FRAMES_REAL_CALL;
   frames[2] = gsp_strip_return_address(ra);
   if (!chain)
     return 3;
@@ -426,6 +428,7 @@ agent_work_frames(gsp_thread *t, uintptr_t pc, uintptr_t fp, uintptr_t sp,
     return 0;
   frames[0] = gsp_strip_return_address(pc);
   frames[1] = (uint64_t)(uintptr_t)gsp_agent_work + 1;
+  gsp_unwind_sample_attribution = GSP_FRAMES_RECORDING_OVERHEAD;
   return walk_chain(t, fp, sp, frames, 2, max);
 #endif
 }
@@ -441,6 +444,14 @@ gsp_unwind_signal(gsp_thread *t, void *ucontext, uint64_t *frames,
 
   gsp_unwind_alloc_fallback = 0;
   gsp_unwind_lr_frame = 0;
+  gsp_unwind_sample_attribution = 0;
+#if !defined(GSP_TEST_NO_AGENT_WORK_FRAME) && !defined(GSP_TEST_NO_REAL_CALL_FRAME)
+  /* Snapshot the interrupted context, not the sampler's own gsp_in_agent
+     increment. A live real-call boundary takes precedence over bookkeeping. */
+  if (gsp_unwind_cpu && !gsp_real_frame
+      && (gsp_unwind_in_agent || gsp_allocator_depth || gsp_hook_work_depth))
+    gsp_unwind_sample_attribution = GSP_FRAMES_RECORDING_OVERHEAD;
+#endif
   if (max == 0)
     return 0;
 #if !GSP_SIGNAL_LIBUNWIND
@@ -472,6 +483,8 @@ gsp_unwind_signal(gsp_thread *t, void *ucontext, uint64_t *frames,
      and one store; nothing here locks or allocates.  */
   if (t->in_unwind && max > 1)
     {
+      if (gsp_unwind_cpu)
+        gsp_unwind_sample_attribution = GSP_FRAMES_RECORDING_OVERHEAD;
       frames[0] = gsp_strip_return_address(pc);
       frames[1] = (uint64_t)(uintptr_t)gsp_unwind_here + 1;
       return walk_chain(t, fp, sp, frames, 2, max);
