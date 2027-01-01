@@ -27,6 +27,7 @@ paths = [Path(line.split('PD_TAG_SORT_PROBE bundle=', 1)[1]) for line in text.sp
          if 'PD_TAG_SORT_PROBE bundle=' in line]
 receipt = {'returncode': result.returncode, 'issues': len(issues),
            'buffersReleased': 'PD_TAG_SORT_PROBE buffers released' in text,
+           'interruptionHandled': 'PD_TAG_SORT_PROBE recorded interruption handled' in text,
            'settingRestored': 'PD_TAG_SORT_PROBE continueAfterFailure restored=1' in text,
            'bundlePaths': [str(p) for p in paths],
            'bundlesRemoved': bool(paths) and all(not p.exists() for p in paths),
@@ -43,5 +44,5 @@ if receipt['returncode'] != 1 or not receipt['failedRunSummary']:
             except subprocess.TimeoutExpired:
                 log.write(b'\nDiagnostic debugger exceeded30 seconds.\n')
 assert receipt['returncode'] == 1 and receipt['issues'] == 1, receipt
-assert all(receipt[k] for k in ('buffersReleased', 'settingRestored', 'bundlesRemoved', 'failedRunSummary')), receipt
+assert all(receipt[k] for k in ('buffersReleased', 'interruptionHandled', 'settingRestored', 'bundlesRemoved', 'failedRunSummary')), receipt
 print('PASS tag-sort fail-fast: exactly one issue; buffers freed, setting restored and normal teardown completed.')

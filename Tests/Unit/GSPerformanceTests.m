@@ -3276,6 +3276,17 @@ tag_cases(uint64_t base)
   self.continueAfterFailure = NO;
   @try
     { [self checkTagSortStableTimeOrderWithMismatch: forceMismatch]; }
+  @catch (_XCTestCaseInterruptionException *interruption)
+    {
+      /* The failure is already recorded. Consume only this exact stop signal:
+         rethrowing it from an ARC @finally corrupted the thrown-class pointer
+         in libobjc2 on Linux (CI53168363302, class_getSuperclass crash). */
+      if ([interruption class] != [_XCTestCaseInterruptionException class]
+          || [[self testRun] totalFailureCount] == 0)
+        @throw; /* skips and all other interruptions retain their semantics */
+      if (forceMismatch)
+        fprintf(stderr, "PD_TAG_SORT_PROBE recorded interruption handled\n");
+    }
   @finally
     {
       self.continueAfterFailure = previous;
