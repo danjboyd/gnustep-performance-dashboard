@@ -1,12 +1,30 @@
 #!/usr/bin/env python3
 """Bound intentional failures; snapshot only owned stalled processes with GDB."""
 import argparse
+import ctypes
+from ctypes import wintypes
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import time
+
+def process_cpu_seconds(process):
+    handle = getattr(process, '_handle', None)
+    if os.name != 'nt' or handle is None:
+        return None
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    query = kernel.GetProcessTimes
+    query.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    query.restype = wintypes.BOOL
+    created, exited, system, user = (wintypes.FILETIME() for _ in range(4))
+    if not query(wintypes.HANDLE(int(handle)), ctypes.byref(created), ctypes.byref(exited),
+                 ctypes.byref(system), ctypes.byref(user)):
+        return None
+    ticks = lambda value: (value.dwHighDateTime << 32) | value.dwLowDateTime
+    return round((ticks(system) + ticks(user)) / 10000000, 6)
+
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--source', required=True, type=Path)
@@ -31,6 +49,8 @@ for name, runner, bundle, failures in [
     ('instrumented-full-fail', 'instrumented', full, 1),
     ('instrumented-minimal-many', 'instrumented', minimal, 1000),
     ('instrumented-full-many', 'instrumented', full, 1000),
+    ('instrumented-minimal-10k', 'instrumented', minimal, 10000),
+    ('instrumented-minimal-50k', 'instrumented', minimal, 50000),
     ('instrumented-minimal-bulk', 'instrumented', minimal, 250000),
     ('instrumented-full-bulk', 'instrumented', full, 250000),
 ]:
@@ -55,10 +75,12 @@ for name, runner, bundle, failures, command in cases:
     with (out / f'{name}.log').open('wb') as log:
         process = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT)
         stalled = False
+        cpu_deadline = None
         try:
             process.wait(timeout=90 if failures > 1000 else 20)
         except subprocess.TimeoutExpired:
             stalled = True
+            cpu_deadline = process_cpu_seconds(process)
             # Query only this owned root and its descendants, never unrelated jobs.
             inventory = (f'$queue = [System.Collections.Generic.Queue[int]]::new(); $queue.Enqueue({process.pid}); '
                          '$rows = @(); while ($queue.Count -gt 0) { $id = $queue.Dequeue(); '
@@ -99,6 +121,7 @@ for name, runner, bundle, failures, command in cases:
               'intentionalFailures': failures, 'command': command, 'pid': process.pid,
               'stalled': stalled, 'returncode': process.returncode,
               'seconds': round(time.monotonic() - started, 3),
+              'cpuSecondsAtDeadline': cpu_deadline, 'cpuSecondsFinal': process_cpu_seconds(process),
               'failureSummary': 'test cases FAILED' in text,
               'passSummary': 'tests PASSED' in text, 'markers': markers}
     results.append(result)
