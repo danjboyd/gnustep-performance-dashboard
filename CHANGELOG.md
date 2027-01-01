@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Opening a trace sends fewer Objective-C messages: the reader handles
+  each record and allocation stack without a message per event, and the
+  passes over every allocation read the event count once. On a 2.6 GB
+  trace, warm opens take about 4% less time and cold opens about 3%
+  less, with the same results.
+
 - Reading a large trace keeps less of its file resident: each 256 MiB
   already parsed is released from the process (Linux and other
   mmap platforms; Windows reads as before). The pages stay in the page

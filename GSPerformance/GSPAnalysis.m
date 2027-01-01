@@ -1436,9 +1436,11 @@ GSPZombieHistory(GSPProcess *p, GSPZombieEvent *z)
   uint64_t block = z.address - sizeof(intptr_t);
   GSPTime lastMalloc = 0;
 
-  for (NSUInteger i = 0; i < p.allocationEventCount; i++)
+  const GSPAllocationEvent *allocs = p.allocationEvents;
+  NSUInteger count = p.allocationEventCount;
+  for (NSUInteger i = 0; i < count; i++)
     {
-      const GSPAllocationEvent *e = &p.allocationEvents[i];
+      const GSPAllocationEvent *e = &allocs[i];
       if (e->time > z.time || (e->address != block && e->address != z.address))
         continue;
       if (!e->isFree)

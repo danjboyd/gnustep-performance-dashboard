@@ -1872,17 +1872,22 @@ is_agent(GSPSymbol *s)
     if (stack > 0 && stack < available)
       [referenced addIndex: stack];
   };
+  /* Counts read once: each property read is a message.  */
   const GSPSample *samples = _process.samples;
-  for (NSUInteger i = 0; i < _process.sampleCount; i++)
+  NSUInteger sampleCount = _process.sampleCount;
+  for (NSUInteger i = 0; i < sampleCount; i++)
     reference(samples[i].stack);
   const GSPAllocationEvent *allocs = _process.allocationEvents;
-  for (NSUInteger i = 0; i < _process.allocationEventCount; i++)
+  NSUInteger allocCount = _process.allocationEventCount;
+  for (NSUInteger i = 0; i < allocCount; i++)
     reference(allocs[i].stack);
   const GSPRefCountEvent *refs = _process.refCountEvents;
-  for (NSUInteger i = 0; i < _process.refCountEventCount; i++)
+  NSUInteger refCount = _process.refCountEventCount;
+  for (NSUInteger i = 0; i < refCount; i++)
     reference(refs[i].stack);
   const GSPIOEvent *io = _process.ioEvents;
-  for (NSUInteger i = 0; i < _process.ioEventCount; i++)
+  NSUInteger ioCount = _process.ioEventCount;
+  for (NSUInteger i = 0; i < ioCount; i++)
     reference(io[i].stack);
   for (GSPLeakSnapshot *snapshot in _process.leakSnapshots)
     for (GSPLeak *leak in snapshot.leaks)

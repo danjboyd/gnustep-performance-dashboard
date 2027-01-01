@@ -776,11 +776,16 @@ same_known_function(GSPSymbol *a, GSPSymbol *b)
   _agentStacks[agentID] = local;
 }
 
-- (uint32_t) localStack: (uint32_t)agentID
+/* A function, not a method: the parse calls it once per allocation,
+   reference-count and I/O event.  The process is unretained: its callers
+   are its own methods, and a strong parameter would retain and release
+   it on every event.  */
+static inline uint32_t
+local_stack(__unsafe_unretained GSPProcess *process, uint32_t agentID)
 {
-  if (agentID == 0 || agentID >= _agentStackCap)
+  if (agentID == 0 || agentID >= process->_agentStackCap)
     return 0;
-  return _agentStacks[agentID];
+  return process->_agentStacks[agentID];
 }
 
 - (void) addPending: (uint64_t)index stack: (uint32_t)agentID table: (uint32_t)table
@@ -989,7 +994,7 @@ payload_string(const uint8_t *p, size_t max)
             e->address = ap->address;
             e->size = ap->size;
             e->oldAddress = ap->old_address;
-            e->stack = [self localStack: ap->stack];
+            e->stack = local_stack(self, ap->stack);
             if (ap->stack && e->stack == 0)
               [self addPending: _allocCount stack: ap->stack table: 0];
           }
@@ -1409,7 +1414,7 @@ compare_refs(const void *a, const void *b)
   for (NSUInteger i = 0; i < _blockedCount; i++)
     {
       raw_blocked *raw = &_blocked[i];
-      uint32_t local = [self localStack: raw->payload.stack];
+      uint32_t local = local_stack(self, raw->payload.stack);
       if (raw->payload.stack && !local)
         { _blocked[blockedKeep++] = *raw; continue; }
       NSUInteger frames = 0;
@@ -1431,7 +1436,7 @@ compare_refs(const void *a, const void *b)
   for (NSUInteger i = 0; i < _pendingCount; i++)
     {
       pending_ref *pr = &_pending[i];
-      uint32_t local = [self localStack: pr->agentStack];
+      uint32_t local = local_stack(self, pr->agentStack);
       if (local == 0)
         {
           _pending[keep++] = *pr;
@@ -1487,7 +1492,7 @@ compare_refs(const void *a, const void *b)
   NSMutableArray *stillPending = [NSMutableArray array];
   for (GSPLeak *leak in _pendingLeaks)
     {
-      uint32_t local = [self localStack: leak.stack];
+      uint32_t local = local_stack(self, leak.stack);
       if (leak.stack != 0 && local == 0)
         {
           [stillPending addObject: leak];
@@ -1511,7 +1516,7 @@ compare_refs(const void *a, const void *b)
   stillPending = [NSMutableArray array];
   for (GSPZombieEvent *z in _pendingZombies)
     {
-      uint32_t local = [self localStack: z.stack];
+      uint32_t local = local_stack(self, z.stack);
       if (z.stack != 0 && local == 0)
         {
           [stillPending addObject: z];
@@ -1825,6 +1830,13 @@ compare_raw_signposts(const void *a, const void *b)
 #if !defined(_WIN32)
   _released = 0;
 #endif
+  /* One record is one call: look the method up once, not per record.  */
+  SEL handleSel = @selector(handleRecord:payload:length:);
+  void (*handle)(__unsafe_unretained id, SEL, const gsp_record *,
+                 const uint8_t *, size_t)
+    = (void (*)(__unsafe_unretained id, SEL, const gsp_record *,
+                const uint8_t *, size_t))
+      [self methodForSelector: handleSel];
   while (_offset + sizeof(gsp_record) <= length)
     {
       const gsp_record *r = (const gsp_record *)(bytes + _offset);
@@ -1846,8 +1858,8 @@ compare_raw_signposts(const void *a, const void *b)
             [self poison];
           return NO;
         }
-      [self handleRecord: r payload: (const uint8_t *)(r + 1)
-                  length: r->size - sizeof(gsp_record)];
+      handle(self, handleSel, r, (const uint8_t *)(r + 1),
+             r->size - sizeof(gsp_record));
       _offset += r->size;
 #if !defined(_WIN32)
       if (_releaseBase != NULL && _offset - _released >= GSPTraceReleaseWindow)

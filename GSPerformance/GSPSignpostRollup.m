@@ -303,9 +303,11 @@ row_for(NSMutableDictionary *by, GSPSignpost *post, NSString *grouping)
       allCPU = [[GSPRollupSeries alloc] initWithPoints: cpu];
       for (NSNumber *tid in [threadCPU allKeys])
         threadCPU[tid] = [[GSPRollupSeries alloc] initWithPoints: threadCPU[tid]];
-      for (NSUInteger i = 0; i < process.allocationEventCount; i++)
+      const GSPAllocationEvent *allocs = process.allocationEvents;
+      NSUInteger allocCount = process.allocationEventCount;
+      for (NSUInteger i = 0; i < allocCount; i++)
         {
-          const GSPAllocationEvent *allocation = &process.allocationEvents[i];
+          const GSPAllocationEvent *allocation = &allocs[i];
           if (allocation->isFree) continue;
           add_point(counts, allocation->time, 1);
           add_point(bytes, allocation->time, allocation->size);
