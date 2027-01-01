@@ -146,6 +146,8 @@ class AdapterChecks(unittest.TestCase):
         self.write(packaging / 'linux/release-production.json', dict(schemaVersion=1, linuxProducer='custom-csd'))
         (self.inputs / (BASE + '.AppImage')).write_bytes(b'synthetic image, never executed')
         (self.inputs / (BASE + '.AppImage.zsync')).write_bytes(b'synthetic delta')
+        ihdr = struct.pack('>IIBBBBB', 128, 128, 8, 6, 0, 0, 0)
+        (self.inputs / (BASE + '.icon.png')).write_bytes(b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + b'IHDR' + ihdr + b'\0\0\0\0')
         self.payload = {'app/PerformanceDashboard.app/PerformanceDashboard': b'GUI fixture',
                         'runtime/System/Library/Themes/Adwaita.theme/Adwaita': b'theme fixture'}
         self.provenance = dict(kind='performance-dashboard-custom-csd-review-provenance', officialToolchain=False,
@@ -160,7 +162,9 @@ class AdapterChecks(unittest.TestCase):
         binary = asset(BASE + '.AppImage'); binary.update(backend='appimage', platform='linux-x64', zsync=asset(BASE + '.AppImage.zsync'))
         feed = dict(formatVersion=1, provider='github-release-feed', channel='stable',
             feedUrl='https://danjboyd.github.io/gnustep-performance-dashboard/updates/linux/stable.json',
-            package=dict(id=adapter.PACKAGE, version=VERSION), releases=[dict(version=VERSION, tag='v'+VERSION, assets=[binary])])
+            package=dict(id=adapter.PACKAGE, version=VERSION, icon=dict(name=BASE + '.icon.png', url=asset(BASE + '.icon.png')['url'],
+                sha256=sha(self.inputs / (BASE + '.icon.png')), width=128, height=128)),
+            releases=[dict(version=VERSION, tag='v'+VERSION, assets=[binary])])
         self.write(self.inputs / (BASE + '.update-feed.json'), feed)
         nested = io.BytesIO()
         with tarfile.open(fileobj=nested, mode='w', format=tarfile.PAX_FORMAT, pax_headers={'comment': COMMIT}) as stream:
@@ -212,7 +216,8 @@ class AdapterChecks(unittest.TestCase):
         self.assertEqual(adapted['updatesPackageIdentifier'], adapter.PACKAGE)
         self.assertEqual(record['originalProvenanceSHA256'], hashlib.sha256(original).hexdigest())
         self.assertEqual(record['adaptedProvenanceSHA256'], sha(self.output / (BASE + '.provenance.json')))
-        self.assertEqual(len(list(self.output.iterdir())), 5)
+        self.assertEqual(len(list(self.output.iterdir())), 6)
+        self.assertTrue((self.output / (BASE + '.icon.png')).is_file())
         with self.assertRaisesRegex(ValueError, 'fresh'): self.prepare()
 
     def test_wrong_public_anchor_and_package_are_refused(self):
@@ -254,7 +259,8 @@ class AdapterChecks(unittest.TestCase):
         command(ROOT / 'scripts/sign-update-feed.py', feed, self.output)
         command(ROOT / 'scripts/sign-update-feed.py', '--verify', feed, self.output)
         command(*args)
-        self.assertEqual(len([p for p in assembly.iterdir() if p.is_file()]), 7)
+        self.assertEqual(len([p for p in assembly.iterdir() if p.is_file()]), 8)
+        self.assertIn('  ' + BASE + '.icon.png\n', (assembly / 'SHA256SUMS').read_text())
         signed = json.loads(feed.read_text()); signed['releases'][0]['assets'][0]['edSignature'] = base64.b64encode(b'0'*64).decode()
         self.write(feed, signed)
         command(ROOT / 'scripts/sign-update-feed.py', '--verify', feed, self.output, ok=False)

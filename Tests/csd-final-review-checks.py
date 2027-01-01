@@ -6,8 +6,10 @@ import tarfile
 import importlib.util
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
+import zlib
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -21,6 +23,14 @@ p = final.policy
 VERSION = '0.1.7-review'
 BASE = 'PerformanceDashboard-' + VERSION + '-x86_64'
 COMMIT = 'a' * 40
+DOWNLOAD = 'https://github.com/danjboyd/gnustep-performance-dashboard/releases/download/v' + VERSION + '/'
+
+
+def png(width, height):
+    """A PNG signature and IHDR, enough for the size check."""
+    ihdr = struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0)
+    return (b'\x89PNG\r\n\x1a\n' + struct.pack('>I', len(ihdr)) + b'IHDR' + ihdr
+            + struct.pack('>I', zlib.crc32(b'IHDR' + ihdr)))
 
 
 class FinalReviewChecks(unittest.TestCase):
@@ -31,7 +41,8 @@ class FinalReviewChecks(unittest.TestCase):
         self.packages = self.root / 'packages'
         self.packages.mkdir()
         for name in final.names(VERSION):
-            (self.packages / name).write_bytes(b'synthetic artifact ' + name.encode())
+            (self.packages / name).write_bytes(png(128, 128) if name.endswith('.icon.png')
+                                               else b'synthetic artifact ' + name.encode())
         self.directory = self.root / 'review'
         final.prepare(self.packages, self.directory, VERSION)
         self.source = 'PerformanceDashboard-' + VERSION + '-sources.tar.gz'
@@ -51,8 +62,11 @@ class FinalReviewChecks(unittest.TestCase):
         self.write(BASE + '.provenance.json', self.provenance)
         app = self.directory / (BASE + '.AppImage')
         zsync = self.directory / (BASE + '.AppImage.zsync')
-        self.asset = dict(name=app.name, **final.file_record(app), zsync=dict(name=zsync.name, **final.file_record(zsync)))
-        self.feed = dict(package=dict(version=VERSION), releases=[dict(version=VERSION, assets=[self.asset])])
+        icon = self.directory / (BASE + '.icon.png')
+        self.asset = dict(name=app.name, url=DOWNLOAD + app.name, **final.file_record(app),
+                          zsync=dict(name=zsync.name, url=DOWNLOAD + zsync.name, **final.file_record(zsync)))
+        self.icon = dict(name=icon.name, url=DOWNLOAD + icon.name, sha256=p.sha(icon), width=128, height=128)
+        self.feed = dict(package=dict(version=VERSION, icon=self.icon), releases=[dict(version=VERSION, assets=[self.asset])])
         self.write(BASE + '.update-feed.json', self.feed)
         self.metadata = dict(package=dict(version=VERSION), artifacts={field: dict(path=str(file), **final.file_record(file))
             for field, file in [('appImage', app), ('zsync', zsync), ('updateFeed', self.directory / (BASE + '.update-feed.json'))]})
@@ -89,12 +103,34 @@ class FinalReviewChecks(unittest.TestCase):
         (self.directory / final.RECEIPT).write_text(final.canonical(record))
         return record
 
-    def test_positive_canonical_aggregate_covers_all_fourteen_files(self):
+    def test_positive_canonical_aggregate_covers_all_fifteen_files(self):
         record = self.receipt()
-        self.assertEqual(len(record['files']), 14)
+        self.assertEqual(len(record['files']), 15)
+        self.assertIn(BASE + '.icon.png', record['files'])
         self.assertEqual(record['applicationCommit'], COMMIT)
         self.assertEqual(record['reviewImageID'], self.container['reviewImageID'])
         self.assertRegex(final.verify_receipt(self.root, self.directory, VERSION), r'^[0-9a-f]{64}$')
+
+    def test_feed_icon_names_the_published_icon_asset(self):
+        self.receipt()
+        (self.directory / final.RECEIPT).unlink()
+        for field, bad, message in [('name', 'other.icon.png', 'icon asset bytes'), ('sha256', '0' * 64, 'icon asset bytes'),
+                                    ('url', 'https://example.invalid/' + BASE + '.icon.png', 'release asset beside'),
+                                    ('width', 256, 'size differs')]:
+            changed = copy.deepcopy(self.feed)
+            changed['package']['icon'][field] = bad
+            self.write(BASE + '.update-feed.json', changed)
+            with self.assertRaisesRegex(ValueError, message):
+                final.inventory(self.root, self.directory, VERSION)
+        changed = copy.deepcopy(self.feed)
+        del changed['package']['icon']
+        self.write(BASE + '.update-feed.json', changed)
+        with self.assertRaisesRegex(ValueError, 'package.icon missing'):
+            final.inventory(self.root, self.directory, VERSION)
+        self.write(BASE + '.update-feed.json', self.feed)
+        (self.directory / (BASE + '.icon.png')).write_bytes(b'not a png at all, but long enough')
+        with self.assertRaisesRegex(ValueError, 'icon asset bytes|not a PNG'):
+            final.inventory(self.root, self.directory, VERSION)
 
     def test_theme_sidecar_binds_the_exact_appimage_and_version(self):
         for field, bad in [('fileName', 'other.AppImage'), ('sha256', '0' * 64), ('sizeBytes', 1)]:
@@ -115,7 +151,7 @@ class FinalReviewChecks(unittest.TestCase):
             record = self.receipt()
             self.assertEqual(record['version'], '0.1.7')
             self.assertEqual(record['applicationCommit'], COMMIT)
-            self.assertEqual(len(record['files']), 14)
+            self.assertEqual(len(record['files']), 15)
             self.provenance['commit'] = 'b' * 40
             self.write(BASE + '.provenance.json', self.provenance)
             with self.assertRaisesRegex(ValueError, 'version/commit/clean-source'):

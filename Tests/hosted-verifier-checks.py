@@ -8,6 +8,7 @@ import json
 import os
 import re
 from pathlib import Path
+import struct
 import shutil
 import subprocess
 import sys
@@ -37,18 +38,29 @@ class HostedChecks(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.work = Path(self.temp.name)
 
-    def fixture(self, version, arch='x86_64'):
+    def fixture(self, version, arch='x86_64', icon=False):
         names, feed = verify.filenames(version, arch)
         staged = self.work / ('stage-' + version + '-' + arch)
         staged.mkdir()
+        icon_name = f'PerformanceDashboard-{version}-{arch}.icon.png'
+        if icon:
+            names = names | {icon_name}
         for name in names - {'SHA256SUMS'}:
             (staged / name).write_bytes(('synthetic ' + name).encode())
+        download = f'https://github.com/owner/project/releases/download/v{version}/'
         image = f'PerformanceDashboard-{version}-{arch}.AppImage'
         def payload(name):
-            return dict(name=name, sha256=verify.sha(staged / name), sizeBytes=(staged / name).stat().st_size)
+            entry = dict(name=name, sha256=verify.sha(staged / name), sizeBytes=(staged / name).stat().st_size)
+            return dict(entry, url=download + name) if icon else entry
         asset = dict(payload(image), backend='appimage',
             platform='linux-x64' if arch == 'x86_64' else 'linux-arm64', zsync=payload(image + '.zsync'))
-        (staged / feed).write_text(json.dumps(dict(package=dict(version=version), channel='stable', architecture=arch,
+        package = dict(version=version)
+        if icon:
+            (staged / icon_name).write_bytes(b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + b'IHDR'
+                                             + struct.pack('>IIBBBBB', 128, 128, 8, 6, 0, 0, 0) + b'\0\0\0\0')
+            package['icon'] = dict(name=icon_name, url=download + icon_name, sha256=verify.sha(staged / icon_name),
+                                   width=128, height=128)
+        (staged / feed).write_text(json.dumps(dict(package=package, channel='stable', architecture=arch,
             releases=[dict(version=version, tag='v' + version, assets=[asset])])))
         sums = ''.join(verify.sha(staged / n) + '  ' + n + '\n' for n in sorted(names - {'SHA256SUMS'}))
         (staged / 'SHA256SUMS').write_text(sums)
@@ -77,6 +89,35 @@ class HostedChecks(unittest.TestCase):
             result = verify.assets(args, record, feeds)
             self.assertEqual([call.args[0].name for call in signed.call_args_list], list(feeds.values()))
             return result
+
+    def test_feed_icon_is_a_reviewed_published_asset(self):
+        args, record, feed, staged, release, record_path = self.fixture('0.1.19', icon=True)
+        self.assertEqual(verify.inventory(record_path, '0.1.19'), (record, {'x86_64': feed}))
+        result = self.publish_checks(args, record, feed, staged, release)
+        self.assertIn('PerformanceDashboard-0.1.19-x86_64.icon.png', result['files'])
+        original = json.loads((staged / feed).read_text())
+        for field, bad in [('sha256', '0' * 64), ('url', 'https://example.invalid/icon.png'), ('width', 256)]:
+            changed = copy.deepcopy(original)
+            changed['package']['icon'][field] = bad
+            (staged / feed).write_text(json.dumps(changed))
+            self.rehash(staged, record, release)
+            with self.assertRaisesRegex(ValueError, 'package.icon'):
+                verify.local_assets(staged, record, '0.1.19', args.anchor)
+        changed = copy.deepcopy(original)
+        del changed['package']['icon']
+        (staged / feed).write_text(json.dumps(changed))
+        self.rehash(staged, record, release)
+        with self.assertRaisesRegex(ValueError, 'package.icon'):
+            verify.local_assets(staged, record, '0.1.19', args.anchor)
+
+    def test_feed_icon_without_a_reviewed_asset_refuses(self):
+        args, record, feed, staged, release, record_path = self.fixture('0.1.19', icon=True)
+        icon = 'PerformanceDashboard-0.1.19-x86_64.icon.png'
+        (staged / icon).unlink()
+        del record['files'][icon], record['sizes'][icon]
+        self.rehash(staged, record)
+        with self.assertRaisesRegex(ValueError, 'unreviewed asset'):
+            verify.local_assets(staged, record, '0.1.19', args.anchor)
 
     def test_versions_derive_every_asset_and_live_feed_lookup(self):
         for version in ('0.1.8', '0.1.9', '0.2.0'):

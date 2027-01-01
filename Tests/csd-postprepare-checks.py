@@ -158,8 +158,8 @@ class PostPrepareChecks(unittest.TestCase):
             (output / final.RECEIPT).write_text(final.canonical(receipt))
             self.assertRegex(final.verify_receipt(repo, output, '0.1.7'), '^[0-9a-f]{64}$')
         self.assertEqual(receipt['applicationCommit'], sources.COMMIT)
-        self.assertEqual(len(receipt['files']), 14)
-        self.assertEqual(len(list(output.iterdir())), 15)  # 14 files plus canonical receipt
+        self.assertEqual(len(receipt['files']), 15)  # the icon included
+        self.assertEqual(len(list(output.iterdir())), 16)  # 15 files plus canonical receipt
         self.assertIn('path: dist/ci/csd-review', (ROOT / '.github/workflows/csd-review.yml').read_text())
 
     def test_source_tools_are_installed_and_missing_dpkg_source_fails_before_acquisition(self):

@@ -27,6 +27,8 @@ jobs:
           python3 .github/scripts/check-version-literals.py
           python3 Tests/hosted-verifier-checks.py
           python3 Tests/vendored-updater-checks.py
+          python3 Tests/vendored-updater-guard-checks.py
+          python3 Tests/trace-portability-summary-checks.py
           PD_REQUIRE_PACKAGER=1 python3 Tests/vendored-updater-release-checks.py
           python3 Tests/release-assembly-checks.py
           python3 Tests/toolchain-fetch-checks.py
@@ -35,7 +37,7 @@ jobs:
       - name: Install packages
         run: |
           sudo apt-get -q update
-          sudo apt-get -q -y install clang lld cmake ninja-build pkg-config xvfb xdotool x11-apps \
+          sudo apt-get -q -y install clang lld cmake ninja-build pkg-config xvfb xdotool x11-apps x11-utils \
             libffi-dev libgnutls28-dev libxml2-dev libxslt1-dev libicu-dev zlib1g-dev \
             libcurl4-gnutls-dev libjpeg-dev libtiff-dev libpng-dev \
             libcairo2-dev libfreetype-dev libfontconfig-dev \
@@ -194,6 +196,8 @@ jobs:
             Tests/out/*.txt
             Tests/out/*.log
             Tests/out/gui-*
+            Tests/out/agent-work-frame/*/*.txt
+            Tests/out/agent-work-frame/*/*.log
           if-no-files-found: ignore
 
   # make check counts the libc e2e as a skip here (the runner has Ubuntu's

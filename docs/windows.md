@@ -41,6 +41,14 @@ and its outstanding acceptance gates are tracked in
   UAC-elevated helper), native PDB source lines, ARM64. DWARF source lines can be resolved when
   llvm-addr2line or addr2line is available on PATH; the packaged experience
   still needs validation.
+- **Known issues:**
+  - A rethrown Objective-C exception is not released by the end of its
+    handler under MSYS2 clang64's SEH exceptions: possibly a leak of one
+    exception per rethrow, found by
+    `GSPerformanceTests.testRethrownExceptionSurvives` (0 releases on CI,
+    where Linux has 1). The test still requires a live exception in the
+    outer handler and at most one release; the cause is not yet
+    investigated.
 
 ## Platform mapping and future options
 

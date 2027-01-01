@@ -216,14 +216,18 @@ fi
 if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
   echo "== Agent unwinding is not charged to the target as libunwind time"
   if python3 "$ROOT/Tests/agent-work-frame-checks.py" >"$OUT/agent-work-frame.log" 2>&1; then
-    pass "agent: $(sed -n 's/^libunwind self: //p' "$OUT/agent-work-frame.log")"
+    if grep -q '^skip - ' "$OUT/agent-work-frame.log"; then
+      skip "agent: $(sed -n 's/^skip - //p' "$OUT/agent-work-frame.log") ($(sed -n 's/^libunwind self: //p' "$OUT/agent-work-frame.log"))"
+    else
+      pass "agent: $(sed -n 's/^libunwind self: //p' "$OUT/agent-work-frame.log")"
+    fi
   else
     cat "$OUT/agent-work-frame.log"
     fail "agent: its own unwinding shows as libunwind under the target (see above)"
   fi
   echo "== Real calls are charged to the caller; the agent's own work is overhead"
   if python3 "$ROOT/Tests/real-call-checks.py" >"$OUT/real-call.log" 2>&1; then
-    pass "agent: $(sed -n 's/^allocations: //p' "$OUT/real-call.log"); $(sed -n 's/^file activity: //p' "$OUT/real-call.log")"
+    pass "agent: $(sed -n 's/^allocations: //p' "$OUT/real-call.log"); $(sed -n 's/^file activity: //p' "$OUT/real-call.log"); $(sed -n 's/^stripped agent: //p' "$OUT/real-call.log")"
   else
     cat "$OUT/real-call.log"
     fail "agent: real calls or agent work misattributed (see above)"
@@ -316,7 +320,7 @@ if [ "$(uname -s)" = Linux ]; then
   # suite with that pin.
   echo "== AppImage smoke socket path model"
   if python3 "$ROOT/Tests/smoke-socket-path-checks.py" >"$OUT/smoke-socket-path.log" 2>&1; then
-    pass "smoke socket path model: packager v0.1.12 TMPDIR, GNUstepSecure subdirectory, sun_path bytes"
+    pass "smoke socket path model: packager v0.1.29 TMPDIR, GNUstepSecure subdirectory, sun_path bytes"
   else
     cat "$OUT/smoke-socket-path.log"
     fail "smoke socket path model"

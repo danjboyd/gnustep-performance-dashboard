@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -28,7 +29,33 @@ EVIDENCE = {'container-inputs.json', 'theme-receipt.json', 'backend-closure.json
 def names(version):
     require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-review(?:\.[0-9]+)?)?', version), 'valid unsigned review or production version required')
     base = 'PerformanceDashboard-' + version + '-x86_64'
-    return {base + suffix for suffix in ('.AppImage', '.AppImage.zsync', '.provenance.json', '.update-feed.json', '.metadata.json', '.diagnostics.txt', '.themes.json')}
+    return {base + suffix for suffix in ('.AppImage', '.AppImage.zsync', '.provenance.json', '.update-feed.json', '.metadata.json', '.diagnostics.txt', '.themes.json', '.icon.png')}
+
+
+def png_size(file):
+    """Width and height from a PNG's IHDR, without decoding the image."""
+    with file.open('rb') as stream:
+        head = stream.read(24)
+    require(len(head) == 24 and head[:8] == b'\x89PNG\r\n\x1a\n' and head[12:16] == b'IHDR', 'icon is not a PNG file')
+    return struct.unpack('>II', head[16:24])
+
+
+def icon_binding(feed, icon, asset_url=None):
+    """The feed's package.icon must name this published icon: name, URL, bytes and size.
+
+    The packager writes the icon beside the AppImage and links it
+    from the feed, so the icon is a release asset like the AppImage itself.
+    """
+    entry = feed.get('package', {}).get('icon')
+    require(isinstance(entry, dict), 'feed package.icon missing')
+    require(entry.get('name') == icon.name and entry.get('sha256') == policy.sha(icon),
+            'feed package.icon does not name the icon asset bytes')
+    require([entry.get('width'), entry.get('height')] == list(png_size(icon)), 'feed package.icon size differs from the PNG')
+    if asset_url is not None:
+        require(isinstance(asset_url, str) and '/' in asset_url
+                and entry.get('url') == asset_url.rsplit('/', 1)[0] + '/' + icon.name,
+                'feed package.icon URL is not a release asset beside the AppImage')
+    return dict(name=icon.name, sha256=entry['sha256'], width=entry['width'], height=entry['height'])
 
 
 def exact_files(directory, expected):
@@ -162,6 +189,7 @@ def inventory(root, directory, version, with_receipt=False):
         require(entry['name'] == file.name and entry['sha256'] == policy.sha(file)
                 and entry['sizeBytes'] == file.stat().st_size, 'review feed bytes mismatch')
     require(not any(assets[0].get(key) for key in ('edSignature', 'versionSignature')), 'review asset unexpectedly signed')
+    icon_binding(feed, directory / (base + '.icon.png'), assets[0].get('url', ''))
     metadata = policy.load(directory / (base + '.metadata.json'))
     require(metadata['package']['version'] == version, 'packager metadata version mismatch')
     for field, file in [('appImage', app), ('zsync', directory / (base + '.AppImage.zsync')),

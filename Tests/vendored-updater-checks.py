@@ -22,7 +22,7 @@ class VendoredChecks(unittest.TestCase):
                 self.assertEqual(content.count(compatibility), 1)
                 content = content.replace(compatibility, b'')
                 extra = b' $(GP_EXTRA_OBJCFLAGS)'
-                expected_occurrences = {'GPUpdaterCore/Makefile': 3, 'GPUpdaterUI/Makefile': 1, 'gp-update-helper/Makefile': 2}
+                expected_occurrences = {'GPUpdaterCore/Makefile': 4, 'GPUpdaterUI/Makefile': 1, 'gp-update-helper/Makefile': 2}
                 self.assertEqual(content.count(extra), expected_occurrences[name])
                 content = content.replace(extra, b'')
                 makefiles += 1

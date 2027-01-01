@@ -14,36 +14,29 @@ pin in `packaging/release-inputs.json`), with these local build changes:
   pass reproducible source-prefix maps while keeping SDK flags and caller
   `OBJCFLAGS`. The parent passes its explicit `GNUSTEP_CONFIG` too.
 
-- Source: gnustep-packager v0.1.21
-  (`deb31fb9057ae2cb2794fde2492ad90c2b489a7a`) plus the two relaunch
-  commits that v0.1.21 does not have, `c51eb94` and
-  `c74947f18e1566a1a5a385f1c73bc4e9e40e4b62` (published on
-  danjboyd/gnustep-packager branch `fix/relaunch-argv`). They keep the
-  app's startup arguments across Linux AppImage updates.
-- How it was made: the copy from `c74947f` (whose `updater/objc` is
-  v0.1.20's plus the relaunch commits, since `updater/objc` is unchanged
-  from v0.1.10 to v0.1.20) had
-  `git diff v0.1.20 v0.1.21 -- updater/objc` applied. Four files applied
-  cleanly. In `gp-update-helper/Source/main.m` the relaunch-argument check
-  is kept and v0.1.21's per-run download folder replaces the old download
-  path.
-- The **whole** `objc/` source tree has been compared with `updater/objc` at
-  v0.1.21: after removing exactly `OBJCFLAGS += -DHAVE_MODE_T` and the
-  documented `$(GP_EXTRA_OBJCFLAGS)` recipe additions from each of the
-  three Makefiles, the only differences are the relaunch commits' changes,
-  the same set of lines as against v0.1.20 before this sync. There are no
-  deliberately omitted upstream changes. `VENDORED.sha256` records the full
-  file inventory and normalized content hashes of this copy.
-- API change: `GPUpdaterDownloadToFile()` now fails if the destination
-  already exists. Only gp-update-helper calls it, once per run, into a new
-  folder of its own, and a failed download is discarded.
-- `Tests/vendored-updater-checks.py` preserves that check after builds by
-  checking source files and ignoring generated objects/binaries. The five
-  files above (GPUpdater.h/.m, GPUpdaterDownload.h/.m and the helper's
-  main.m) are the only content changes since the previous vendored copy.
+- Source: gnustep-packager v0.1.31
+  (`306dd5d84ba2bdd2af6aa78368ccc2a219a941c2`), from the release tag, with
+  no other upstream commits. Its `updater/objc` is byte-identical to
+  v0.1.29's (`2c5f378`), which this copy was first taken from; v0.1.30 and
+  v0.1.31 change only the packager's own scripts. The relaunch commits this copy carried before
+  (`c51eb94`, `c74947f` on branch `fix/relaunch-argv`) are no longer
+  applied: the release has the same behavior in its own commits.
+- The **whole** `objc/` source tree equals `updater/objc` at v0.1.31 once
+  exactly `OBJCFLAGS += -DHAVE_MODE_T` and the documented
+  `$(GP_EXTRA_OBJCFLAGS)` recipe additions are removed from each of the three
+  Makefiles. `VENDORED.sha256` records the full file inventory and
+  normalized content hashes, `Tests/vendored-updater-checks.py` checks them
+  after builds (ignoring generated objects and binaries), and push CI's
+  `Tests/vendored-updater-release-checks.py` checks the copy against the
+  release itself and against the packager's newest release.
+- Changes since the previous copy (v0.1.21 plus the relaunch commits): the
+  Linux AppImage restart keeps the app's launch arguments; each window
+  installs only the update it prepared and always clears its saved
+  arguments; an update another running window has begun is left alone and
+  reported; downloads are hashed under non-ASCII paths and removed when
+  finished. `GPUpdaterCore` gains `GPUpdaterPrivateFile.m`.
 - Windows-specific files and Windows inputs/workflows were not edited.
   Shared updater behavior still needs separate Windows qualification.
-- Source preparation only: builds and runtime acceptance are pending.
 
 `Dashboard/GNUmakefile` builds GPUpdaterCore, GPUpdaterUI and
 gp-update-helper from this copy and puts the helper in the app bundle. A
@@ -57,16 +50,29 @@ git -C <gnustep-packager> archive <revision> updater/objc |
 # then re-apply the local build changes above and update the source commit here
 ```
 
-Until the relaunch commits are in a packager release, sync by applying the
-upstream `updater/objc` diff between releases to this copy instead, as above.
+Sync from a release tag, then update the release, its commit and
+`VENDORED.sha256` here.
 
-This sync adds the Linux startup argv capture API and validated argument replay.
-Dashboard calls it before its recording-argument/defaults initialization. Runtime
+The updater's Linux startup argv capture API and validated argument replay
+keep launch arguments across an AppImage restart. Dashboard calls it before
+its recording-argument/defaults initialization. Runtime
 checks cover capture, empty/malformed/oversized vectors, quoting and replacement.
 Windows relaunch argument behavior is unchanged and separately qualified.
 
-On Linux, relaunch arguments reside in the mode-0600 UI plan and apply script
-until replacement succeeds. The script removes itself and the UI plan before
-launching the replacement; failed or cancelled updates retain private state
-for the normal cleanup path. Capture failure warns without argument values
+On Linux, relaunch arguments reside in the mode-0600 UI plan and apply
+script, which the helper writes in that update's own folder beside its
+download. The restarted app clears that folder when it starts; failed or
+cancelled updates leave it for the same cleanup. Capture failure warns without argument values
 and leaves an empty relaunch vector while normal Dashboard startup continues.
+
+## Reviewed and deferred
+
+Packager releases after the vendored one that change `updater/objc`,
+reviewed and left for a later sync. The release check passes while each
+such release is listed here with exactly the files it changes (paths under
+`updater/objc`), and fails on any that is not.
+
+- v0.1.32 reviewed 2026-12-31: Windows argument and PATH handling; a clearer message when a prepared update is gone. No Linux behaviour change; adopted in v0.1.20.
+  Files: `GPUpdaterCore/Source/GPUpdaterApplyOutcome.m`, `gp-update-helper/Source/main.m`
+- v0.1.33 reviewed 2026-12-31: a clear error on Windows when the download folder's path is too long. No Linux behaviour change; adopted in v0.1.20.
+  Files: `gp-update-helper/Source/main.m`

@@ -26,7 +26,7 @@
       "command": "./scripts/package-build.sh"
     },
     "stage": {
-      "command": "./scripts/package-stage.sh dist/stage",
+      "command": "./scripts/package-stage.sh dist/stage && ./scripts/package-stage-notices.sh dist/stage",
       "outputRoot": "../dist/stage"
     }
   },
@@ -172,6 +172,7 @@
         "license": "LGPL-2.1-or-later",
         "source": "GSPerformance, libgsperf-agent, libgsperf and public headers",
         "homepage": "https://github.com/danjboyd/gnustep-performance-dashboard",
+        "libraries": ["libGSPerformance", "libgsperf", "libgsperf-agent", "libgsperf-display"],
         "stageRelativePath": "metadata/licenses/GSPerformance.txt"
       },
       {
@@ -179,6 +180,7 @@
         "license": "LGPL-2.1-or-later",
         "source": "Pinned shared-library source; see corresponding source archive",
         "homepage": "https://github.com/danjboyd/gnustep-trellis",
+        "libraries": ["libTrellis", "libTrellisEngine"],
         "stageRelativePath": "metadata/licenses/Trellis.txt"
       },
       {
@@ -186,6 +188,7 @@
         "license": "LGPL-2.1-or-later",
         "source": "runtime/lib/libgnustep-base.so.1.32",
         "homepage": "https://github.com/gnustep/libs-base",
+        "libraries": ["libgnustep-base"],
         "stageRelativePath": "metadata/licenses/GNUstep-base.txt"
       },
       {
@@ -193,6 +196,7 @@
         "license": "LGPL-2.1-or-later",
         "source": "runtime/lib/libgnustep-gui.so.0.32",
         "homepage": "https://github.com/gnustep/libs-gui",
+        "libraries": ["libgnustep-gui"],
         "stageRelativePath": "metadata/licenses/GNUstep-gui.txt"
       },
       {
@@ -215,13 +219,15 @@
         "license": "MIT",
         "source": "runtime/lib/libobjc.so.4.6",
         "homepage": "https://github.com/gnustep/libobjc2",
+        "libraries": ["libobjc"],
         "stageRelativePath": "metadata/licenses/libobjc2.txt"
       },
       {
         "name": "libdispatch",
         "license": "Apache-2.0",
-        "source": "runtime/lib/libdispatch.so",
+        "source": "runtime/lib/libdispatch.so and libBlocksRuntime.so (from the same source)",
         "homepage": "https://github.com/swiftlang/swift-corelibs-libdispatch",
+        "libraries": ["libdispatch", "libBlocksRuntime"],
         "stageRelativePath": "metadata/licenses/libdispatch.txt"
       },
       {

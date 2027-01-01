@@ -11,8 +11,9 @@ not carry them).
 | `libs-gui-COPYING.LIB` | gnustep/libs-gui `COPYING.LIB` (`7afdd32`) |
 | `libs-back-COPYING.LIB` | gnustep/libs-back `COPYING.LIB` (`250ebdf`; the same at the pinned `bf3b3ce`) |
 | `libobjc2-COPYING` | gnustep/libobjc2 `COPYING` (`07758fe`) |
-| `libdispatch-LICENSE` | swiftlang/swift-corelibs-libdispatch `LICENSE` (`9ccd785`) |
-| `GPL-3.0.txt` | the GNU GPL version 3, for the GNUstep tools (`defaults`, `gpbs`, `gdnc`, `make_services`) |
+| `libdispatch-LICENSE` | swiftlang/swift-corelibs-libdispatch `LICENSE` (`9ccd785`), for libdispatch and the libBlocksRuntime built from the same source |
+| `GPL-3.0.txt` | the GNU GPL version 3, for the GNUstep tools `defaults`, `gpbs` and `make_services` |
+| `GPL-2.0.txt` | the GNU GPL version 2, Debian 13 `base-files` `/usr/share/common-licenses/GPL-2`, for `gdnc` (GPL-2.0-or-later) |
 | `gnustep-packager-LICENSE` | danjboyd/gnustep-packager `LICENSE` (`34409b5`), for the vendored updater (GPUpdaterCore, GPUpdaterUI, gp-update-helper) |
 | `llvm-LICENSE.TXT` | `llvm/LICENSE.TXT` of llvm-project 19.1.7 (Apache-2.0 WITH LLVM-exception), for the bundled llvm-symbolizer |
 | `llvm-regex-COPYRIGHT` | `llvm/lib/Support/COPYRIGHT.regex` of llvm-project 19.1.7 (Henry Spencer's regex, in llvm-symbolizer) |
