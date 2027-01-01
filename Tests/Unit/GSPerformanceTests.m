@@ -3146,7 +3146,7 @@ tag_cases(uint64_t base)
    time, which depends on the order of equal times) and the analyses
    agree; the scratch is exactly the three bounded requests, none for
    fewer than two tags.  */
-- (void) testTagSortPreservesStableTimeOrderAndLegacyKeys
+- (void) checkTagSortStableTimeOrderWithMismatch: (BOOL)forceMismatch
 {
   uint64_t frames[] = { A_HELPER + 0x10, A_MAIN + 0x10 };
   void *(*saved)(void *, size_t) = GSPTraceGrowRealloc;
@@ -3169,90 +3169,118 @@ tag_cases(uint64_t base)
       NSString *path = [b writeBundleNamed: [NSString stringWithFormat: @"tag-sort-%lu",
                                              (unsigned long)c] instruments: nil];
       [_bundles addObject: path];
+      if (forceMismatch)
+        fprintf(stderr, "PD_TAG_SORT_PROBE bundle=%s\n", [path fileSystemRepresentation]);
 
       /* The old path: glibc's qsort with the old comparator.  */
       tag_case *old = malloc((n ? n : 1) * sizeof(tag_case));
-      memcpy(old, tags, n * sizeof(tag_case));
-      qsort(old, n, sizeof(tag_case), old_compare_tags);
-      /* An independent stable sort by time.  */
       tag_case *stable = malloc((n ? n : 1) * sizeof(tag_case));
-      for (NSUInteger i = 0; i < n; i++)
+      @try
         {
-          NSUInteger j = i;
-          while (j > 0 && stable[j - 1].time > tags[i].time)
-            {
-              stable[j] = stable[j - 1];
-              j--;
-            }
-          stable[j] = tags[i];
-        }
-      NSString *expected = tag_case_order(stable, n);
-      /* qsort does not promise stable ties. glibc's old path preserves them,
-         while the Windows CRT may reorder equal-time tags. The run merge
-         promises file order on ties on every platform, independently of CRT. */
-#if defined(__GLIBC__)
-      XCTAssertEqualObjects(tag_case_order(old, n), expected, @"case %lu", (unsigned long)c);
-#endif
-      for (NSUInteger i = 0; i < n; i++)
-        XCTAssertEqual(old[i].time, stable[i].time, @"legacy time key %lu", (unsigned long)i);
-
-      NSUInteger runs = n ? 1 : 0;
-      for (NSUInteger i = 1; i < n; i++)
-        if (tags[i].time < tags[i - 1].time)
-          runs++;
-      NSArray *analyses[2];
-      for (int wide = 0; wide < 2; wide++)
-        {
-          GSPTrace *t = nil;
-          tag_scratch_calls = 0;
-          tag_fail_at = 0;
-          memset(tag_scratch_sizes, 0, sizeof(tag_scratch_sizes));
-          GSPTraceSortWideIndices = wide;
-          GSPTraceGrowRealloc = tag_probe_realloc;
-          @try { t = [GSPTrace traceWithPath: path error: NULL]; }
-          @finally
-            {
-              GSPTraceGrowRealloc = saved;
-              GSPTraceSortWideIndices = NO;
-            }
-          GSPProcess *p = t.targetProcess;
-          XCTAssertEqual(p.tagEventCount, n, @"case %lu", (unsigned long)c);
-          XCTAssertEqualObjects(read_tag_order(p), expected, @"case %lu wide %d", (unsigned long)c, wide);
-          size_t w = wide ? sizeof(NSUInteger) : sizeof(uint32_t);
-          if (n < 2)
-            XCTAssertEqual(tag_scratch_calls, 0u, @"case %lu", (unsigned long)c);
-          else
-            {
-              XCTAssertEqual(tag_scratch_calls, 3u, @"case %lu", (unsigned long)c);
-              XCTAssertEqual(tag_scratch_sizes[0], n * w, @"case %lu wide %d", (unsigned long)c, wide);
-              XCTAssertEqual(tag_scratch_sizes[1], runs * 2 * w, @"case %lu wide %d", (unsigned long)c, wide);
-              XCTAssertEqual(tag_scratch_sizes[2], runs * w, @"case %lu wide %d", (unsigned long)c, wide);
-              size_t total = tag_scratch_sizes[0] + tag_scratch_sizes[1] + tag_scratch_sizes[2];
-              XCTAssertLessThanOrEqual(total, n * 4 * w, @"case %lu", (unsigned long)c);
-              if (!wide)
-                XCTAssertLessThan(total, n * sizeof(GSPTagEvent), @"case %lu", (unsigned long)c);
-            }
-          /* Class lookups at every tag time and just before it, for each
-             address, against the independent stable order.  */
+          memcpy(old, tags, n * sizeof(tag_case));
+          qsort(old, n, sizeof(tag_case), old_compare_tags);
+          /* An independent stable sort by time.  */
           for (NSUInteger i = 0; i < n; i++)
-            for (int before = 0; before < 2; before++)
-              {
-                uint64_t when = tags[i].time - before;
-                for (NSUInteger a = 0; a < n; a += 7)
+            {
+              NSUInteger j = i;
+              while (j > 0 && stable[j - 1].time > tags[i].time)
+                {
+                  stable[j] = stable[j - 1];
+                  j--;
+                }
+              stable[j] = tags[i];
+            }
+          NSString *expected = tag_case_order(stable, n);
+          /* qsort does not promise stable ties. glibc's old path preserves them,
+             while the Windows CRT may reorder equal-time tags. The run merge
+             promises file order on ties on every platform, independently of CRT. */
+#if defined(__GLIBC__)
+          XCTAssertEqualObjects(tag_case_order(old, n), expected, @"case %lu", (unsigned long)c);
+#endif
+          for (NSUInteger i = 0; i < n; i++)
+            XCTAssertEqual(old[i].time, stable[i].time, @"legacy time key %lu", (unsigned long)i);
+
+          if (forceMismatch && c == 0)
+            expected = [expected stringByAppendingString: @"deliberate tag-sort mismatch"];
+
+          NSUInteger runs = n ? 1 : 0;
+          for (NSUInteger i = 1; i < n; i++)
+            if (tags[i].time < tags[i - 1].time)
+              runs++;
+          NSArray *analyses[2];
+          for (int wide = 0; wide < 2; wide++)
+            {
+              GSPTrace *t = nil;
+              tag_scratch_calls = 0;
+              tag_fail_at = 0;
+              memset(tag_scratch_sizes, 0, sizeof(tag_scratch_sizes));
+              GSPTraceSortWideIndices = wide;
+              GSPTraceGrowRealloc = tag_probe_realloc;
+              @try { t = [GSPTrace traceWithPath: path error: NULL]; }
+              @finally
+                {
+                  GSPTraceGrowRealloc = saved;
+                  GSPTraceSortWideIndices = NO;
+                }
+              GSPProcess *p = t.targetProcess;
+              XCTAssertEqual(p.tagEventCount, n, @"case %lu", (unsigned long)c);
+              XCTAssertEqualObjects(read_tag_order(p), expected, @"case %lu wide %d", (unsigned long)c, wide);
+              size_t w = wide ? sizeof(NSUInteger) : sizeof(uint32_t);
+              if (n < 2)
+                XCTAssertEqual(tag_scratch_calls, 0u, @"case %lu", (unsigned long)c);
+              else
+                {
+                  XCTAssertEqual(tag_scratch_calls, 3u, @"case %lu", (unsigned long)c);
+                  XCTAssertEqual(tag_scratch_sizes[0], n * w, @"case %lu wide %d", (unsigned long)c, wide);
+                  XCTAssertEqual(tag_scratch_sizes[1], runs * 2 * w, @"case %lu wide %d", (unsigned long)c, wide);
+                  XCTAssertEqual(tag_scratch_sizes[2], runs * w, @"case %lu wide %d", (unsigned long)c, wide);
+                  size_t total = tag_scratch_sizes[0] + tag_scratch_sizes[1] + tag_scratch_sizes[2];
+                  XCTAssertLessThanOrEqual(total, n * 4 * w, @"case %lu", (unsigned long)c);
+                  if (!wide)
+                    XCTAssertLessThan(total, n * sizeof(GSPTagEvent), @"case %lu", (unsigned long)c);
+                }
+              /* Class lookups at every tag time and just before it, for each
+                 address, against the independent stable order.  */
+              for (NSUInteger i = 0; i < n; i++)
+                for (int before = 0; before < 2; before++)
                   {
-                    NSString *want = nil;
-                    for (NSUInteger j = 0; j < n; j++)
-                      if (stable[j].address == tags[a].address && stable[j].time <= when)
-                        want = [NSString stringWithFormat: @"Class%u", stable[j].cls - 100];
-                    XCTAssertEqualObjects([p classNameForAddress: tags[a].address before: when], want,
-                                          @"case %lu", (unsigned long)c);
+                    uint64_t when = tags[i].time - before;
+                    for (NSUInteger a = 0; a < n; a += 7)
+                      {
+                        NSString *want = nil;
+                        for (NSUInteger j = 0; j < n; j++)
+                          if (stable[j].address == tags[a].address && stable[j].time <= when)
+                            want = [NSString stringWithFormat: @"Class%u", stable[j].cls - 100];
+                        XCTAssertEqualObjects([p classNameForAddress: tags[a].address before: when], want,
+                                              @"case %lu", (unsigned long)c);
+                      }
                   }
-              }
-          analyses[wide] = canonical_analyses(t, p);
+              analyses[wide] = canonical_analyses(t, p);
+            }
+          XCTAssertEqualObjects(analyses[0], analyses[1], @"case %lu", (unsigned long)c);
         }
-      XCTAssertEqualObjects(analyses[0], analyses[1], @"case %lu", (unsigned long)c);
-      free(old);
-      free(stable);
+      @finally
+        {
+          free(old);
+          free(stable);
+          if (forceMismatch)
+            fprintf(stderr, "PD_TAG_SORT_PROBE buffers released\n");
+        }
+    }
+}
+
+- (void) testTagSortPreservesStableTimeOrderAndLegacyKeys
+{
+  BOOL previous = self.continueAfterFailure;
+  BOOL forceMismatch = getenv("PD_TEST_TAG_SORT_MISMATCH") != NULL;
+  self.continueAfterFailure = NO;
+  @try
+    { [self checkTagSortStableTimeOrderWithMismatch: forceMismatch]; }
+  @finally
+    {
+      self.continueAfterFailure = previous;
+      if (forceMismatch)
+        fprintf(stderr, "PD_TAG_SORT_PROBE continueAfterFailure restored=%d\n", previous);
     }
 }
 

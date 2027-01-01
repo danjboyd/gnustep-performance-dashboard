@@ -124,6 +124,21 @@ jobs:
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           sh Tests/run.sh
 
+      - name: Tag-sort fail-fast mismatch and teardown check
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          python3 Tests/tag-sort-failfast-checks.py --output Tests/out/tag-sort-failfast
+
+      - name: Keep tag-sort fail-fast evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tag-sort-failfast-linux
+          path: Tests/out/tag-sort-failfast
+          if-no-files-found: warn
+          retention-days: 3
+
       # The libc symbol table is keyed to Debian 13's libc6 2.41-12+deb13u6
       # (build e907bd20...); this runner has Ubuntu's glibc, so make check
       # counts that e2e as a skip.  Here the table is built and verified
@@ -412,6 +427,21 @@ jobs:
           export ADDITIONAL_CPPFLAGS=-DHAVE_MODE_T
           export PATH="$PWD/GSPerformance/obj:$PATH"
           make -C Tests/Unit check
+
+      - name: Tag-sort fail-fast mismatch and teardown check
+        run: |
+          . /clang64/share/GNUstep/Makefiles/GNUstep.sh
+          export PATH="$PWD/GSPerformance/obj:$PATH"
+          python Tests/tag-sort-failfast-checks.py --output Tests/out/tag-sort-failfast
+
+      - name: Keep tag-sort fail-fast evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tag-sort-failfast-windows
+          path: Tests/out/tag-sort-failfast
+          if-no-files-found: warn
+          retention-days: 3
 
       - name: Viewer checks on a trace recorded on Linux
         run: |
