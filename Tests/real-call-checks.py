@@ -131,7 +131,7 @@ for name in ('overhead-mix', 'io-mix'):
          '-o', str(fixtures[name])])
 
 
-def record(name, target, args, instruments, agent=None, interval=None):
+def record(name, target, args, instruments, agent=None, interval=None, legacy_control=False):
     trace = out / (name + '.gstrace')
     env = dict(os.environ)
     if agent:
@@ -145,6 +145,21 @@ def record(name, target, args, instruments, agent=None, interval=None):
                             capture_output=True, text=True, timeout=180)
     (out / (name + '.log')).write_text(result.stdout + result.stderr)
     assert result.returncode == 0, result.stderr
+    if legacy_control:
+        assert agent == control, 'legacy mode is only for the disabled-marker control'
+        # This negative control measures the pre-attribution reader's reliance
+        # on physical real-call markers. Capable readers deliberately retain
+        # unmarked calls rather than guessing from an available agent file.
+        # Clear only the capability in the disposable control trace; release
+        # recordings and their native portability checks stay untouched.
+        for stream in trace.glob('events-*.bin'):
+            data = bytearray(stream.read_bytes())
+            flags_offset = struct.calcsize('<8sIIIIQQI')
+            flags = struct.unpack_from('<I', data, flags_offset)[0]
+            assert flags & 128
+            struct.pack_into('<I', data, flags_offset, flags & ~128)
+            stream.write_bytes(data)
+        print('negative control: legacy stream without persisted sample attribution')
     if agent is None and len(instruments) > 1:
         run([sys.executable, str(ROOT / 'Tests/sample-attribution-checks.py'),
              '--gstrace', GSTRACE, '--trace', str(trace), '--require-overhead'])
@@ -293,7 +308,7 @@ for frames, weight in samples:
 direct = direct_marked + labelled + unlabelled
 shutil.rmtree(trace)
 trace, control_top = record('io-control', fixtures['io-mix'], ['2'], ['time-profiler', 'file-activity'],
-                            agent=control)
+                            agent=control, legacy_control=True)
 shutil.rmtree(trace)
 io_off, io_on, io_control = (share(t, 'io_loop') for t in (off_top, on_top, control_top))
 coverage = 100.0 * (direct_marked + labelled) / max(direct, 1)
