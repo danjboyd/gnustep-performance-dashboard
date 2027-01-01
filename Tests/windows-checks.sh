@@ -82,6 +82,20 @@ check "files: failed opens recorded as errors" "grep -E -q 'nonexistent/iofix +2
 check "files: call tree attributes I/O to write_file and read_file" "grep -q write_file '$OUT/io-tree.txt' && grep -q read_file '$OUT/io-tree.txt'"
 check "network: 5000 bytes sent and received over loopback" "grep -E -q '^127.0.0.1:[0-9]+ +1 +0 +0 Bytes +1 +4.88 KiB' '$OUT/io-net.txt' && grep -E -q '^127.0.0.1:[0-9]+ +1 +1 +4.88 KiB' '$OUT/io-net.txt'"
 
+# Native C writer: bookkeeping stays overhead after the agent DLL is absent.
+# This fixture uses MinGW's clock_gettime from winpthreads, like spin.c.
+clang -O2 -g -fno-omit-frame-pointer "$ROOT/Tests/fixtures/overhead-mix.c" \
+  -o "$OUT/overhead-mix.exe" -lpthread || exit 1
+rm -rf "$OUT/attribution.gstrace"
+if ! timeout 180 "$GSTRACE" record --instrument time-profiler --instrument allocations \
+  -o "$OUT/attribution.gstrace" --launch "$OUT/overhead-mix.exe" 4 400 \
+  >"$OUT/attribution-record.log" 2>&1; then
+  cat "$OUT/attribution-record.log"
+  exit 1
+fi
+check "persisted CPU overhead survives a missing recording DLL" \
+  "python '$ROOT/Tests/sample-attribution-checks.py' --gstrace '$GSTRACE' --trace '$OUT/attribution.gstrace' --require-overhead"
+
 # Objective-C: method names come from the runtime's method table
 if command -v gnustep-config >/dev/null 2>&1; then
   OBJCFLAGS=$(gnustep-config --objc-flags | sed 's/-MMD//; s/-MP//')
@@ -97,14 +111,6 @@ if command -v gnustep-config >/dev/null 2>&1; then
   check "Objective-C: -[Worker crunch:] is the top function" "first_row '$OUT/objc-top.txt' | grep -q 'Worker crunch:'"
   "$GSTRACE" report "$OUT/objc.gstrace" signposts >"$OUT/objc-sp.txt" 2>&1
   check "Objective-C: 5 Round signposts" "grep -E -q '^Round +PointsOfInterest +5 ' '$OUT/objc-sp.txt'"
-
-  # Native writer: bookkeeping stays overhead after the agent DLL is absent.
-  clang -O2 -g -fno-omit-frame-pointer "$ROOT/Tests/fixtures/overhead-mix.c" -o "$OUT/overhead-mix.exe"
-  timeout 180 "$GSTRACE" record --instrument time-profiler --instrument allocations \
-    -o "$OUT/attribution.gstrace" --launch "$OUT/overhead-mix.exe" 4 400 \
-    >"$OUT/attribution-record.log" 2>&1
-  python "$ROOT/Tests/sample-attribution-checks.py" --gstrace "$GSTRACE" \
-    --trace "$OUT/attribution.gstrace" --require-overhead
 
   # Allocations: CRT heap and Objective-C allocation hooks
   rm -rf "$OUT/objalloc.gstrace"
