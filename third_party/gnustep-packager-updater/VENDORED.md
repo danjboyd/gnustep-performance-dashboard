@@ -14,10 +14,10 @@ pin in `packaging/release-inputs.json`), with these local build changes:
   pass reproducible source-prefix maps while keeping SDK flags and caller
   `OBJCFLAGS`. The parent passes its explicit `GNUSTEP_CONFIG` too.
 
-- Source: gnustep-packager v0.1.35
-  (`11069cc4e5fc1ad05a54d5e9c066ff0b4bcabf22`), from the release tag, with
+- Source: gnustep-packager v0.1.36
+  (`df1aaca64910ba2290b4c7e18e790afaed27a484`), from the release tag, with
   no additional upstream commits.
-- The **whole** `objc/` source tree equals `updater/objc` at v0.1.35 once
+- The **whole** `objc/` source tree equals `updater/objc` at v0.1.36 once
   exactly `OBJCFLAGS += -DHAVE_MODE_T` and the documented
   `$(GP_EXTRA_OBJCFLAGS)` additions are removed from the three Makefiles.
   `VENDORED.sha256` records that complete upstream inventory and normalized
@@ -30,7 +30,9 @@ pin in `packaging/release-inputs.json`), with these local build changes:
   Install-stage errors now say "Update Not Installed", while check errors
   retain "Update Check Failed"; Windows long-download-path errors use
   backslashes consistently. These are upstream changes, not local updater
-  behavior patches.
+  behavior patches. Failed installs now restart the installed app. Policy
+  refusal is remembered per version for automatic checks; manual checks still
+  offer that version with the reason.
 - Windows-specific files and Windows inputs/workflows were not edited.
   Shared updater behavior still needs separate Windows qualification.
 
@@ -63,9 +65,9 @@ and leaves an empty relaunch vector while normal Dashboard startup continues.
 
 ## Reviewed and deferred
 
-None. This copy includes all released updater changes through v0.1.35.
+None. This copy includes all released updater changes through v0.1.36.
 The release check fails on integration refs if a later release changes the
 updater without being adopted or explicitly reviewed and deferred. Ordinary
 work-branch pushes warn about freshness; tag/revision, inventory and normalized
-source integrity remain fatal in required CI on every ref. A warning is not a
+source integrity remain fatal on every ref. A warning is not a
 review or deferral. See [the guard policy](../../docs/release.md#vendored-updater-guard-policy).
