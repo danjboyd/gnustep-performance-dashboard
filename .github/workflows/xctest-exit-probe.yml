@@ -1,0 +1,70 @@
+name: Throwaway Windows xctest exit diagnosis
+on:
+  push:
+    branches: [work/xctest-exit-probe]
+permissions:
+  contents: read
+concurrency:
+  group: xctest-exit-probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  diagnose:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            make git
+            mingw-w64-clang-x86_64-python
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-gdb
+            mingw-w64-clang-x86_64-libobjc2
+            mingw-w64-clang-x86_64-libdispatch
+            mingw-w64-clang-x86_64-gnustep-make
+            mingw-w64-clang-x86_64-gnustep-base
+            mingw-w64-clang-x86_64-gnustep-gui
+            mingw-w64-clang-x86_64-gnustep-back
+      - name: Build pinned original and diagnostic-marked runners
+        run: |
+          set -e
+          . /clang64/share/GNUstep/Makefiles/GNUstep.sh
+          export ADDITIONAL_CPPFLAGS=-DHAVE_MODE_T
+          export ADDITIONAL_OBJCFLAGS="-g -O0"
+          sed -i 's/BLOCK_SCOPE GSScheduledBlock _block;/GSScheduledBlock _block;/' /clang64/include/Foundation/NSBackgroundActivityScheduler.h
+          . docs/ci-source-pins.env
+          git clone -q --depth 1 --branch "$XCTEST_TAG" https://github.com/danjboyd/tools-xctest.git "$RUNNER_TEMP/tools-xctest"
+          test "$(git -C "$RUNNER_TEMP/tools-xctest" rev-parse HEAD)" = 8ff9317d54e6bee57dc266cd9ba288c426790b40
+          make -C "$RUNNER_TEMP/tools-xctest"
+          make -C "$RUNNER_TEMP/tools-xctest" install
+          cp "$RUNNER_TEMP/tools-xctest/obj/xctest.exe" "$RUNNER_TEMP/tools-xctest/obj/xctest-original.exe"
+          python Tests/diagnostics/instrument-xctest-exit.py "$RUNNER_TEMP/tools-xctest"
+          make -C "$RUNNER_TEMP/tools-xctest"
+          cp "$RUNNER_TEMP/tools-xctest/obj/xctest.exe" "$RUNNER_TEMP/tools-xctest/obj/xctest-instrumented.exe"
+      - name: Build minimal and full fixture bundles
+        run: |
+          set -e
+          . /clang64/share/GNUstep/Makefiles/GNUstep.sh
+          export ADDITIONAL_CPPFLAGS=-DHAVE_MODE_T
+          make
+          make -C Tests/Unit
+          make -C Tests/diagnostics/ExitProbe
+      - name: Bounded failures and owned-process diagnostics
+        run: |
+          set -e
+          . /clang64/share/GNUstep/Makefiles/GNUstep.sh
+          python Tests/diagnostics/xctest-exit-probe.py --source "$RUNNER_TEMP/tools-xctest" --root "$PWD"
+      - name: Keep diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-xctest-exit-diagnosis
+          path: Tests/out/xctest-exit-probe
+          if-no-files-found: warn
+          retention-days: 3
