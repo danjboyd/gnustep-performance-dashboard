@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The Time Profiler's summary no longer speaks of "missed timer ticks",
+  which read like lost data: it gives how far apart the samples are and
+  the timer intervals they carry, as in "2.13 s of CPU time in 508
+  samples (one per 4.20 ms, weighted by the 2135 timer intervals of
+  1.00 ms they carry)". The kernel checks a thread's CPU timer on its
+  scheduler tick (every 4 ms at 250 Hz), so a 1 ms timer delivers
+  several intervals per signal; each sample is weighted by them, and
+  nothing is lost. `gstrace info`'s CPU sample line says the same.
+
 - Allocation events take a third less memory: each is 32 bytes instead
   of 48, with a realloc's source address in a small side table (few
   events have one). On a 2.6 GB trace the process's peak RSS falls from

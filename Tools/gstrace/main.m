@@ -1047,16 +1047,15 @@ cmd_info(NSArray *args)
           out([NSString stringWithFormat: @"  blocked wall: %@ full stacks; %@ partial leaves (caller stacks unavailable)\n",
             GSPFormatDuration(full / 1e9), GSPFormatDuration(partial / 1e9)]);
         }
-      /* A CPU sample's weight also counts the timer ticks that expired
-         before it was taken, so the CPU time can exceed one interval per
-         sample; name those ticks rather than calling them samples. */
+      /* A CPU sample's weight counts every timer interval its signal
+         delivered (several when the kernel checks the timer on a slower
+         tick), so the CPU time can exceed one interval per sample; say
+         how far apart the samples are and what they carry.  */
+      double cpuSeconds = cpu * (p.sampleIntervalMicroseconds ?: 1000) / 1e6;
+      NSString *weighting = GSPFormatCPUSampleWeighting(cpuSeconds, cpu, cpuSamples);
       out([NSString stringWithFormat: @"  CPU samples: %llu (%@ CPU%@)  wall samples: %llu  dropped: %llu\n",
-           (unsigned long long)cpuSamples,
-           GSPFormatDuration(cpu * (p.sampleIntervalMicroseconds ?: 1000) / 1e6),
-           cpu > cpuSamples
-             ? [NSString stringWithFormat: @", which also counts %llu missed timer %@",
-                (unsigned long long)(cpu - cpuSamples), cpu - cpuSamples == 1 ? @"tick" : @"ticks"]
-             : @"",
+           (unsigned long long)cpuSamples, GSPFormatDuration(cpuSeconds),
+           weighting ? [@"; " stringByAppendingString: weighting] : @"",
            (unsigned long long)wall, (unsigned long long)p.droppedSamples]);
       out([NSString stringWithFormat: @"  allocation events: %lu  class tags: %lu  refcount events: %lu\n",
            (unsigned long)p.allocationEventCount, (unsigned long)p.tagEventCount,

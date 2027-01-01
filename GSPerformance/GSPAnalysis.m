@@ -28,11 +28,22 @@ GSPFormatCPUSampleSummary(double cpuSeconds, uint64_t weightTicks, uint64_t samp
   NSString *summary = [NSString stringWithFormat: @"%@ of CPU time in %llu %@",
     GSPFormatDuration(cpuSeconds), (unsigned long long)samples,
     samples == 1 ? @"sample" : @"samples"];
-  if (weightTicks <= samples)
-    return summary;
-  uint64_t missed = weightTicks - samples;
-  return [NSString stringWithFormat: @"%@, which also count %llu missed timer %@",
-    summary, (unsigned long long)missed, missed == 1 ? @"tick" : @"ticks"];
+  NSString *weighting = GSPFormatCPUSampleWeighting(cpuSeconds, weightTicks, samples);
+  return weighting ? [NSString stringWithFormat: @"%@ (%@)", summary, weighting] : summary;
+}
+
+NSString *
+GSPFormatCPUSampleWeighting(double cpuSeconds, uint64_t weightTicks, uint64_t samples)
+{
+  if (samples == 0 || weightTicks <= samples)
+    return nil;
+  /* Rounded to the nanosecond: 2135 ticks * 1000 us / 1e6 / 2135 is a
+     hair under 1 ms and would print as "1000.00 us".  */
+  double interval = round(cpuSeconds / weightTicks * 1e9) / 1e9;
+  double spacing = round(cpuSeconds / samples * 1e9) / 1e9;
+  return [NSString stringWithFormat: @"one per %@, weighted by the %llu timer intervals of %@ %@",
+    GSPFormatDuration(spacing), (unsigned long long)weightTicks,
+    GSPFormatDuration(interval), samples == 1 ? @"it carries" : @"they carry"];
 }
 
 /* ------------------------------------------------------------------ */

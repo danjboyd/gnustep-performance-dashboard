@@ -3788,14 +3788,23 @@ limited_map_calloc(size_t count, size_t size)
   XCTAssertEqual(a.peakLiveBytes, (uint64_t)5000 * 32);
 }
 
-- (void) testCPUSampleSummaryNamesMissedTimerTicks
+- (void) testCPUSampleSummaryGivesSpacingAndIntervals
 {
   XCTAssertEqualObjects(GSPFormatCPUSampleSummary(0.131, 131, 131),
                         @"131.00 ms of CPU time in 131 samples");
+  XCTAssertNil(GSPFormatCPUSampleWeighting(0.131, 131, 131));
+  /* 1 ms timer, signals on a ~4 ms tick: the spacing and the intervals,
+     not "missed" ticks (nothing is lost).  */
   XCTAssertEqualObjects(GSPFormatCPUSampleSummary(0.485, 485, 131),
-                        @"485.00 ms of CPU time in 131 samples, which also count 354 missed timer ticks");
+                        @"485.00 ms of CPU time in 131 samples (one per 3.70 ms, "
+                        @"weighted by the 485 timer intervals of 1.00 ms they carry)");
   XCTAssertEqualObjects(GSPFormatCPUSampleSummary(0.002, 2, 1),
-                        @"2.00 ms of CPU time in 1 sample, which also count 1 missed timer tick");
+                        @"2.00 ms of CPU time in 1 sample (one per 2.00 ms, "
+                        @"weighted by the 2 timer intervals of 1.00 ms it carries)");
+  /* gstrace's own arithmetic (ticks * interval us / 1e6) lands a hair
+     under 1 ms per tick; it still reads 1.00 ms.  */
+  XCTAssertEqualObjects(GSPFormatCPUSampleWeighting(2135 * 1000 / 1e6, 2135, 508),
+                        @"one per 4.20 ms, weighted by the 2135 timer intervals of 1.00 ms they carry");
   /* Charged-to-caller or pruned trees can weigh less than their count. */
   XCTAssertEqualObjects(GSPFormatCPUSampleSummary(0.0, 0, 3),
                         @"0.00 µs of CPU time in 3 samples");

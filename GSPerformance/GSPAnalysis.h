@@ -360,13 +360,19 @@ NSArray *GSPZombieHistory(GSPProcess *process, GSPZombieEvent *zombie);
 NSString *GSPFormatDuration(double seconds);
 
 /* A CPU call tree's summary: its CPU time and how many samples it holds.
-   A timer signal that arrives late carries the ticks it missed as extra
-   weight, so a busy thread's samples can weigh several ticks each; when
-   weightTicks exceeds samples the summary says how many ticks were missed,
-   so that "485 ms in 131 samples" at 1 ms per tick does not read as a
-   contradiction.  */
+   The kernel checks a thread's CPU-time timer on its scheduler tick (every
+   4 ms at 250 Hz), so a 1 ms timer usually delivers several intervals in
+   one signal; the sample carries them all as its weight.  Nothing is lost,
+   but samples are further apart than the interval, so when weightTicks
+   exceeds samples the summary gives the spacing and the intervals:
+   "485.00 ms of CPU time in 131 samples (one per 3.70 ms, weighted by the
+   485 timer intervals of 1.00 ms they carry)".  */
 NSString *GSPFormatCPUSampleSummary(double cpuSeconds, uint64_t weightTicks,
                                     uint64_t samples);
+/* The parenthesised part of that summary, or nil when each sample is one
+   interval (gstrace info uses it too).  */
+NSString *GSPFormatCPUSampleWeighting(double cpuSeconds, uint64_t weightTicks,
+                                      uint64_t samples);
 
 /* GNUstep base display-method measurements, not isolated drawRect timing.
    Only complete intervals fully inside [start,end) are summarized. Latencies
