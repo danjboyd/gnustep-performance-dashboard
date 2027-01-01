@@ -19,7 +19,7 @@ static unsigned releasedStops;
 typedef void (*Action)(void);
 static void __attribute__((noinline)) stop(void)
 {
-  PDProbeStop *exception = [PDProbeStop exceptionWithName: @"PDProbeStop" reason: @"illustration" userInfo: nil];
+  NSException *exception = [PDProbeStop exceptionWithName: @"PDProbeStop" reason: @"illustration" userInfo: nil];
   [exception raise];
 }
 static void __attribute__((noinline)) raiseAgain(void)

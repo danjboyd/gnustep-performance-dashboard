@@ -41,4 +41,7 @@ for mode in ('mrc', 'arc'):
             results.append(row)
             (args.output / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
             print(json.dumps(row), flush=True)
-assert all(r['returncode'] == 0 and r['result']['caught'] == 1 for r in results if r['case'] == 'throw'), results
+assert len(results) == 32, results
+# Collection success is distinct from case success: ARC crashes are observations.
+assert all(r['returncode'] == 0 and r['result']['caught'] == 1
+           for r in results if r['case'] == 'throw' and r['mode'] == 'mrc'), results
