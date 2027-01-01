@@ -373,9 +373,8 @@ CI writes `Tests/out/vendored-updater-release.json` and retains it in the
 `packager-upstream-checks` artifact, including failed checks. It records the
 context, effective policy, pinned tag/revision, newest release/revision, separate
 integrity and freshness results, and the unreviewed-change diagnostic. Integrity
-can fail even when freshness is only a warning. The default optional offline
-check still reports unavailable when upstream cannot be fetched; required CI
-uses `PD_REQUIRE_PACKAGER=1`, so an unavailable source is fatal on every ref.
+can fail even when freshness is only a warning. An unavailable upstream is fatal on every ref because integrity could not be
+verified. For offline checks, pass an available local clone with `--packager`.
 
 ## Updates
 

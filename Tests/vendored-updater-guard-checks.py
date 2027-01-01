@@ -186,6 +186,20 @@ class Guard(unittest.TestCase):
         self.assertEqual(receipt['freshness']['status'], 'warn')
         self.assertIn('beyond the documented Makefile changes', output)
 
+    def test_unavailable_source_is_fatal_even_on_work_push_without_require_environment(self):
+        root, vendor = self.consumer_with_newer_release()
+        output = io.StringIO()
+        receipt = root / 'unavailable.json'
+        with mock.patch.object(release_checks, 'ROOT', root), \
+             mock.patch.object(release_checks, 'VENDOR', vendor), \
+             mock.patch.dict(os.environ, {'GITHUB_EVENT_NAME': 'push',
+                 'GITHUB_REF': 'refs/heads/work/probe', 'GITHUB_BASE_REF': '',
+                 'PD_REQUIRE_PACKAGER': '0'}), contextlib.redirect_stdout(output):
+            code = release_checks.main(['--packager', str(root / 'missing.git'), '--receipt', str(receipt)])
+        self.assertEqual(code, 1, output.getvalue())
+        self.assertEqual(json.loads(receipt.read_text())['integrity']['status'], 'fail')
+        self.assertNotIn('skip -', output.getvalue())
+
     def test_wrong_recorded_revision_is_fatal_on_work_push(self):
         root, vendor = self.consumer_with_newer_release()
         newer = subprocess.check_output(['git', '-C', str(self.repo), 'rev-parse', 'v0.1.2'], text=True).strip()

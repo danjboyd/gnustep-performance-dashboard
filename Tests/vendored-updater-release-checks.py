@@ -16,17 +16,17 @@ the release from gnustep-packager itself and requires:
 - with the documented local Makefile changes removed, the vendored copy
   equals the release's updater/objc, file for file.
 
-Pinned tag/revision, inventory and normalized source integrity stay fatal in
-required CI on every ref. New-release freshness is a warning only for an
+Pinned tag/revision, inventory and normalized source integrity stay fatal on
+every ref. New-release freshness is a warning only for an
 unambiguous push to refs/heads/work/*. Main, feature/*, release/*, tags, all
 PRs (including integration targets), local/manual runs and unknown contexts
 remain strict. Warnings never count as review or deferral.
 
 Usage: vendored-updater-release-checks.py [--packager GIT_DIR_OR_URL]
        [--receipt PATH] [--require-fresh]
-The default clones the public repository into a temporary directory. When
-it cannot be reached (offline), the check skips with a message and exit 0;
-set PD_REQUIRE_PACKAGER=1 to make that a failure (push CI does).
+The default clones the public repository into a temporary directory. If it
+cannot be reached, integrity cannot be verified and the check fails on every
+ref. Use --packager with an available local clone for offline verification.
 """
 import argparse
 import json
@@ -159,11 +159,10 @@ def main(argv=None):
                                capture_output=True, text=True)
         if clone.returncode:
             message = 'cannot clone %s: %s' % (args.packager, clone.stderr.strip().splitlines()[-1:])
-            required = os.environ.get('PD_REQUIRE_PACKAGER') == '1'
-            receipt['integrity'] = {'status': 'fail' if required else 'unavailable', 'failures': [message]}
+            receipt['integrity'] = {'status': 'fail', 'failures': [message]}
             write_receipt(args.receipt, receipt)
-            print(('FAIL - ' if required else 'skip - ') + message)
-            return 1 if required else 0
+            print('FAIL - ' + message)
+            return 1
         releases = [t for t in git(repo, 'tag', '-l', 'v*').split() if re.fullmatch(r'v\d+\.\d+\.\d+', t)]
         newest = max(releases, key=version, default=None)
         newer, deferred = newer_release_check(repo, tag, releases, reviewed_releases((VENDOR/'VENDORED.md').read_text()))
