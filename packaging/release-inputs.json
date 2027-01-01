@@ -11,10 +11,10 @@
     "revision": "b74231f84bc139a50ad50459acfaed10a07a4642"
   },
   "gnustep-packager": {
-    "comment": "Packager v0.1.35, pinned by tag and full source revision; the updater source is synchronized to the same release.",
+    "comment": "Packager v0.1.36, pinned by tag and full source revision; the updater source is synchronized to the same release.",
     "url": "https://github.com/danjboyd/gnustep-packager.git",
-    "tag": "v0.1.35",
-    "revision": "11069cc4e5fc1ad05a54d5e9c066ff0b4bcabf22"
+    "tag": "v0.1.36",
+    "revision": "df1aaca64910ba2290b4c7e18e790afaed27a484"
   },
   "appimagetool": {
     "comment": "gnustep-packager's default is appimagetool's moving continuous build; 0.1.3 was made with build 295 (8c8c91f). Release 1.9.1 is build 296 from the same commit. scripts/fetch-appimagetool.sh installs it where the packager looks, and the packager takes the AppImage runtime from it.",
