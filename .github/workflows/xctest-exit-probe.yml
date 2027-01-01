@@ -59,6 +59,12 @@ jobs:
         run: |
           set -e
           . /clang64/share/GNUstep/Makefiles/GNUstep.sh
+          mkdir -p Tests/out/xctest-exit-probe
+          { type -a xctest; command -v xctest; where.exe xctest; } > Tests/out/xctest-exit-probe/launcher-inventory.txt 2>&1
+          launcher=$(command -v xctest)
+          if [ "${launcher##*.}" = bat ] || [ "${launcher##*.}" = cmd ]; then
+            cat "$launcher" > Tests/out/xctest-exit-probe/installed-launcher.txt
+          fi
           python Tests/diagnostics/xctest-exit-probe.py --source "$RUNNER_TEMP/tools-xctest" --root "$PWD"
       - name: Keep diagnostic evidence
         if: always()
