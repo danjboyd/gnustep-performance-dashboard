@@ -125,6 +125,24 @@ jobs:
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           sh Tests/run.sh
 
+      - name: Linux comparison of bulk xctest failure cleanup
+        if: github.ref == 'refs/heads/work/xctest-exit-probe'
+        run: |
+          set -e
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          make -C Tests/diagnostics/ExitProbe
+          xvfb-run -a python3 Tests/diagnostics/xctest-exit-linux.py --output Tests/out/xctest-exit-linux
+
+      - name: Keep Linux xctest cleanup diagnosis
+        if: always() && github.ref == 'refs/heads/work/xctest-exit-probe'
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-xctest-exit-diagnosis
+          path: Tests/out/xctest-exit-linux
+          if-no-files-found: warn
+          retention-days: 3
+
       # The libc symbol table is keyed to Debian 13's libc6 2.41-12+deb13u6
       # (build e907bd20...); this runner has Ubuntu's glibc, so make check
       # counts that e2e as a skip.  Here the table is built and verified
