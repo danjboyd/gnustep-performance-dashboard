@@ -5203,6 +5203,23 @@ elf_symbol_value(NSString *path, const char *want)
     }
 }
 
+- (void) testLeafCallerFoldingPreservesPersistedOverhead
+{
+  TraceBuilder *b = named_builder();
+  [b sampleAttributionStream];
+  [b leafCallerStream];
+  const uint64_t frames[] = { A_HELPER + 0x10, A_HELPER + 0x20, A_MAIN + 0x10 };
+  [b sampleAt: b.start + MS tid: 4242 kind: GSP_SAMPLE_CPU weight: 1
+         flags: GSP_FRAMES_LR_CALLER | GSP_FRAMES_RECORDING_OVERHEAD frames: frames count: 3];
+  [b end: b.start + 2 * MS];
+  GSPProcess *p = [self traceFrom: b name: @"folded-persisted-overhead" instruments: nil].targetProcess;
+  XCTAssertEqual(p.foldedLeafCallerSampleCount, (NSUInteger)1);
+  NSUInteger n = 0;
+  [p.stacks framesForStack: p.samples[0].stack count: &n];
+  XCTAssertEqual(n, (NSUInteger)2);
+  XCTAssertNil([p.symbolicator symbolsForStack: p.samples[0].stack]);
+}
+
 - (void) testPersistedRealCallKeepsLibraryLeafWithoutAgentSymbols
 {
   TraceBuilder *b = named_builder();
