@@ -6,9 +6,11 @@
   portable when the recording agent file is unavailable. Preserve real calls,
   unmarked legacy traces and identical wall/event stacks.
 
-- The packaging driver and bundled updater move to gnustep-packager v0.1.34.
+- The packaging driver and bundled updater move to gnustep-packager v0.1.35.
   This adopts its Windows helper argument/path fixes and handles an update
-  asset whose optional kind is absent without losing the update plan.
+  asset whose optional kind is absent without losing the update plan. Install
+  errors say "Update Not Installed", and Windows download-path errors use
+  consistent backslashes.
 
 - `gstrace report hangs` breaks each hang down by all of its main-thread
   samples: the top functions (`--limit`, default 5) by self time and by
