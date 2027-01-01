@@ -29,8 +29,11 @@ static NSString * const GPUpdaterHelperStatusManualActionRequired = @"manualActi
 - (void)_runUpdateAvailableAlert:(NSDictionary *)info;
 - (void)_presentUpToDateDialog;
 - (void)_runUpToDateAlert:(id)unused;
-- (void)_presentError:(NSError *)error;
-- (void)_runErrorAlert:(NSError *)error;
+- (void)_presentCheckError:(NSError *)error;
+- (void)_runCheckErrorAlert:(NSError *)error;
+- (void)_presentInstallError:(NSError *)error;
+- (void)_runInstallErrorAlert:(NSError *)error;
+- (void)_runAlertWithTitle:(NSString *)title message:(NSString *)message;
 - (void)_runRestartToFinishAlert:(id)unused;
 - (void)_runManualUpdateAlert:(NSDictionary *)info;
 - (void)_presentPreviousInstallOutcome;
@@ -228,7 +231,7 @@ static NSDictionary *GPUpdaterUILoadJSONObject(NSString *path) {
   BOOL manualCheck = _manualCheckInProgress;
   _manualCheckInProgress = NO;
   if (manualCheck) {
-    [self _presentError:error];
+    [self _presentCheckError:error];
   }
 }
 
@@ -316,7 +319,9 @@ static NSDictionary *GPUpdaterUILoadJSONObject(NSString *path) {
   GPUpdateAsset *asset = [result asset];
   NSMutableDictionary *assetDictionary = [NSMutableDictionary dictionary];
   [assetDictionary setObject:[asset backend] forKey:@"backend"];
-  [assetDictionary setObject:[asset kind] forKey:@"kind"];
+  if ([asset kind] != nil) {
+    [assetDictionary setObject:[asset kind] forKey:@"kind"];
+  }
   [assetDictionary setObject:[asset name] forKey:@"name"];
   [assetDictionary setObject:[[asset URL] absoluteString] forKey:@"url"];
   [assetDictionary setObject:[NSNumber numberWithUnsignedLongLong:[asset sizeBytes]] forKey:@"sizeBytes"];
@@ -490,14 +495,28 @@ static NSDictionary *GPUpdaterUILoadJSONObject(NSString *path) {
   [alert runModal];
 }
 
-- (void)_presentError:(NSError *)error {
-  [self _presentAlertDeferred:@selector(_runErrorAlert:) withObject:error];
+- (void)_presentCheckError:(NSError *)error {
+  [self _presentAlertDeferred:@selector(_runCheckErrorAlert:) withObject:error];
 }
 
-- (void)_runErrorAlert:(NSError *)error {
-  NSString *message = error != nil ? [error localizedDescription] : @"The update check failed.";
+- (void)_runCheckErrorAlert:(NSError *)error {
+  [self _runAlertWithTitle:@"Update Check Failed"
+                   message:(error != nil ? [error localizedDescription] : @"The update check failed.")];
+}
+
+// For everything after Install Update: the check itself has succeeded.
+- (void)_presentInstallError:(NSError *)error {
+  [self _presentAlertDeferred:@selector(_runInstallErrorAlert:) withObject:error];
+}
+
+- (void)_runInstallErrorAlert:(NSError *)error {
+  [self _runAlertWithTitle:@"Update Not Installed"
+                   message:(error != nil ? [error localizedDescription] : @"The update could not be installed.")];
+}
+
+- (void)_runAlertWithTitle:(NSString *)title message:(NSString *)message {
   NSAlert *alert = [[[NSAlert alloc] init] autorelease];
-  [alert setMessageText:@"Update Check Failed"];
+  [alert setMessageText:title];
   [alert setInformativeText:message];
   [alert addButtonWithTitle:@"OK"];
   [alert runModal];
@@ -522,7 +541,7 @@ static NSDictionary *GPUpdaterUILoadJSONObject(NSString *path) {
     NSError *error = [NSError errorWithDomain:@"GPUpdaterUIErrorDomain"
                                          code:1
                                      userInfo:[NSDictionary dictionaryWithObject:@"gp-update-helper was not found near the app bundle. Set GPStandardUpdaterController.helperPath or implement the delegate helper-path override." forKey:NSLocalizedDescriptionKey]];
-    [self _presentError:error];
+    [self _presentInstallError:error];
     return;
   }
 
@@ -532,7 +551,7 @@ static NSDictionary *GPUpdaterUILoadJSONObject(NSString *path) {
     NSError *error = [NSError errorWithDomain:@"GPUpdaterUIErrorDomain"
                                          code:5
                                      userInfo:[NSDictionary dictionaryWithObject:@"There is no private folder to download the update to." forKey:NSLocalizedDescriptionKey]];
-    [self _presentError:error];
+    [self _presentInstallError:error];
     return;
   }
   [[NSFileManager defaultManager] createDirectoryAtPath:stateRoot withIntermediateDirectories:YES attributes:nil error:NULL];
@@ -544,7 +563,7 @@ static NSDictionary *GPUpdaterUILoadJSONObject(NSString *path) {
     NSError *error = planError != nil ? planError : [NSError errorWithDomain:@"GPUpdaterUIErrorDomain"
                                          code:2
                                      userInfo:[NSDictionary dictionaryWithObject:@"The helper plan could not be written to disk." forKey:NSLocalizedDescriptionKey]];
-    [self _presentError:error];
+    [self _presentInstallError:error];
     return;
   }
 
@@ -595,7 +614,7 @@ static NSDictionary *GPUpdaterUILoadJSONObject(NSString *path) {
     NSError *error = [NSError errorWithDomain:@"GPUpdaterUIErrorDomain" code:3 userInfo:userInfo];
     [self _stopPollingHelperState];
     [self _dismissProgressPanel];
-    [self _presentError:error];
+    [self _presentInstallError:error];
     return NO;
   }
 
@@ -673,7 +692,7 @@ static NSDictionary *GPUpdaterUILoadJSONObject(NSString *path) {
   NSError *error = [NSError errorWithDomain:@"GPUpdaterUIErrorDomain"
                                        code:4
                                    userInfo:[NSDictionary dictionaryWithObject:errorMessage forKey:NSLocalizedDescriptionKey]];
-  [self _presentError:error];
+  [self _presentInstallError:error];
 }
 
 - (void)_runRestartToFinishAlert:(id)unused {
@@ -695,7 +714,7 @@ static NSDictionary *GPUpdaterUILoadJSONObject(NSString *path) {
                                             downloadURL:[asset URL]
                                                  script:&scriptPath
                                                   error:&error]) {
-      [self _presentError:error];
+      [self _presentInstallError:error];
       return;
     }
     // If the helper could not start, stay open so its error alert shows.
