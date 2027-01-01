@@ -3146,7 +3146,7 @@ tag_cases(uint64_t base)
    time, which depends on the order of equal times) and the analyses
    agree; the scratch is exactly the three bounded requests, none for
    fewer than two tags.  */
-- (void) testTagSortMatchesTheOldQsortOrder
+- (void) testTagSortPreservesStableTimeOrderAndLegacyKeys
 {
   uint64_t frames[] = { A_HELPER + 0x10, A_MAIN + 0x10 };
   void *(*saved)(void *, size_t) = GSPTraceGrowRealloc;
@@ -3186,8 +3186,15 @@ tag_cases(uint64_t base)
             }
           stable[j] = tags[i];
         }
-      NSString *expected = tag_case_order(old, n);
-      XCTAssertEqualObjects(expected, tag_case_order(stable, n), @"case %lu", (unsigned long)c);
+      NSString *expected = tag_case_order(stable, n);
+      /* qsort does not promise stable ties. glibc's old path preserves them,
+         while the Windows CRT may reorder equal-time tags. The run merge
+         promises file order on ties on every platform, independently of CRT. */
+#if defined(__GLIBC__)
+      XCTAssertEqualObjects(tag_case_order(old, n), expected, @"case %lu", (unsigned long)c);
+#endif
+      for (NSUInteger i = 0; i < n; i++)
+        XCTAssertEqual(old[i].time, stable[i].time, @"legacy time key %lu", (unsigned long)i);
 
       NSUInteger runs = n ? 1 : 0;
       for (NSUInteger i = 1; i < n; i++)
