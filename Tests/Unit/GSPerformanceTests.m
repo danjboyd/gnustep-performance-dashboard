@@ -5205,7 +5205,7 @@ elf_symbol_value(NSString *path, const char *want)
 
 - (void) testLeafCallerFoldingPreservesPersistedOverhead
 {
-  TraceBuilder *b = named_builder();
+  TraceBuilder *b = leaf_caller_builder(4242);
   [b sampleAttributionStream];
   [b leafCallerStream];
   const uint64_t frames[] = { A_HELPER + 0x10, A_HELPER + 0x20, A_MAIN + 0x10 };
