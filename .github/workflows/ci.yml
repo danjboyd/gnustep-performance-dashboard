@@ -42,7 +42,7 @@ jobs:
             libcurl4-gnutls-dev libjpeg-dev libtiff-dev libpng-dev \
             libcairo2-dev libfreetype-dev libfontconfig-dev \
             libx11-dev libxext-dev libxft-dev libxrender-dev libxt-dev libxmu-dev \
-            libunwind8 python3 python3-yaml libglib2.0-dev imagemagick squashfs-tools gdb
+            libunwind8 python3 python3-yaml libglib2.0-dev imagemagick squashfs-tools gdb desktop-file-utils
 
       - name: Unsigned release producer boundary
         run: |
@@ -69,6 +69,29 @@ jobs:
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
           export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           make CC=clang
+
+      - name: Pinned packager upstream regression checks
+        run: |
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          packager_checks=$(bash scripts/pinned-checkout.sh gnustep-packager "$PWD/out/gnustep-packager-checks")
+          export GP_UPDATE_HELPER_PATH="$PWD/Dashboard/PerformanceDashboard.app/gp-update-helper"
+          mkdir -p Tests/out/packager-checks
+          packager_log="$PWD/Tests/out/packager-checks/pester.log"
+          pushd "$packager_checks"
+          pwsh -NoProfile -File scripts/test-repo.ps1 -CI 2>&1 | tee "$packager_log"
+          popd
+
+      - name: Keep packager regression results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packager-upstream-checks
+          path: |
+            Tests/out/packager-checks
+            out/gnustep-packager-checks/dist/test-results
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Linux storage thresholds and writer error propagation
         run: |
