@@ -392,6 +392,115 @@ rethrow_probe(void)
   XCTAssertEqual(records[1].size, (uint64_t)64);
 }
 
+/* The allocator of the analysis's row array (GSPAnalysis.m), replaceable
+   by tests: refusing_rows_malloc refuses arrays of refused_row_size-byte
+   rows and counts the requests for them.  */
+extern void *(*GSPAllocationRowsMalloc)(size_t count, size_t size);
+static size_t refused_row_size;
+static unsigned refused_row_requests;
+static void *
+refusing_rows_malloc(size_t count, size_t size)
+{
+  if (size == refused_row_size)
+    {
+      refused_row_requests++;
+      return NULL;
+    }
+  return count > SIZE_MAX / size ? NULL : malloc(count * size);
+}
+
+/* One allocation history, with END (a finished trace: compact rows) and
+   without it (an unfinished one: full records): frees, an allocation
+   again at a live address with no free, a tag on the block and one 8
+   bytes into it (the refcount word), and blocks alive at the end.  */
+static TraceBuilder *
+compact_equivalence_builder(BOOL finished)
+{
+  TraceBuilder *b = named_builder();
+  uint64_t f1[] = { A_HELPER + 0x10 }, f2[] = { A_MAIN + 0x10 };
+  [b stack: 1 frames: f1 count: 1];
+  [b stack: 2 frames: f2 count: 1];
+  [b string: 7 value: "Widget"];
+  [b allocAt: b.start + 1 * MS address: 0x10000 size: 32 stack: 1];
+  [b allocAt: b.start + 2 * MS address: 0x20000 size: 64 stack: 2 tid: 3];
+  [b tagAt: b.start + 2 * MS + 10 address: 0x20008 classString: 7];
+  [b allocAt: b.start + 3 * MS address: 0x30000 size: 48 stack: 1];
+  [b tagAt: b.start + 3 * MS + 10 address: 0x30000 classString: 7];
+  [b freeAt: b.start + 4 * MS address: 0x10000];
+  [b allocAt: b.start + 5 * MS address: 0x30000 size: 96 stack: 2];   /* no free of the 48 */
+  [b allocAt: b.start + 6 * MS address: 0x10000 size: 32 stack: 1];
+  [b freeAt: b.start + 7 * MS address: 0x20000];
+  if (finished)
+    [b end: b.start + 8 * MS];
+  return b;
+}
+
+/* A finished trace's analysis builds only its 16-byte compact rows, never
+   48-byte records beside them: with every array of records refused it still
+   succeeds, while an unfinished trace's analysis, which needs records,
+   raises as it does out of memory. With memory, both give the same rows,
+   categories and peak.  */
+- (void) testCompactAllocationRowsMatchFullRecords
+{
+  GSPTrace *ft = [self traceFrom: compact_equivalence_builder(YES) name: @"compact-rows" instruments: nil];
+  GSPTrace *ut = [self traceFrom: compact_equivalence_builder(NO) name: @"full-records" instruments: nil];
+  XCTAssertTrue(ft.targetProcess.finishedCleanly);
+  XCTAssertFalse(ut.targetProcess.finishedCleanly);
+  void *(*saved)(size_t, size_t) = GSPAllocationRowsMalloc;
+  GSPAllocationAnalysis *c = nil;
+  NSString *unfinished = nil;
+  unsigned finishedRequests = 0;
+  GSPAllocationRowsMalloc = refusing_rows_malloc;
+  refused_row_size = sizeof(GSPAllocationRecord);
+  refused_row_requests = 0;
+  @try
+    {
+      c = [[GSPAllocationAnalysis alloc] initWithProcess: ft.targetProcess];
+      finishedRequests = refused_row_requests;
+      @try { (void)[[GSPAllocationAnalysis alloc] initWithProcess: ut.targetProcess]; }
+      @catch (NSException *e) { unfinished = [e name]; }
+    }
+  @finally
+    {
+      GSPAllocationRowsMalloc = saved;
+    }
+  XCTAssertNotNil(c, @"finished: analysed with no records array");
+  XCTAssertEqual(finishedRequests, 0u, @"finished: no records array requested");
+  XCTAssertEqual(refused_row_requests, 1u, @"unfinished: one records array requested");
+  XCTAssertEqualObjects(unfinished, NSMallocException);
+  GSPAllocationAnalysis *r = [[GSPAllocationAnalysis alloc] initWithProcess: ut.targetProcess];
+
+  XCTAssertEqual(c.recordCount, (NSUInteger)5);
+  XCTAssertEqual(r.recordCount, c.recordCount);
+  XCTAssertEqual(c.peakLiveBytes, r.peakLiveBytes);
+  XCTAssertEqualObjects(c.categoryNames, r.categoryNames);
+  NSArray *cc = [c categoriesFrom: 0 to: 0], *rc = [r categoriesFrom: 0 to: 0];
+  XCTAssertEqual(cc.count, rc.count);
+  for (NSUInteger k = 0; k < cc.count && k < rc.count; k++)
+    {
+      GSPAllocationCategory *x = cc[k], *y = rc[k];
+      XCTAssertEqualObjects(x.name, y.name);
+      XCTAssertEqual(x.isObject, y.isObject);
+      XCTAssertEqual(x.persistentBytes, y.persistentBytes);
+      XCTAssertEqual(x.transientBytes, y.transientBytes);
+      XCTAssertEqual(x.totalCount, y.totalCount);
+    }
+  XCTAssertEqual([c callTreeFrom: 0 to: 0 persistentOnly: NO options: 0].totalWeight,
+                 [r callTreeFrom: 0 to: 0 persistentOnly: NO options: 0].totalWeight);
+
+  const GSPAllocationRecord *a = c.records, *b = r.records;
+  for (NSUInteger i = 0; i < c.recordCount; i++)
+    XCTAssertEqual(memcmp(&a[i], &b[i], sizeof(GSPAllocationRecord)), 0, @"record %lu", (unsigned long)i);
+  /* The 48-byte block closed by the allocation again at its address, and
+     both tagged blocks (one through the refcount word) in Widget.  */
+  XCTAssertEqual(a[2].size, (uint64_t)48);
+  XCTAssertEqual(a[2].freeTime, ft.targetProcess.allocationEvents[0].time + 4 * MS);
+  uint32_t widget = (uint32_t)[c.categoryNames indexOfObject: @"Widget"];
+  XCTAssertEqual(a[1].category, widget);
+  XCTAssertEqual(a[2].category, widget);
+  XCTAssertEqual(a[4].freeTime, (uint64_t)0);
+}
+
 - (void) testStableAllocationSortKeepsEqualTimeFreeOrder
 {
   TraceBuilder *b = named_builder();

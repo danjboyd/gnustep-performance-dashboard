@@ -349,6 +349,29 @@ allocation_record(const GSPAllocationRecord *records, const compact_allocation *
   return value;
 }
 
+/* The analysis's pass writes either compact rows (a finished trace: raw
+   fields stay in the process's events) or full records, never both, so a
+   finished trace's analysis never holds 48-byte records for every
+   allocation beside the 16-byte rows they would be copied into.  */
+static inline void
+set_free_time(GSPAllocationRecord *records, compact_allocation *compact, uint32_t index, GSPTime t)
+{
+  if (compact) compact[index].freeTime = t; else records[index].freeTime = t;
+}
+
+static inline void
+set_category(GSPAllocationRecord *records, compact_allocation *compact, uint32_t index, uint32_t c)
+{
+  if (compact) compact[index].category = c; else records[index].category = c;
+}
+
+static inline uint64_t
+record_size(const GSPAllocationRecord *records, const compact_allocation *compact,
+            const GSPAllocationEvent *events, uint32_t index)
+{
+  return compact ? events[compact[index].sourceIndex].size : records[index].size;
+}
+
 @implementation GSPAllocationAnalysis
 {
   GSPProcess *_process;
@@ -423,6 +446,17 @@ slot_for(const addr_map *m, uint64_t address)
    allocations fail; nothing else should.  */
 void *(*GSPAllocationAddressMapCalloc)(size_t count, size_t size) = calloc;
 
+static void *
+rows_malloc(size_t count, size_t size)
+{
+  return count > SIZE_MAX / size ? NULL : malloc(count * size);
+}
+
+/* The allocator of the pass's row array (count rows of size bytes: compact
+   rows or full records).  A test may replace it to make one kind fail;
+   nothing else should.  */
+void *(*GSPAllocationRowsMalloc)(size_t count, size_t size) = rows_malloc;
+
 static BOOL
 addr_map_grow(addr_map *m)
 {
@@ -480,6 +514,9 @@ addr_map_erase(addr_map *m, addr_slot *sl)
 {
   free(_records);
   _records = NULL;
+  free(_compact);
+  _compact = NULL;
+  _events = NULL;
   _count = 0;
   _cap = 0;
 }
@@ -504,11 +541,22 @@ addr_map_erase(addr_map *m, addr_slot *sl)
   _cap = 1;
   for (NSUInteger i = 0; i < ne; i++)
     if (!ev[i].isFree) _cap++;
-  _records = malloc(_cap * sizeof(GSPAllocationRecord));
+  /* A finished trace with allocations keeps compact rows that point into
+     its immutable events; any other keeps full records.  */
+  BOOL compact = compactable && _cap > 1;
+  if (compact)
+    {
+      _compact = GSPAllocationRowsMalloc(_cap, sizeof(compact_allocation));
+      _events = ev;
+    }
+  else
+    _records = GSPAllocationRowsMalloc(_cap, sizeof(GSPAllocationRecord));
+  GSPAllocationRecord *recs = _records;
+  compact_allocation *rows = _compact;
   addr_map map = { GSPAllocationAddressMapCalloc(4096, sizeof(addr_slot)), 4095, 0 };
   /* Out of memory, raise as -records does: an untracked block would never
      see its free, and survival, peak and growth would be silently wrong.  */
-  if (_records == NULL || map.slots == NULL)
+  if ((recs == NULL && rows == NULL) || map.slots == NULL)
     {
       free(map.slots);
       [self dropRecords];
@@ -549,14 +597,14 @@ addr_map_erase(addr_map *m, addr_slot *sl)
               uint32_t id = tags[ti].className;
               uint64_t h = id & (CATEGORY_CACHE - 1);
               if (byClass[h].used && byClass[h].key == id)
-                _records[sl->record].category = byClass[h].category;
+                set_category(recs, rows, sl->record, byClass[h].category);
               else
                 {
                   NSString *cls = [process stringForID: id];
                   if (cls != nil)
                     {
                       uint32_t c = [self categoryNamed: cls object: YES];
-                      _records[sl->record].category = c;
+                      set_category(recs, rows, sl->record, c);
                       byClass[h].key = id;
                       byClass[h].category = c;
                       byClass[h].used = 1;
@@ -575,39 +623,36 @@ addr_map_erase(addr_map *m, addr_slot *sl)
           addr_slot *sl = slot_for(&map, closing);
           if (sl->used)
             {
-              GSPAllocationRecord *r = &_records[sl->record];
-              r->freeTime = e->time;
-              live -= r->size;
+              set_free_time(recs, rows, sl->record, e->time);
+              live -= record_size(recs, rows, ev, sl->record);
               addr_map_erase(&map, sl);
             }
         }
       if (!e->isFree)
         {
-          GSPAllocationRecord *r = &_records[_count];
-          r->allocTime = e->time;
-          r->freeTime = 0;
-          r->address = e->address;
-          r->size = e->size;
-          r->stack = e->stack;
-          r->tid = e->tid;
+          uint32_t category;
           uint64_t h = (e->size * 0x9E3779B97F4A7C15ull) >> 52;
           if (bySize[h].used && bySize[h].key == e->size)
-            r->category = bySize[h].category;
+            category = bySize[h].category;
           else
             {
-              r->category = [self categoryNamed:
+              category = [self categoryNamed:
                 [GSPAllocationAnalysis mallocCategoryNameForSize: e->size] object: NO];
               bySize[h].key = e->size;
-              bySize[h].category = r->category;
+              bySize[h].category = category;
               bySize[h].used = 1;
             }
-          r->reserved = compactable ? (uint32_t)i : 0;
+          if (rows)
+            rows[_count] = (compact_allocation){ 0, (uint32_t)i, category };
+          else
+            recs[_count] = (GSPAllocationRecord){ e->time, 0, e->address, e->size,
+                                                  e->stack, category, e->tid, 0 };
           addr_slot *sl = slot_for(&map, e->address);
           if (sl->used)
             {
               /* allocated again without a recorded free: close the old one */
-              _records[sl->record].freeTime = e->time;
-              live -= _records[sl->record].size;
+              set_free_time(recs, rows, sl->record, e->time);
+              live -= record_size(recs, rows, ev, sl->record);
             }
           else if ((map.used + 1) * 2 > map.mask + 1)
             {
@@ -638,21 +683,6 @@ addr_map_erase(addr_map *m, addr_slot *sl)
   free(bySize);
   free(byClass);
   free(map.slots);
-  if (compactable && _count)
-    {
-      _compact = malloc(_count * sizeof(compact_allocation));
-      if (_compact)
-        {
-          for (NSUInteger i = 0; i < _count; i++)
-            _compact[i] = (compact_allocation){ _records[i].freeTime,
-              _records[i].reserved, _records[i].category };
-          _events = ev;
-          free(_records);
-          _records = NULL;
-        }
-      else
-        for (NSUInteger i = 0; i < _count; i++) _records[i].reserved = 0;
-    }
   return self;
 }
 

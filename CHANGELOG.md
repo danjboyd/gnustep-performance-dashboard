@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Opening a finished trace's allocations needs less memory: the
+  allocation analysis builds its 16-byte rows directly, instead of first
+  building a 48-byte record for every allocation and copying it. On a
+  trace with 23.5 million allocations the process's anonymous memory
+  peak falls from 3.96 GB to 2.86 GB and the analysis takes about 40%
+  less time, with the same results. An unfinished trace still builds
+  full records.
+
 - `gstrace report hangs` breaks each hang down by all of its main-thread
   samples: the top functions (`--limit`, default 5) by self time and by
   total time, each with its self and total share of the hang (the total
