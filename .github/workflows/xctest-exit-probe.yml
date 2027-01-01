@@ -47,6 +47,20 @@ jobs:
           python Tests/diagnostics/instrument-xctest-exit.py "$RUNNER_TEMP/tools-xctest"
           make -C "$RUNNER_TEMP/tools-xctest"
           cp "$RUNNER_TEMP/tools-xctest/obj/xctest.exe" "$RUNNER_TEMP/tools-xctest/obj/xctest-instrumented.exe"
+      - name: Standalone exception-finally illustration on Windows
+        run: |
+          set -e
+          . /clang64/share/GNUstep/Makefiles/GNUstep.sh
+          sh Tests/diagnostics/build-finally-probe.sh Tests/out/finally-probe-bin
+          python Tests/diagnostics/exception-finally-probe.py --directory Tests/out/finally-probe-bin --output Tests/out/finally-probe
+      - name: Keep standalone Windows exception illustration
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exception-finally-windows
+          path: Tests/out/finally-probe
+          if-no-files-found: warn
+          retention-days: 3
       - name: Build minimal and full fixture bundles
         run: |
           set -e
