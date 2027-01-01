@@ -181,6 +181,12 @@ else
   fail "agent: AArch64 signal-context samples can call libunwind (see above)"
 fi
 
+if python3 "$ROOT/Tests/libc-symbols-e2e-checks.py"; then
+  pass "libc table e2e proof: an unresolved frame with no FDE passes only in an executable PLT section outside every FUNC range"
+else
+  fail "libc table e2e proof: PLT and FDE classification (see above)"
+fi
+
 echo "== Publication wrapper receipts"
 if python3 "$ROOT/Tests/publish-execute-checks.py" >"$OUT/publish-execute.log" 2>&1; then
   pass "publication wrapper: Pages receipt status, account count only, relative paths, feed gate independent of the receipt, API receipts trimmed and login/email keys refused"

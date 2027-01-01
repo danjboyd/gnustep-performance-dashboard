@@ -14,7 +14,9 @@ gstrace in an extracted AppImage, with GSP_LIBC_SYMBOLS unset).
             (glibc <recipe version>), and every libc frame left unresolved
             is one no symbol can name: its unwind entry (FDE) overlaps no
             FUNC range of the table or of libc's .dynsym (a leaf sample in
-            .plt or .plt.got, say)
+            .plt or .plt.got on x86_64, say), or, having no FDE, it lies in
+            an executable .plt, .plt.got, .plt.sec or .iplt section and in
+            no FUNC range (GNU ld writes no FDE for aarch64 PLT stubs)
   names     the call tree shows __syscall_cancel_arch and start_thread and
             no ~sem_trywait+ or ~pthread_condattr_setpshared+ locator
   no table  with GSP_LIBC_SYMBOLS at an empty directory, the same trace
@@ -124,24 +126,61 @@ def fde_ranges():
     return {int(b, 16): int(e, 16) for b, e in re.findall(r'FDE cie=\w+ pc=([0-9a-f]+)\.\.([0-9a-f]+)', dump)}
 
 
-def unnameable(labels, table):
-    """Each unresolved libc label (~export+0xN or libc.so.6+0xN, both naming
-    the start of the frame's FDE) mapped to its FDE, and whether that FDE
-    overlaps a FUNC range.  Returns (ok, detail)."""
-    ranges, exports = func_ranges(table)
-    fdes = fde_ranges()
+PLT_SECTIONS = ('.plt', '.plt.got', '.plt.sec', '.iplt')
+SECTION_ROW = re.compile(r'^\s*\[\s*\d+\]\s+(\S+)\s+\S+\s+([0-9a-f]+)\s+[0-9a-f]+\s+([0-9a-f]+)\s+[0-9a-f]+\s+'
+                         r'([A-Za-z]*)\s*\d+\s+\d+\s+\d+\s*$')
+
+
+def plt_sections(readelf_sections):
+    """[start, end) and name of each executable PLT section in the output of
+    readelf -SW: the stubs a linker writes, which carry no function symbol."""
+    found = []
+    for row in readelf_sections.splitlines():
+        match = SECTION_ROW.match(row)
+        if match and match[1] in PLT_SECTIONS and 'X' in match[4]:
+            start, size = int(match[2], 16), int(match[3], 16)
+            if size:
+                found.append((start, start + size, match[1]))
+    return found
+
+
+def classify(labels, ranges, exports, fdes, plts):
+    """Each unresolved libc label (~export+0xN or libc.so.6+0xN, naming the
+    start of the frame's FDE, or the frame's own address when it has none)
+    and whether it is provably unnameable: its FDE overlaps no FUNC range,
+    or, with no FDE, it lies in an executable PLT section and inside no FUNC
+    range.  GNU ld writes FDEs for x86_64 PLTs but none for aarch64's, so a
+    leaf sample in an aarch64 PLT stub has no FDE.  Any other label with no
+    FDE is not provably unnameable.  Returns (ok, detail)."""
     rows, ok = [], bool(labels)
     for label in sorted(labels):
         tilde, name, offset = label
         start = (exports.get(name, -1) + offset) if tilde else (offset if name == 'libc.so.6' else -1)
         end = fdes.get(start)
-        covered = end is not None and any(s < end and start < e for s, e in ranges)
-        good = end is not None and not covered
+        if end is not None:
+            good = not any(s < end and start < e for s, e in ranges)
+            row = 'FDE %#x..%#x, %s' % (start, end, 'outside every FUNC range' if good else 'NOT provably unnameable')
+        else:
+            plt = next((p for p in plts if p[0] <= start < p[1]), None)
+            good = plt is not None and not any(s <= start < e for s, e in ranges)
+            if plt is None:
+                row = 'FDE not found, NOT provably unnameable'
+            elif good:
+                row = ('FDE not found, in %s %#x..%#x (linker PLT stubs: no symbol, and no FDE on aarch64), '
+                       'outside every FUNC range' % (plt[2], plt[0], plt[1]))
+            else:
+                row = 'FDE not found, in %s %#x..%#x but inside a FUNC range, NOT provably unnameable' % (
+                    plt[2], plt[0], plt[1])
         ok = ok and good
-        rows.append('%s%s+0x%x: FDE %s, %s' % (tilde, name, offset,
-                    '%#x..%#x' % (start, end) if end is not None else 'not found',
-                    'outside every FUNC range' if good else 'NOT provably unnameable'))
+        rows.append('%s%s+0x%x: %s' % (tilde, name, offset, row))
     return ok, '\n'.join(rows)
+
+
+def unnameable(labels, table):
+    """classify() with this libc's FUNC ranges, FDEs and PLT sections."""
+    ranges, exports = func_ranges(table)
+    sections = subprocess.check_output(['readelf', '-SW', str(LIBC)], text=True)
+    return classify(labels, ranges, exports, fde_ranges(), plt_sections(sections))
 
 
 def main():
