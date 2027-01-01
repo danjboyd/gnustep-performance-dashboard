@@ -385,6 +385,17 @@ NAME(EVENT *events, NSUInteger count, const char *table, NSString *what)      \
 
 GSP_DEFINE_RUN_SORT(alloc_sort_narrow, GSPAllocationEvent, uint32_t)
 GSP_DEFINE_RUN_SORT(alloc_sort_wide, GSPAllocationEvent, NSUInteger)
+
+_Static_assert(sizeof(GSPAllocationEvent) == 32,
+               "GSPAllocationEvent is 32 bytes");
+
+/* Allocation events keep a stack index in 30 bits.  A trace whose stack
+   table reaches it fails to read rather than truncating an index; tests
+   lower it.  2^30 stacks need over 32 GB of stack table.  */
+uint32_t GSPAllocationStackLimit = 1u << 30;
+
+/* For tests: make the match fail, as a source that went astray would.  */
+BOOL GSPTraceSkewReallocSource;
 GSP_DEFINE_RUN_SORT(tag_sort_narrow, GSPTagEvent, uint32_t)
 GSP_DEFINE_RUN_SORT(tag_sort_wide, GSPTagEvent, NSUInteger)
 
@@ -425,6 +436,9 @@ GSP_DEFINE_RUN_SORT(tag_sort_wide, GSPTagEvent, NSUInteger)
   NSUInteger _sampleCount, _sampleCap;
   GSPAllocationEvent *_allocs;
   NSUInteger _allocCount, _allocCap;
+  GSPReallocSource *_reallocs;
+  NSUInteger _reallocCount, _reallocCap;
+  BOOL _allocStackOverflow;
   GSPTagEvent *_tags;
   NSUInteger _tagCount, _tagCap;
   GSPRefCountEvent *_refs;
@@ -514,6 +528,7 @@ GSP_DEFINE_RUN_SORT(tag_sort_wide, GSPTagEvent, NSUInteger)
   free(_blocked);
   free(_threadStates);
   free(_allocs);
+  free(_reallocs);
   free(_tags);
   free(_refs);
   free(_io);
@@ -690,6 +705,26 @@ same_known_function(GSPSymbol *a, GSPSymbol *b)
 - (NSUInteger) sampleCount { [self checkUsable]; return _sampleCount; }
 - (const GSPAllocationEvent *) allocationEvents { [self checkUsable]; return _allocs; }
 - (NSUInteger) allocationEventCount { [self checkUsable]; return _allocCount; }
+- (const GSPReallocSource *) reallocSources { [self checkUsable]; return _reallocs; }
+- (NSUInteger) reallocSourceCount { [self checkUsable]; return _reallocCount; }
+
+- (uint64_t) reallocSourceOfAllocationEvent: (NSUInteger)index
+{
+  [self checkUsable];
+  if (index >= _allocCount || !_allocs[index].isRealloc)
+    return 0;
+  NSUInteger lo = 0, hi = _reallocCount;
+  while (lo < hi)
+    {
+      NSUInteger mid = lo + (hi - lo) / 2;
+      if (_reallocs[mid].eventIndex < index)
+        lo = mid + 1;
+      else
+        hi = mid;
+    }
+  return lo < _reallocCount && _reallocs[lo].eventIndex == index
+    ? _reallocs[lo].oldAddress : 0;
+}
 - (const GSPTagEvent *) tagEvents { [self checkUsable]; return _tags; }
 - (NSUInteger) tagEventCount { [self checkUsable]; return _tagCount; }
 - (const GSPRefCountEvent *) refCountEvents { [self checkUsable]; return _refs; }
@@ -993,8 +1028,21 @@ payload_string(const uint8_t *p, size_t max)
             const gsp_alloc_payload *ap = (const gsp_alloc_payload *)p;
             e->address = ap->address;
             e->size = ap->size;
-            e->oldAddress = ap->old_address;
-            e->stack = local_stack(self, ap->stack);
+            uint32_t local = local_stack(self, ap->stack);
+            if (local >= GSPAllocationStackLimit)
+              {
+                _allocStackOverflow = YES;
+                local = 0;
+              }
+            e->stack = local;
+            if (ap->old_address != 0)
+              {
+                e->isRealloc = 1;
+                GROW(_reallocs, _reallocCount, _reallocCap, GSPReallocSource);
+                _reallocs[_reallocCount++] = (GSPReallocSource){
+                  .time = r->time, .eventIndex = _allocCount,
+                  .oldAddress = ap->old_address };
+              }
             if (ap->stack && e->stack == 0)
               [self addPending: _allocCount stack: ap->stack table: 0];
           }
@@ -1400,6 +1448,64 @@ compare_refs(const void *a, const void *b)
   return cached;
 }
 
+/* A realloc source follows its event through the event sort: before it,
+   each realloc event's size is swapped with its source's index (the size
+   waits in the source's time); after it, each realloc event, in sorted
+   order, takes its size back and its source moves to the event's rank
+   among the reallocs, with the event's index.  Every eventIndex is the
+   event's current position, so a later sort starts the same way.  */
+- (void) stashReallocSources
+{
+  /* Stash invariant: from here until -matchReallocSources gives them
+     back, every isRealloc event's size is its source's index, and its real
+     size is in that source's time.  No event is read meanwhile except by
+     the sort and the match; if either fails, the process is poisoned (or
+     the first read fails), so a stashed index is never read as a size.  */
+  for (NSUInteger k = 0; k < _reallocCount; k++)
+    {
+      GSPAllocationEvent *e = &_allocs[_reallocs[k].eventIndex];
+      _reallocs[k].time = e->size;
+      e->size = k;
+    }
+}
+
+- (void) matchReallocSources
+{
+  if (_reallocCount == 0)
+    return;
+  GSPTraceGrowingTable = "realloc sources";
+  GSPReallocSource *sorted = GSPTraceGrowRealloc(NULL, _reallocCount * sizeof(GSPReallocSource));
+  if (sorted == NULL)
+    {
+      /* The sizes stay stashed, but a poisoned process is never read.  */
+      [self poison];
+      return;
+    }
+  NSUInteger rank = 0;
+  BOOL bad = NO;
+  for (NSUInteger i = 0; i < _allocCount; i++)
+    if (_allocs[i].isRealloc)
+      {
+        /* The restore (see the stash invariant in -stashReallocSources):
+           the event's size holds its source's index; give the event its
+           size back and the source the event's time and position.  A
+           missing, repeated or out-of-range index poisons the process.  */
+        uint64_t k = _allocs[i].size;
+        if (k >= _reallocCount || rank >= _reallocCount)
+          { bad = YES; break; }
+        _allocs[i].size = _reallocs[k].time;
+        sorted[rank++] = (GSPReallocSource){ .time = _allocs[i].time,
+          .eventIndex = i, .oldAddress = _reallocs[k].oldAddress };
+      }
+  if (GSPTraceSkewReallocSource && rank > 0)
+    bad = YES;
+  free(_reallocs);
+  _reallocs = sorted;
+  _reallocCap = _reallocCount;
+  if (bad || rank != _reallocCount)
+    [self poison];
+}
+
 - (void) resolve
 {
   NSUInteger keep = 0;
@@ -1443,7 +1549,12 @@ compare_refs(const void *a, const void *b)
           continue;
         }
       if (pr->table == 0 && pr->index < _allocCount)
-        _allocs[pr->index].stack = local;
+        {
+          if (local >= GSPAllocationStackLimit)
+            _allocStackOverflow = YES;
+          else
+            _allocs[pr->index].stack = local;
+        }
       else if (pr->table == 1 && pr->index < _refCount)
         _refs[pr->index].stack = local;
       else if (pr->table == 2 && pr->index < _ioCount)
@@ -1459,18 +1570,25 @@ compare_refs(const void *a, const void *b)
 
   /* Allocation events are in ring order per thread; sort by time while
      keeping each thread's order (see GSP_DEFINE_RUN_SORT). A second full
-     event array would cost 48 bytes per event; the index array costs 4
+     event array would cost 32 bytes per event; the index array costs 4
      (8 on 64-bit from 2^32 events on).  */
   if (_allocCount > 1)
     {
       /* Pending indices point into the unsorted array; resolve first,
          unresolved references (rare) are dropped.  */
       _pendingCount = 0;
+      /* If the sort raises (its scratch), the stashed sizes stay: the
+         read fails, or a reload poisons the process, so they are never
+         read.  */
+      [self stashReallocSources];
       if (GSPTraceSortIndexWidth(_allocCount) == sizeof(uint32_t))
         alloc_sort_narrow(_allocs, _allocCount, "sort scratch", @"allocation events");
       else
         alloc_sort_wide(_allocs, _allocCount, "sort scratch", @"allocation events");
     }
+  else
+    [self stashReallocSources];
+  [self matchReallocSources];
   /* Tags too come in per-thread runs; qsort's merge sort copied the whole
      table (24 bytes a tag).  */
   if (GSPTraceSortIndexWidth(_tagCount) == sizeof(uint32_t))
@@ -1567,6 +1685,7 @@ compare_refs(const void *a, const void *b)
 - (void) compactFinishedTables
 {
   COMPACT(_allocs, _allocCount, _allocCap, GSPAllocationEvent);
+  COMPACT(_reallocs, _reallocCount, _reallocCap, GSPReallocSource);
   COMPACT(_tags, _tagCount, _tagCap, GSPTagEvent);
   COMPACT(_refs, _refCount, _refCap, GSPRefCountEvent);
   COMPACT(_io, _ioCount, _ioCap, GSPIOEvent);
@@ -1585,6 +1704,7 @@ GSPProcessTableCapacity(GSPProcess *p, const char *table)
 {
   struct { const char *name; NSUInteger cap; } caps[] = {
     { "GSPAllocationEvent", p->_allocCap }, { "GSPTagEvent", p->_tagCap },
+    { "GSPReallocSource", p->_reallocCap },
     { "GSPRefCountEvent", p->_refCap }, { "GSPIOEvent", p->_ioCap },
     { "GSPSample", p->_sampleCap }, { "GSPSampleMetadata", p->_metadataCap },
     { "GSPThreadStateEvent", p->_threadStateCap }, { "raw_signpost", p->_rawCap },
@@ -1870,6 +1990,18 @@ compare_raw_signposts(const void *a, const void *b)
     {
       [self resolve];
       _changed = YES;
+    }
+  if (_allocStackOverflow)
+    {
+      if (error)
+        *error = [NSError errorWithDomain: GSPTraceErrorDomain code: 5
+          userInfo: [NSDictionary dictionaryWithObject:
+            [NSString stringWithFormat:
+              @"%@ has more stacks than allocation events can refer to (%u)",
+              _streamPath, GSPAllocationStackLimit]
+                                                forKey: NSLocalizedDescriptionKey]];
+      [self poison];
+      return NO;
     }
   return YES;
 }

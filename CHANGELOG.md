@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Allocation events take a third less memory: each is 32 bytes instead
+  of 48, with a realloc's source address in a small side table (few
+  events have one). On a 2.6 GB trace the process's peak RSS falls from
+  2.88 GB to 2.15 GB, and opens take 6% (cold) to 11% (warm) less time,
+  with the same results. The trace file format is unchanged. For code built
+  against libGSPerformance: `GSPAllocationEvent` no longer has
+  `oldAddress` (use `-reallocSourceOfAllocationEvent:` or
+  `reallocSources`), its `stack` and `isFree` are bit-fields, and a
+  trace whose stack table reaches 2^30 stacks fails to read.
+
 - Opening a trace sends fewer Objective-C messages: the reader handles
   each record and allocation stack without a message per event, and the
   passes over every allocation read the event count once. On a 2.6 GB

@@ -271,7 +271,14 @@ most five seconds; fork children turn all tracking off.
 
 - `GSPTrace` / `GSPProcess`: incremental parsing (live traces reload cheaply),
   definitions resolved after each pass, C arrays for samples and allocation
-  events, signpost interval matching.
+  events, signpost interval matching. An allocation event is 32 bytes (a
+  large trace has tens of millions): its stack index has 30 bits (a trace
+  whose stack table reaches 2^30 fails to read) and a realloc's source
+  address is kept in a side table, `reallocSources`, one entry per event
+  marked `isRealloc`, in event order. Each source follows its event
+  through the event sort (its index rides in the event's size, which waits
+  in the source), so no second sort is needed; a source that doesn't come
+  back exactly once poisons the process.
 - `GSPSymbolicator`: per-image ELF symbol tables (and debug files by build-id
   or debuglink), `.eh_frame_hdr` function starts for exact function bounds in
   stripped code, the dumped Objective-C method table, C++ demangling, an

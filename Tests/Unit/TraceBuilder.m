@@ -190,6 +190,14 @@
              a: &p alen: sizeof(p) b: NULL blen: 0];
 }
 
+- (void) reallocAt: (uint64_t)t address: (uint64_t)a from: (uint64_t)from
+              size: (uint64_t)size stack: (uint32_t)stack tid: (uint32_t)tid
+{
+  gsp_alloc_payload p = { a, size, stack, 0, from };
+  [self record: GSP_REC_ALLOC aux: 0 time: t tid: tid
+             a: &p alen: sizeof(p) b: NULL blen: 0];
+}
+
 - (void) freeAt: (uint64_t)t address: (uint64_t)a
 {
   gsp_free_payload p = { a, 0, 0 };

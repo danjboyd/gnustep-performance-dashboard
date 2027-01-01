@@ -253,7 +253,7 @@ process_text(emitter *e, GSPTrace *trace, GSPProcess *p)
   for (NSUInteger i = 0; i < p.allocationEventCount; i++)
     LINE(e, @"alloc time=%llu address=0x%llx size=%llu old=0x%llx tid=%u free=%d frames=%@",
          (unsigned long long)a[i].time, (unsigned long long)a[i].address,
-         (unsigned long long)a[i].size, (unsigned long long)a[i].oldAddress, a[i].tid,
+         (unsigned long long)a[i].size, (unsigned long long)[p reallocSourceOfAllocationEvent: i], a[i].tid,
          a[i].isFree ? 1 : 0, frames(st, a[i].stack));
   end(e, @"allocations");
 

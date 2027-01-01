@@ -532,6 +532,9 @@ addr_map_erase(addr_map *m, addr_slot *sl)
 
   const GSPAllocationEvent *ev = process.allocationEvents;
   NSUInteger ne = process.allocationEventCount;
+  /* Walked alongside the events: the next realloc's source.  */
+  const GSPReallocSource *sources = process.reallocSources;
+  NSUInteger nsources = process.reallocSourceCount, si = 0;
   BOOL compactable = process.finishedCleanly && ne <= UINT32_MAX;
   const GSPTagEvent *tags = process.tagEvents;
   NSUInteger nt = process.tagEventCount;
@@ -617,7 +620,16 @@ addr_map_erase(addr_map *m, addr_slot *sl)
         break;
 
       const GSPAllocationEvent *e = &ev[i];
-      uint64_t closing = e->isFree ? e->address : e->oldAddress;
+      uint64_t closing = 0;
+      if (e->isFree)
+        closing = e->address;
+      else if (e->isRealloc)
+        {
+          while (si < nsources && sources[si].eventIndex < i)
+            si++;
+          if (si < nsources && sources[si].eventIndex == i)
+            closing = sources[si].oldAddress;
+        }
       if (closing)
         {
           addr_slot *sl = slot_for(&map, closing);

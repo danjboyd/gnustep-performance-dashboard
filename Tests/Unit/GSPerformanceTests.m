@@ -622,7 +622,7 @@ compact_equivalence_builder(BOOL finished)
   const GSPAllocationEvent *events = trace.targetProcess.allocationEvents;
   XCTAssertEqual(trace.targetProcess.allocationEventCount, (NSUInteger)2);
   XCTAssertTrue(events[0].stack != 0);
-  XCTAssertEqual(events[0].stack, events[1].stack);
+  XCTAssertEqual((uint32_t)events[0].stack, (uint32_t)events[1].stack);
   GSPAllocationAnalysis *analysis = [[GSPAllocationAnalysis alloc]
     initWithProcess: trace.targetProcess];
   GSPAllocationCategory *all = [[analysis categoriesFrom: 0 to: 0] objectAtIndex: 0];
@@ -2458,7 +2458,7 @@ canonical_process(GSPProcess *p)
   for (NSUInteger i = 0; i < p.allocationEventCount; i++)
     [s appendFormat: @"A %llu %llx %llu %llx %u %d [%@]\n", (unsigned long long)a[i].time,
        (unsigned long long)a[i].address, (unsigned long long)a[i].size,
-       (unsigned long long)a[i].oldAddress, a[i].tid, a[i].isFree,
+       (unsigned long long)[p reallocSourceOfAllocationEvent: i], a[i].tid, a[i].isFree,
        frames_text(st, a[i].stack)];
   const GSPTagEvent *g = p.tagEvents;
   for (NSUInteger i = 0; i < p.tagEventCount; i++)
@@ -2927,6 +2927,277 @@ extern unsigned long long GSPTraceReleaseWindow;
       XCTAssertEqualObjects(canonical_process(p), canonical_process(k));
       XCTAssertEqualObjects(canonical_analyses(t, p), canonical_analyses(kept, k));
     }
+}
+
+/* Realloc sources: allocation events are 32 bytes and a realloc's source
+   address lives in a side table that follows the events through the sort.  The trace interleaves four threads' runs with many
+   equal times, so the event sort moves events across runs; every event
+   must still get exactly its own source.  Each new address encodes its
+   event: 0xB0000000 + n, moved from 0xA0000000 + n when n % 3 == 0.  */
+extern BOOL GSPTraceSortWideIndices;
+extern uint32_t GSPAllocationStackLimit;
+
+static TraceBuilder *
+realloc_builder(unsigned from, unsigned to, BOOL header, BOOL end)
+{
+  TraceBuilder *b = [[TraceBuilder alloc] initWithPID: 4343];
+  if (header)
+    {
+      for (uint32_t tid = 4343; tid < 4347; tid++)
+        [b thread: tid name: tid == 4343 ? "main" : "worker" main: tid == 4343 at: b.start];
+      uint64_t frames[] = { 0x401000, 0x402000 };
+      [b stack: 1 frames: frames count: 2];
+    }
+  /* Runs of 8 events per thread, round robin: times restart for each
+     thread's run, so equal times meet across runs.  */
+  for (unsigned run = from; run < to; run++)
+    for (uint32_t k = 0; k < 4; k++)
+      for (unsigned j = 0; j < 8; j++)
+        {
+          unsigned n = (run * 4 + k) * 8 + j;
+          uint64_t t = b.start + 100 + run * 10 + j / 3;
+          if (n % 3 == 0)
+            [b reallocAt: t address: 0xB0000000ull + n from: 0xA0000000ull + n
+                    size: n + 1 stack: 1 tid: 4343 + k];
+          else if (n % 7 == 0)
+            [b freeAt: t address: 0xB0000000ull + n - 1];
+          else
+            [b allocAt: t address: 0xB0000000ull + n size: n + 1 stack: 1 tid: 4343 + k];
+        }
+  if (end)
+    [b end: b.start + 100000];
+  return b;
+}
+
+/* XCTAssert's macros need self.  */
+static void
+check_realloc_sources(XCTestCase *self, GSPProcess *p, NSUInteger expected)
+{
+  NSUInteger reallocs = 0;
+  const GSPAllocationEvent *e = p.allocationEvents;
+  const GSPReallocSource *src = p.reallocSources;
+  for (NSUInteger i = 0; i < p.allocationEventCount; i++)
+    {
+      uint64_t n = e[i].address - 0xB0000000ull;
+      BOOL isRealloc = !e[i].isFree && n % 3 == 0;
+      XCTAssertEqual((BOOL)e[i].isRealloc, isRealloc, @"event %lu", (unsigned long)i);
+      XCTAssertEqual([p reallocSourceOfAllocationEvent: i],
+                     isRealloc ? 0xA0000000ull + n : 0, @"event %lu", (unsigned long)i);
+      if (isRealloc)
+        {
+          XCTAssertEqual(src[reallocs].eventIndex, (uint64_t)i);
+          XCTAssertEqual(src[reallocs].time, e[i].time);
+          reallocs++;
+        }
+    }
+  XCTAssertEqual(reallocs, expected);
+  XCTAssertEqual(p.reallocSourceCount, expected);
+  XCTAssertEqual([p reallocSourceOfAllocationEvent: p.allocationEventCount], (uint64_t)0);
+}
+
+/* a, b) Every realloc event gets its own source after the sort, through
+   the table and the lookup, with narrow and wide sort indices.  */
+- (void) testReallocSourcesFollowTheirEventsThroughTheSort
+{
+  XCTAssertEqual(sizeof(GSPAllocationEvent), (size_t)32);
+  NSString *path = [realloc_builder(0, 40, YES, YES) writeBundleNamed: @"p4-reallocs"
+                                                          instruments: nil];
+  [_bundles addObject: path];
+  NSUInteger expected = 0;
+  for (unsigned n = 0; n < 40 * 32; n++)
+    if (n % 3 == 0) expected++;
+  for (int wide = 0; wide < 2; wide++)
+    {
+      GSPTraceSortWideIndices = wide;
+      GSPTrace *t = nil;
+      @try { t = [GSPTrace traceWithPath: path error: NULL]; }
+      @finally { GSPTraceSortWideIndices = NO; }
+      GSPProcess *p = t.targetProcess;
+      XCTAssertTrue(p.finishedCleanly);
+      XCTAssertEqual(p.allocationEventCount, (NSUInteger)(40 * 32));
+      for (NSUInteger i = 1; i < p.allocationEventCount; i++)
+        XCTAssertTrue(p.allocationEvents[i - 1].time <= p.allocationEvents[i].time);
+      check_realloc_sources(self, p, expected);
+      XCTAssertEqual(GSPProcessTableCapacity(p, "GSPReallocSource"), expected);
+
+      /* The analysis closes a realloc's source block at the realloc.  */
+      GSPAllocationAnalysis *a = [[GSPAllocationAnalysis alloc] initWithProcess: p];
+      XCTAssertTrue(a.recordCount > 0);
+    }
+}
+
+/* The common case: no realloc, no side table at all.  */
+- (void) testNoReallocsMeansNoSideTable
+{
+  GSPTrace *t = m1_read([m1_builder() writeBundleNamed: @"p4-no-reallocs" instruments: nil], NO);
+  GSPProcess *p = t.targetProcess;
+  XCTAssertTrue(p.allocationEventCount > 0);
+  XCTAssertEqual(p.reallocSourceCount, (NSUInteger)0);
+  XCTAssertTrue(p.reallocSources == NULL);
+  XCTAssertEqual(GSPProcessTableCapacity(p, "GSPReallocSource"), (NSUInteger)0);
+  for (NSUInteger i = 0; i < p.allocationEventCount; i++)
+    {
+      XCTAssertFalse(p.allocationEvents[i].isRealloc);
+      XCTAssertEqual([p reallocSourceOfAllocationEvent: i], (uint64_t)0);
+    }
+}
+
+/* The analysis closes the moved-from block at the realloc, through the
+   side table: A lives from 10 to 20, then B from 20 on.  */
+- (void) testReallocClosesItsSourceInTheAnalysis
+{
+  TraceBuilder *b = [[TraceBuilder alloc] initWithPID: 4444];
+  [b thread: 4444 name: "main" main: YES at: b.start];
+  [b allocAt: b.start + 10 address: 0xA000 size: 100 stack: 0];
+  [b reallocAt: b.start + 20 address: 0xB000 from: 0xA000 size: 200 stack: 0 tid: 4444];
+  [b end: b.start + 30];
+  NSString *path = [b writeBundleNamed: @"p4-realloc-closes" instruments: nil];
+  [_bundles addObject: path];
+  GSPTrace *t = [GSPTrace traceWithPath: path error: NULL];
+  GSPAllocationAnalysis *a = [[GSPAllocationAnalysis alloc] initWithProcess: t.targetProcess];
+  XCTAssertEqual(a.recordCount, (NSUInteger)2);
+  XCTAssertEqual(a.records[0].allocTime, b.start + 10);
+  XCTAssertEqual(a.records[0].freeTime, b.start + 20);
+  XCTAssertEqual(a.records[1].allocTime, b.start + 20);
+  XCTAssertEqual(a.peakLiveBytes, (uint64_t)200);
+}
+
+/* c) A trace read in two parts (the file grows between them), with
+   reallocs on both sides of the split and equal times at the boundary,
+   matches the one-part read.  */
+- (void) testReallocSourcesSurviveAGrowingRead
+{
+  NSData *full = realloc_builder(0, 40, YES, YES).data;
+  NSString *path = [realloc_builder(0, 40, YES, YES) writeBundleNamed: @"p4-reallocs-grow"
+                                                              instruments: nil];
+  [_bundles addObject: path];
+  NSString *stream = [path stringByAppendingPathComponent: @"events-4343.bin"];
+  GSPTrace *whole = [GSPTrace traceWithPath: path error: NULL];
+  [[full subdataWithRange: NSMakeRange(0, [full length] / 2)] writeToFile: stream atomically: NO];
+  GSPTrace *grown = [GSPTrace traceWithPath: path error: NULL];
+  XCTAssertNotNil(grown);
+  NSUInteger half = grown.targetProcess.reallocSourceCount;
+  XCTAssertTrue(half > 0);
+  check_realloc_sources(self, grown.targetProcess, half);
+  [full writeToFile: stream atomically: NO];
+  XCTAssertTrue([grown reload: NULL]);
+  GSPProcess *g = grown.targetProcess, *w = whole.targetProcess;
+  XCTAssertTrue(w.finishedCleanly);
+  XCTAssertTrue(w.reallocSourceCount > half);
+  check_realloc_sources(self, g, w.reallocSourceCount);
+  XCTAssertEqualObjects(canonical_process(g), canonical_process(w));
+  XCTAssertEqualObjects(canonical_analyses(grown, g), canonical_analyses(whole, w));
+}
+
+/* d) If a source ever failed to come back to its event through the sort,
+   the process is poisoned rather than given the wrong sources.  */
+extern BOOL GSPTraceSkewReallocSource;
+- (void) testMismatchedReallocSourcePoisonsTheProcess
+{
+  NSString *path = [realloc_builder(0, 4, YES, YES) writeBundleNamed: @"p4-realloc-skew"
+                                                         instruments: nil];
+  [_bundles addObject: path];
+  GSPTrace *t = nil;
+  @try
+    {
+      GSPTraceSkewReallocSource = YES;
+      t = [GSPTrace traceWithPath: path error: NULL];
+    }
+  @finally { GSPTraceSkewReallocSource = NO; }
+  BOOL raised = NO;
+  @try { (void)t.targetProcess.reallocSourceCount; }
+  @catch (NSException *e) { raised = [[e name] isEqual: GSPTracePoisonedException]; }
+  XCTAssertTrue(t == nil || raised);
+}
+
+/* The stash's one reliance on existing failure paths: if the sort's
+   scratch or the matched table can't be had while sizes are stashed, the
+   first read fails, or the reload poisons the process and every accessor
+   raises, so no stashed index is ever read as a size.  */
+- (void) testFailedSortWithStashedSizesLeavesNothingReadable
+{
+  NSData *full = realloc_builder(0, 40, YES, YES).data;
+  NSString *path = [realloc_builder(0, 40, YES, YES) writeBundleNamed: @"p4-stash-fails"
+                                                              instruments: nil];
+  [_bundles addObject: path];
+  NSString *stream = [path stringByAppendingPathComponent: @"events-4343.bin"];
+  void *(*saved)(void *, size_t) = GSPTraceGrowRealloc;
+  for (int which = 0; which < 2; which++)
+    {
+      const char *table = which == 0 ? "sort scratch" : "realloc sources";
+      NSString *what = [NSString stringWithUTF8String: table];
+
+      /* First read: nothing comes back that could be read.  */
+      [full writeToFile: stream atomically: NO];
+      __block GSPTrace *first = nil;
+      NSString *raised = nil;
+      fail_table = table;
+      fail_table_hits = 0;
+      GSPTraceGrowRealloc = table_failing_realloc;
+      @try { raised = raised_name(^{ first = [GSPTrace traceWithPath: path error: NULL]; }); }
+      @finally { GSPTraceGrowRealloc = saved; fail_table = NULL; }
+      XCTAssertTrue(fail_table_hits > 0, @"%@", what);
+      if (first != nil)
+        XCTAssertTrue(first.targetProcess.poisoned, @"%@", what);
+      else
+        XCTAssertEqualObjects(raised, NSMallocException, @"%@", what);
+
+      /* Reload: the process is poisoned and every accessor raises.  */
+      [[full subdataWithRange: NSMakeRange(0, [full length] / 2)] writeToFile: stream atomically: NO];
+      GSPTrace *t = [GSPTrace traceWithPath: path error: NULL];
+      GSPProcess *p = t.targetProcess;
+      XCTAssertTrue(p.reallocSourceCount > 0, @"%@", what);
+      [full writeToFile: stream atomically: NO];
+      fail_table = table;
+      fail_table_hits = 0;
+      GSPTraceGrowRealloc = table_failing_realloc;
+      @try { (void)raised_name(^{ (void)[t reload: NULL]; }); }
+      @finally { GSPTraceGrowRealloc = saved; fail_table = NULL; }
+      XCTAssertTrue(fail_table_hits > 0, @"%@", what);
+      XCTAssertTrue(p.poisoned, @"%@", what);
+      XCTAssertFalse(p.finishedCleanly, @"%@", what);
+      XCTAssertEqualObjects(raised_name(^{ (void)p.allocationEvents; }),
+                            GSPTracePoisonedException, @"%@", what);
+      XCTAssertEqualObjects(raised_name(^{ (void)p.allocationEventCount; }),
+                            GSPTracePoisonedException, @"%@", what);
+      XCTAssertEqualObjects(raised_name(^{ (void)p.reallocSources; }),
+                            GSPTracePoisonedException, @"%@", what);
+      XCTAssertEqualObjects(raised_name(^{ (void)p.reallocSourceCount; }),
+                            GSPTracePoisonedException, @"%@", what);
+      XCTAssertEqualObjects(raised_name(^{ (void)[p reallocSourceOfAllocationEvent: 0]; }),
+                            GSPTracePoisonedException, @"%@", what);
+      XCTAssertEqualObjects(raised_name(^{
+        (void)[[GSPAllocationAnalysis alloc] initWithProcess: p]; }),
+                            GSPTracePoisonedException, @"%@", what);
+      NSError *error = nil;
+      XCTAssertFalse([t reload: &error], @"%@: not read on with memory back", what);
+      XCTAssertTrue(p.poisoned, @"%@", what);
+    }
+}
+
+/* e) A stack index allocation events can't hold fails the read rather
+   than being cut short.  */
+- (void) testTooManyStacksForAllocationEventsFailsTheRead
+{
+  NSString *path = [realloc_builder(0, 2, YES, YES) writeBundleNamed: @"p4-stack-limit"
+                                                         instruments: nil];
+  [_bundles addObject: path];
+  uint32_t saved = GSPAllocationStackLimit;
+  GSPTrace *t = nil;
+  NSError *error = nil;
+  @try
+    {
+      GSPAllocationStackLimit = 1;   /* stack 1 is already too big */
+      t = [GSPTrace traceWithPath: path error: &error];
+    }
+  @finally { GSPAllocationStackLimit = saved; }
+  GSPProcess *p = t.targetProcess;
+  BOOL raised = NO;
+  @try { (void)p.allocationEventCount; }
+  @catch (NSException *e) { raised = [[e name] isEqual: GSPTracePoisonedException]; }
+  XCTAssertTrue(t == nil || raised, @"the read fails or the process is unusable");
+  XCTAssertTrue(t != nil || [[error localizedDescription] rangeOfString: @"more stacks"].location != NSNotFound,
+                @"%@", error);
 }
 
 /* A shrink that fails keeps the table where it was, with its capacity,

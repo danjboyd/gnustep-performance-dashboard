@@ -37,17 +37,29 @@ typedef struct GSPThreadStateEvent
   uint32_t state; /* proc character, '?' unavailable, 'X' exited */
 } GSPThreadStateEvent;
 
+/* 32 bytes: a large trace has tens of millions of these.  A realloc's
+   source address is not stored here (few events have one): isRealloc
+   marks the event, and -reallocSourceOfAllocationEvent: or the
+   reallocSources table gives its address.  */
 typedef struct GSPAllocationEvent
 {
   GSPTime time;
   uint64_t address;
   uint64_t size;
-  uint64_t oldAddress;  /* realloc source, 0 otherwise */
-  uint32_t stack;       /* stack table index, 0 = none */
+  uint32_t stack : 30;  /* stack table index, 0 = none */
+  uint32_t isFree : 1;
+  uint32_t isRealloc : 1;
   uint32_t tid;
-  uint8_t isFree;
-  uint8_t reserved[7];
 } GSPAllocationEvent;
+
+/* The source address of a realloc, for the allocation event at
+   eventIndex.  A process's table is sorted by eventIndex.  */
+typedef struct GSPReallocSource
+{
+  GSPTime time;
+  uint64_t eventIndex;
+  uint64_t oldAddress;
+} GSPReallocSource;
 
 typedef struct GSPTagEvent
 {
@@ -220,6 +232,12 @@ typedef struct GSPIOEvent
 @property (nonatomic, readonly) NSUInteger sampleCount;
 @property (nonatomic, readonly) const GSPAllocationEvent *allocationEvents;
 @property (nonatomic, readonly) NSUInteger allocationEventCount;
+/* One entry per allocation event with isRealloc, in event order; NULL
+   when there are none.  */
+@property (nonatomic, readonly) const GSPReallocSource *reallocSources;
+@property (nonatomic, readonly) NSUInteger reallocSourceCount;
+/* The address a realloc event moved from; 0 for any other event.  */
+- (uint64_t) reallocSourceOfAllocationEvent: (NSUInteger)index;
 @property (nonatomic, readonly) const GSPTagEvent *tagEvents;
 @property (nonatomic, readonly) NSUInteger tagEventCount;
 @property (nonatomic, readonly) const GSPRefCountEvent *refCountEvents;

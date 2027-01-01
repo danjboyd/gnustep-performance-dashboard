@@ -30,6 +30,9 @@
 - (void) allocAt: (uint64_t)t address: (uint64_t)a size: (uint64_t)size stack: (uint32_t)stack;
 - (void) allocAt: (uint64_t)t address: (uint64_t)a size: (uint64_t)size stack: (uint32_t)stack tid: (uint32_t)tid;
 - (void) freeAt: (uint64_t)t address: (uint64_t)a;
+/* A realloc that moved (or kept) block `from` to `a`.  */
+- (void) reallocAt: (uint64_t)t address: (uint64_t)a from: (uint64_t)from
+              size: (uint64_t)size stack: (uint32_t)stack tid: (uint32_t)tid;
 - (void) tagAt: (uint64_t)t address: (uint64_t)a classString: (uint32_t)sid;
 - (void) signpostAt: (uint64_t)t kind: (uint32_t)kind spid: (uint64_t)spid
                name: (uint32_t)nameID category: (uint32_t)catID message: (const char *)msg;
