@@ -5224,6 +5224,31 @@ elf_symbol_value(NSString *path, const char *want)
   XCTAssertEqual([real count], (NSUInteger)3);
 }
 
+- (void) testCapableUnmarkedSampleDoesNotDependOnAvailableAgentSymbols
+{
+#if defined(__linux__)
+  NSString *agentPath = [GSPRecorder agentLibraryPath];
+  uint64_t marker = elf_symbol_value(agentPath, "gsp_real_call");
+  XCTAssertNotEqual(marker, (uint64_t)0);
+  if (!marker)
+    return;
+  for (NSString *path in @[agentPath, @"/no-such-recording-machine/libgsperf-agent.so"])
+    {
+      TraceBuilder *b = named_builder();
+      [b sampleAttributionStream];
+      const uint64_t agent = 0x70000000;
+      [b image: path.fileSystemRepresentation base: agent start: agent end: agent + 0x1000000];
+      const uint64_t frames[] = { A_HELPER + 0x10, agent + marker + 1, A_RUN + 0x10, A_MAIN + 0x10 };
+      [b sampleAt: b.start + MS tid: 4242 kind: GSP_SAMPLE_CPU weight: 1
+             frames: frames count: 4];
+      [b end: b.start + 2 * MS];
+      GSPProcess *p = [self traceFrom: b name: @"unmarked-capable-agent" instruments: nil].targetProcess;
+      NSArray *symbols = [p.symbolicator symbolsForStack: p.samples[0].stack];
+      XCTAssertEqualObjects([[symbols firstObject] name], @"run");
+    }
+#endif
+}
+
 /* A sample taken while the agent's own libunwind call runs: the agent puts
    an address inside gsp_unwind_here at frame 1 (libunwind has no frame
    records, so nothing else of the agent appears).  It is the agent's own
