@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Reading a large trace keeps less of its file resident: each 256 MiB
+  already parsed is released from the process (Linux and other
+  mmap platforms; Windows reads as before). The pages stay in the page
+  cache, so this changes resident-set accounting (RSS, peak RSS) rather
+  than freeing memory the system couldn't reclaim. On a 2.6 GB trace the
+  process's peak RSS falls from 5.37 GB to 2.88 GB, with open times warm
+  and cold unchanged within 1% and the same results.
+
 - Opening a finished trace's allocations needs less memory: the
   allocation analysis builds its 16-byte rows directly, instead of first
   building a 48-byte record for every allocation and copying it. On a

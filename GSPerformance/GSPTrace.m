@@ -21,6 +21,42 @@
 #  include <unistd.h>
 #endif
 
+/* Bytes parsed between releases of a read's mapping (below; Windows
+   reads through NSData and releases nothing).  A test may lower it (1
+   releases after every record) to check that released pages read back
+   the same.  256 MiB keeps the file pages resident during a read below
+   the tables' own size; warm and cold opens measured within 1% of not
+   releasing (64 MiB cost warm opens about 4%).  */
+unsigned long long GSPTraceReleaseWindow = 256ull << 20;
+
+#if !defined(_WIN32)
+/* A read maps the whole events file and parses it front to back.  Each
+   window already parsed is released from the process (MADV_DONTNEED on
+   the read-only shared file mapping: the pages leave the process's
+   resident set, the page cache keeps them, and touching one again reads
+   it back from the file), so a large trace's file pages don't stay
+   resident next to its tables until the read ends.  This is resident-set
+   (RSS, VmHWM) accounting: the pages are clean file cache either way.
+   madvise failing changes nothing but the accounting, so it is ignored.  */
+static void
+gsp_release_parsed(const uint8_t *base, unsigned long long *released,
+                   unsigned long long parsed)
+{
+  static unsigned long long page;
+  if (page == 0)
+    {
+      long size = sysconf(_SC_PAGESIZE);
+      page = size > 0 ? (unsigned long long)size : 4096;
+    }
+  unsigned long long end = parsed & ~(page - 1);
+  if (end > *released)
+    {
+      (void)madvise((void *)(base + *released), end - *released, MADV_DONTNEED);
+      *released = end;
+    }
+}
+#endif
+
 NSString * const GSPTraceErrorDomain = @"GSPTraceErrorDomain";
 
 /* The time of the record that set the current name.  A thread's
@@ -418,6 +454,11 @@ GSP_DEFINE_RUN_SORT(tag_sort_wide, GSPTagEvent, NSUInteger)
   uint32_t _interval, _wallInterval;
   uint64_t _dropped;
   NSMutableArray *_diagnostics;
+  /* While parseMore: parses its own mapping of the events file: the
+     mapping, and how far from its start it has been released.  NULL for
+     any other bytes (the NSData path), which must never be released.  */
+  const uint8_t *_releaseBase;
+  unsigned long long _released;
   /* Compiled methods recorded as selector references (v0.1.18+).  */
   NSMutableDictionary *_selectorImages;   /* NSNumber handle -> GSPSelectorImage */
   gsp_selector_ref_payload *_selectorRefs;
@@ -1680,6 +1721,8 @@ compare_raw_signposts(const void *a, const void *b)
             {
               bytes = map;
               ok = YES;
+              /* Read once, front to back; a hint, so a failure is ignored.  */
+              (void)madvise(map, length, MADV_SEQUENTIAL);
             }
           else
             map = NULL;
@@ -1712,6 +1755,9 @@ compare_raw_signposts(const void *a, const void *b)
               && (header->start_ns != _start || header->pid != (uint32_t)_pid))
             process = [[GSPProcess alloc] initWithPath: _streamPath];
         }
+#if !defined(_WIN32)
+      process->_releaseBase = map;
+#endif
       ok = [process parseBytes: bytes length: length error: error];
     }
   @catch (NSException *e)
@@ -1724,6 +1770,7 @@ compare_raw_signposts(const void *a, const void *b)
   @finally
     {
 #if !defined(_WIN32)
+      process->_releaseBase = NULL;
       if (map != NULL)
         munmap(map, length);
 #endif
@@ -1775,6 +1822,9 @@ compare_raw_signposts(const void *a, const void *b)
      parseMore:, including when the previous epoch was already finished. */
   if (_clean) return YES;
   unsigned long long before = _offset;
+#if !defined(_WIN32)
+  _released = 0;
+#endif
   while (_offset + sizeof(gsp_record) <= length)
     {
       const gsp_record *r = (const gsp_record *)(bytes + _offset);
@@ -1799,6 +1849,10 @@ compare_raw_signposts(const void *a, const void *b)
       [self handleRecord: r payload: (const uint8_t *)(r + 1)
                   length: r->size - sizeof(gsp_record)];
       _offset += r->size;
+#if !defined(_WIN32)
+      if (_releaseBase != NULL && _offset - _released >= GSPTraceReleaseWindow)
+        gsp_release_parsed(_releaseBase, &_released, _offset);
+#endif
     }
   if (_offset != before)
     {

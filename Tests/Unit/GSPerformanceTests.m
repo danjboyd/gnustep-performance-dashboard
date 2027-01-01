@@ -2881,6 +2881,54 @@ m1_read(NSString *path, BOOL failCompaction)
   XCTAssertEqual(GSPProcessTableCapacity(p, "gsp_selector_ref_payload"), (NSUInteger)0);
 }
 
+/* The read releases each parsed window of its mapping of the events file
+   (GSPTrace.m); a test may lower the window.  */
+extern unsigned long long GSPTraceReleaseWindow;
+
+/* Releasing parsed pages changes no result: with a release after every
+   record, a whole read and a read in two parts (the second after the
+   file grew, parsing on from where the first stopped) equal a read that
+   releases nothing.  */
+- (void) testReleasedParsedPagesReadBackTheSame
+{
+  TraceBuilder *b = m1_builder();
+  NSData *full = b.data;
+  NSString *path = [b writeBundleNamed: @"m2-release" instruments: nil];
+  [_bundles addObject: path];
+  NSString *stream = [path stringByAppendingPathComponent: @"events-4242.bin"];
+  unsigned long long saved = GSPTraceReleaseWindow;
+  GSPTrace *kept = nil, *released = nil, *grown = nil;
+  BOOL reloaded = NO;
+  @try
+    {
+      GSPTraceReleaseWindow = ULLONG_MAX;
+      kept = [GSPTrace traceWithPath: path error: NULL];
+      GSPTraceReleaseWindow = 1;
+      released = [GSPTrace traceWithPath: path error: NULL];
+      [[full subdataWithRange: NSMakeRange(0, [full length] / 2)] writeToFile: stream atomically: NO];
+      grown = [GSPTrace traceWithPath: path error: NULL];
+      [full writeToFile: stream atomically: NO];
+      reloaded = [grown reload: NULL];
+    }
+  @finally
+    {
+      GSPTraceReleaseWindow = saved;
+    }
+  XCTAssertNotNil(kept);
+  XCTAssertNotNil(released);
+  XCTAssertTrue(reloaded);
+  GSPProcess *k = kept.targetProcess;
+  XCTAssertTrue(k.finishedCleanly);
+  XCTAssertEqual(k.allocationEventCount, (NSUInteger)1105);
+  for (GSPTrace *t in @[ released, grown ])
+    {
+      GSPProcess *p = t.targetProcess;
+      XCTAssertTrue(p.finishedCleanly);
+      XCTAssertEqualObjects(canonical_process(p), canonical_process(k));
+      XCTAssertEqualObjects(canonical_analyses(t, p), canonical_analyses(kept, k));
+    }
+}
+
 /* A shrink that fails keeps the table where it was, with its capacity,
    and every result equals the compacted read's.  */
 - (void) testFailedCompactionKeepsTablesAndResults
