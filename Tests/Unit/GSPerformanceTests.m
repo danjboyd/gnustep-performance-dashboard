@@ -5220,7 +5220,7 @@ elf_symbol_value(NSString *path, const char *want)
   NSArray *real = [p.symbolicator symbolsForStack: p.samples[0].stack];
   NSArray *plain = [p.symbolicator symbolsForStack: p.samples[1].stack];
   XCTAssertEqualObjects([[real firstObject] name], @"helper");
-  XCTAssertEqualObjects([[plain firstObject] name], @"run");
+  XCTAssertEqualObjects([[plain firstObject] name], @"-[Worker run]");
   XCTAssertEqual([real count], (NSUInteger)3);
 }
 
@@ -5244,7 +5244,7 @@ elf_symbol_value(NSString *path, const char *want)
       [b end: b.start + 2 * MS];
       GSPProcess *p = [self traceFrom: b name: @"unmarked-capable-agent" instruments: nil].targetProcess;
       NSArray *symbols = [p.symbolicator symbolsForStack: p.samples[0].stack];
-      XCTAssertEqualObjects([[symbols firstObject] name], @"run");
+      XCTAssertEqualObjects([[symbols firstObject] name], @"-[Worker run]");
     }
 #endif
 }
