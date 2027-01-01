@@ -65,21 +65,31 @@ for name, runner, bundle, failures, command in cases:
                          '$children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $id"); '
                          'foreach ($child in $children) { $queue.Enqueue([int]$child.ProcessId) } }; '
                          '$rows | ConvertTo-Json -Depth 4')
-            tree = subprocess.run(['powershell.exe', '-NoProfile', '-Command', inventory],
-                                  capture_output=True, timeout=25)
-            (out / f'{name}.process-tree.json').write_bytes(tree.stdout)
+            try:
+                tree = subprocess.run(['powershell.exe', '-NoProfile', '-Command', inventory],
+                                      capture_output=True, timeout=25)
+                (out / f'{name}.process-tree.json').write_bytes(tree.stdout)
+            except subprocess.TimeoutExpired:
+                (out / f'{name}.process-tree.error').write_text('Owned-process query exceeded 25 seconds.\n')
             with (out / f'{name}.gdb.log').open('wb') as stacks:
-                command = [gdb, '--batch', '--nx', '-ex', 'set pagination off',
+                gdb_command = [gdb, '--batch', '--nx', '-ex', 'set pagination off',
                            '-ex', 'set confirm off', '-p', str(process.pid),
                            '-ex', 'info threads', '-ex', 'thread apply all bt',
                            '-ex', 'info sharedlibrary', '-ex', 'detach', '-ex', 'quit']
                 try:
-                    subprocess.run(command, env=env, stdout=stacks, stderr=subprocess.STDOUT, timeout=35)
+                    subprocess.run(gdb_command, env=env, stdout=stacks, stderr=subprocess.STDOUT, timeout=35)
                 except subprocess.TimeoutExpired:
                     stacks.write(b'\nPD_PROBE debugger exceeded its 35-second budget\n')
         finally:
             if process.poll() is None:
-                process.kill()
+                try:
+                    killed = subprocess.run(['taskkill.exe', '/PID', str(process.pid), '/T', '/F'],
+                                            capture_output=True, timeout=10)
+                    (out / f'{name}.cleanup.log').write_bytes(killed.stdout + killed.stderr)
+                except subprocess.TimeoutExpired:
+                    pass
+                if process.poll() is None:
+                    process.kill()
                 process.wait(timeout=10)
     text = (out / f'{name}.log').read_text(encoding='utf-8', errors='replace')
     markers = [line for line in text.splitlines() if 'PD_PROBE' in line]
