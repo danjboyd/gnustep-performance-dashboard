@@ -2,11 +2,14 @@
 
 ## Unreleased
 
-- The packaging driver and bundled updater move to gnustep-packager v0.1.35.
+- The packaging driver and bundled updater move to gnustep-packager v0.1.36.
   This adopts its Windows helper argument/path fixes and handles an update
   asset whose optional kind is absent without losing the update plan. Install
   errors say "Update Not Installed", and Windows download-path errors use
-  consistent backslashes.
+  consistent backslashes. Failed installs restart the installed app; automatic
+  checks remember policy-refused versions while manual checks still explain
+  and offer them. MSI validation now checks shortcut, file association and
+  URL-scheme launch behavior and uninstall cleanup.
 
 - `gstrace report hangs` breaks each hang down by all of its main-thread
   samples: the top functions (`--limit`, default 5) by self time and by
