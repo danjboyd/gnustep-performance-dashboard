@@ -13,6 +13,7 @@ portability = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(portability)
 
 CAP, OVERHEAD, REAL = 128, 16, 32
+FLAGS_OFFSET = struct.calcsize("<8sIIIIQQI")
 REC = struct.Struct("<HHIQII")
 
 
@@ -38,7 +39,7 @@ def synthetic(cli):
                 portability.synthetic(trace)
                 stream = trace / "events-4242.bin"
                 data = bytearray(stream.read_bytes())
-                struct.pack_into("<I", data, 20, cap)
+                struct.pack_into("<I", data, FLAGS_OFFSET, cap)
                 first = next(o for o, k, f, n, a in records(data) if k == 5)
                 struct.pack_into("<H", data, first + 2, flag)
                 stream.write_bytes(data)
@@ -60,7 +61,7 @@ def native(cli, source, require_overhead):
     assert streams
     for stream in streams:
         data = stream.read_bytes()
-        assert struct.unpack_from("<I", data, 20)[0] & CAP, "writer omitted capability"
+        assert struct.unpack_from("<I", data, FLAGS_OFFSET)[0] & CAP, "writer omitted capability"
         for o, kind, flags, size, aux in records(data):
             if flags & (OVERHEAD | REAL):
                 assert kind == 5 and aux in (1, 3), "attribution on non-CPU record"

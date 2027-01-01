@@ -229,7 +229,7 @@ def verify(cli, bundle):
     trace = bundle / "recording.gstrace"
     expected = json.loads((bundle / "summary.json").read_text(encoding="utf-8"))
     actual = summary(cli, trace)
-    capped = any(struct.unpack_from("<I", stream.read_bytes(), 20)[0] & 128
+    capped = any(struct.unpack_from("<I", stream.read_bytes(), struct.calcsize("<8sIIIIQQI"))[0] & 128
                  for stream in trace.glob("events-*.bin"))
     if capped:
         equivalent(canonical(expected), canonical(actual))
