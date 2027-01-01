@@ -88,6 +88,23 @@ jobs:
           if-no-files-found: warn
           retention-days: 3
 
+      - name: Minimal rethrow against isolated v2.3 and master runtimes on Linux
+        if: github.ref == 'refs/heads/work/xctest-exit-probe'
+        run: |
+          set -e
+          . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
+          export LD_LIBRARY_PATH="$PREFIX/System/Library/Libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          sh Tests/diagnostics/compare-rethrow-runtimes.sh Tests/out/minimal-rethrow
+
+      - name: Keep Linux minimal rethrow evidence
+        if: always() && github.ref == 'refs/heads/work/xctest-exit-probe'
+        uses: actions/upload-artifact@v4
+        with:
+          name: minimal-rethrow-linux
+          path: Tests/out/minimal-rethrow/results-*
+          if-no-files-found: warn
+          retention-days: 3
+
       - name: Pinned packager upstream regression checks
         run: |
           . "$PREFIX/System/Library/Makefiles/GNUstep.sh"
