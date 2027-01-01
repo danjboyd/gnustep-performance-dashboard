@@ -3259,6 +3259,17 @@ tag_cases(uint64_t base)
             }
           XCTAssertEqualObjects(analyses[0], analyses[1], @"case %lu", (unsigned long)c);
         }
+      @catch (_XCTestCaseInterruptionException *interruption)
+        {
+          /* Consume the recorded stop before the buffer-cleanup @finally can
+             implicitly rethrow it through ARC (CI53168363302). */
+          if ([interruption class] != [_XCTestCaseInterruptionException class]
+              || [[self testRun] totalFailureCount] == 0)
+            @throw;
+          if (forceMismatch)
+            fprintf(stderr, "PD_TAG_SORT_PROBE recorded interruption handled\n");
+          return;
+        }
       @finally
         {
           free(old);
