@@ -32,6 +32,16 @@ receipt = {'returncode': result.returncode, 'issues': len(issues),
            'bundlesRemoved': bool(paths) and all(not p.exists() for p in paths),
            'failedRunSummary': 'test cases FAILED' in text}
 (args.output / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
+if receipt['returncode'] != 1 or not receipt['failedRunSummary']:
+    debugger = shutil.which('gdb')
+    if debugger:
+        with (args.output / 'unexpected-exit.gdb.log').open('wb') as log:
+            try:
+                subprocess.run([debugger, '--batch', '--nx', '-ex', 'set pagination off',
+                                '-ex', 'run', '-ex', 'thread apply all bt', '--args', *command],
+                               env=env, stdout=log, stderr=subprocess.STDOUT, timeout=30)
+            except subprocess.TimeoutExpired:
+                log.write(b'\nDiagnostic debugger exceeded30 seconds.\n')
 assert receipt['returncode'] == 1 and receipt['issues'] == 1, receipt
 assert all(receipt[k] for k in ('buffersReleased', 'settingRestored', 'bundlesRemoved', 'failedRunSummary')), receipt
 print('PASS tag-sort fail-fast: exactly one issue; buffers freed, setting restored and normal teardown completed.')
