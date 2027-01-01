@@ -31,6 +31,8 @@ for name, runner, bundle, failures in [
     ('instrumented-full-fail', 'instrumented', full, 1),
     ('instrumented-minimal-many', 'instrumented', minimal, 1000),
     ('instrumented-full-many', 'instrumented', full, 1000),
+    ('instrumented-minimal-bulk', 'instrumented', minimal, 250000),
+    ('instrumented-full-bulk', 'instrumented', full, 250000),
 ]:
     executable = source / f'obj/xctest-{runner}.exe'
     assert executable.is_file()
@@ -54,7 +56,7 @@ for name, runner, bundle, failures, command in cases:
         process = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT)
         stalled = False
         try:
-            process.wait(timeout=20)
+            process.wait(timeout=90 if failures > 1000 else 20)
         except subprocess.TimeoutExpired:
             stalled = True
             # Query only this owned root and its descendants, never unrelated jobs.

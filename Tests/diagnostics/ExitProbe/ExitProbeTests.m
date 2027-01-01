@@ -12,5 +12,7 @@
   fprintf(stderr, "PD_PROBE fixture failures=%u\n", count);
   for (unsigned i = 0; i < count; i++)
     XCTFail(@"intentional exit probe %u", i);
+  fprintf(stderr, "PD_PROBE fixture loop completed\n");
+  fflush(stderr);
 }
 @end
