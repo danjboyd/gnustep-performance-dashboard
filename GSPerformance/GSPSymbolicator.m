@@ -1469,7 +1469,8 @@ is_agent(GSPSymbol *s)
      event stacks).  */
   GSPSymbol *leafAgent = sawAgent ? [self symbolForFrame: f[first] index: first] : nil;
   if (sawAgent && [self stackIsCPUOnly: stack]
-      && (attribution == GSP_FRAMES_REAL_CALL || [self agentMarksRealCalls: f[first]]))
+      && (attribution == GSP_FRAMES_REAL_CALL
+          || (!_process.sampleAttributionRecorded && [self agentMarksRealCalls: f[first]])))
     {
       if (attribution == GSP_FRAMES_REAL_CALL || [leafAgent.name isEqualToString: @"gsp_real_call"])
         keepLeaf = YES;
