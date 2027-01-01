@@ -14,10 +14,10 @@ pin in `packaging/release-inputs.json`), with these local build changes:
   pass reproducible source-prefix maps while keeping SDK flags and caller
   `OBJCFLAGS`. The parent passes its explicit `GNUSTEP_CONFIG` too.
 
-- Source: gnustep-packager v0.1.34
-  (`3682fc971f80d1e5771fdc8a42fa5f2257e75f56`), from the release tag, with
+- Source: gnustep-packager v0.1.35
+  (`11069cc4e5fc1ad05a54d5e9c066ff0b4bcabf22`), from the release tag, with
   no additional upstream commits.
-- The **whole** `objc/` source tree equals `updater/objc` at v0.1.34 once
+- The **whole** `objc/` source tree equals `updater/objc` at v0.1.35 once
   exactly `OBJCFLAGS += -DHAVE_MODE_T` and the documented
   `$(GP_EXTRA_OBJCFLAGS)` additions are removed from the three Makefiles.
   `VENDORED.sha256` records that complete upstream inventory and normalized
@@ -27,7 +27,10 @@ pin in `packaging/release-inputs.json`), with these local build changes:
   directory, and an overlong staging path fails clearly. Missing prepared
   updates are distinguished from another window's update. Optional asset
   `kind` is omitted safely when absent and rejected when it is not a string.
-  These are upstream changes, not local updater behavior patches.
+  Install-stage errors now say "Update Not Installed", while check errors
+  retain "Update Check Failed"; Windows long-download-path errors use
+  backslashes consistently. These are upstream changes, not local updater
+  behavior patches.
 - Windows-specific files and Windows inputs/workflows were not edited.
   Shared updater behavior still needs separate Windows qualification.
 
@@ -60,6 +63,6 @@ and leaves an empty relaunch vector while normal Dashboard startup continues.
 
 ## Reviewed and deferred
 
-None. This copy includes all released updater changes through v0.1.34.
+None. This copy includes all released updater changes through v0.1.35.
 The release check still fails if a later release changes the updater without
 being adopted or explicitly reviewed and deferred.
