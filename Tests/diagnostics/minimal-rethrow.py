@@ -19,6 +19,12 @@ runtimes = list(a.build.rglob('*objc*.dll' if windows else 'libobjc.so.*'))
 runtimes = [p for p in runtimes if p.is_file() and not p.is_symlink()]
 assert len(runtimes) == 1, runtimes
 runtime = runtimes[0].resolve()
+metadata = {'revision': a.revision, 'platform': os.name}
+for key, command in (('compiler', ['clang', '--version']),
+                     ('objcFlags', ['gnustep-config', '--objc-flags']),
+                     ('baseLibraries', ['gnustep-config', '--base-libs'])):
+    metadata[key] = subprocess.check_output(command, text=True)
+(a.output / 'metadata.json').write_text(json.dumps(metadata, indent=2) + '\n')
 results = []
 for mode in ('mrc', 'arc'):
     for opt in ('0', '2'):
