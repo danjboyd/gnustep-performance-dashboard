@@ -355,6 +355,28 @@ CI refuses an existing toolchain installation. Provenance includes the input
 lock, embedded component inventory and compiler version. Debian package
 versions are recorded; this is not a bit-for-bit reproducibility claim.
 
+## Vendored updater guard policy
+
+`Tests/vendored-updater-release-checks.py` separates source integrity from
+awareness of newer packager releases. Required CI always rejects a mismatched
+recorded tag/revision, file inventory or normalized source copy. It also checks
+the newer-release review/deferred list for freshness.
+
+Only an ordinary `push` with an unambiguous `refs/heads/work/*` ref and no PR
+base may warn about unreviewed newer updater releases. Main, `feature/*`,
+`release/*`, tags, PRs (including PRs into those integration refs), local/manual
+runs and unknown or contradictory contexts remain strict. A warning never
+counts as review or deferral. A local release qualification can explicitly use
+`--require-fresh`; there is no option to downgrade a strict context.
+
+CI writes `Tests/out/vendored-updater-release.json` and retains it in the
+`packager-upstream-checks` artifact, including failed checks. It records the
+context, effective policy, pinned tag/revision, newest release/revision, separate
+integrity and freshness results, and the unreviewed-change diagnostic. Integrity
+can fail even when freshness is only a warning. The default optional offline
+check still reports unavailable when upstream cannot be fetched; required CI
+uses `PD_REQUIRE_PACKAGER=1`, so an unavailable source is fatal on every ref.
+
 ## Updates
 
 The app uses the vendored gnustep-packager updater (GPUpdaterCore,

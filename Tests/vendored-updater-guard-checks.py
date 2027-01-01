@@ -4,11 +4,17 @@ local repository: a newer packager release with the same updater/objc
 passes, and one that changes it fails, naming the release where the
 difference starts, unless VENDORED.md records that release as reviewed and
 deferred with exactly the files it changes."""
+import contextlib
 import importlib.util
+import io
+import json
+import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('release_checks', ROOT/'Tests/vendored-updater-release-checks.py')
@@ -93,6 +99,112 @@ class Guard(unittest.TestCase):
         message = self.failure('v0.1.31', ['v0.1.31', 'v0.1.32'], {'v0.1.32': {'a.m'}})
         self.assertIn('starts in v0.1.32', message or '')
         self.assertIn("VENDORED.md lists other files: ['a.m']", message or '')
+
+    def consumer_with_newer_release(self):
+        content = {f'updater/objc/{name}': 'OBJCFLAGS := base\nclang $(OBJCFLAGS)\n'
+                   for name in release_checks.MAKEFILES}
+        content['updater/objc/GPUpdaterCore/Source/a.m'] = 'original\n'
+        self.release('v0.1.1', content)
+        revision = subprocess.check_output(['git', '-C', str(self.repo), 'rev-parse', 'HEAD'], text=True).strip()
+        self.release('v0.1.2', {'updater/objc/GPUpdaterCore/Source/a.m': 'new release\n'})
+        temporary = tempfile.TemporaryDirectory(prefix='pd-guard-consumer-')
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        vendor = root / 'third_party/gnustep-packager-updater'
+        for name, raw in content.items():
+            relative = name.removeprefix('updater/objc/')
+            if relative in release_checks.MAKEFILES:
+                raw += release_checks.MODE_T
+                raw = raw.replace('clang $(OBJCFLAGS)', 'clang $(OBJCFLAGS)' + release_checks.EXTRA)
+            path = vendor / 'objc' / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(raw)
+        (vendor / 'VENDORED.md').write_text(
+            f'Source: gnustep-packager v0.1.1\n(`{revision}`)\n\n## Reviewed and deferred\n\nNone.\n')
+        subprocess.run(['git', '-C', str(root), 'init', '-q'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', str(root), 'add', '-A'], check=True, capture_output=True)
+        return root, vendor
+
+    def run_consumer(self, root, vendor, ref, base='', event='push', require_fresh=False):
+        receipt = root / 'receipt.json'
+        output = io.StringIO()
+        env = {'GITHUB_EVENT_NAME': event, 'GITHUB_REF': ref,
+               'GITHUB_BASE_REF': base, 'PD_REQUIRE_PACKAGER': '1'}
+        with mock.patch.object(release_checks, 'ROOT', root), \
+             mock.patch.object(release_checks, 'VENDOR', vendor), \
+             mock.patch.dict(os.environ, env), contextlib.redirect_stdout(output):
+            args = ['--packager', str(self.repo), '--receipt', str(receipt)]
+            if require_fresh:
+                args.append('--require-fresh')
+            result = release_checks.main(args)
+        return result, output.getvalue(), json.loads(receipt.read_text())
+
+    def test_new_release_warns_only_for_ordinary_work_push(self):
+        root, vendor = self.consumer_with_newer_release()
+        for event, ref, base, warning in [
+            ('push', 'refs/heads/work/probe', '', True),
+            ('push', 'refs/heads/main', '', False),
+            ('push', 'refs/heads/feature/v0120', '', False),
+            ('push', 'refs/heads/release/v0.1.1', '', False),
+            ('push', 'refs/tags/v0.1.1', '', False),
+            ('pull_request', 'refs/pull/1/merge', 'main', False),
+            ('pull_request', 'refs/heads/work/probe', 'feature/v0120', False),
+            ('pull_request', 'refs/heads/work/probe', 'release/v0.1.1', False),
+            ('pull_request_target', 'refs/heads/work/probe', 'main', False),
+            ('workflow_dispatch', 'refs/heads/work/probe', '', False),
+            ('', '', '', False),
+            ('push', 'refs/heads/work/', '', False),
+            ('push', 'refs/heads/work/probe', 'main', False),
+            ('push', 'refs/heads/work/../main', '', False),
+        ]:
+            with self.subTest(event=event, ref=ref, base=base):
+                code, output, receipt = self.run_consumer(root, vendor, ref, base, event)
+                self.assertEqual(code, 0 if warning else 1, output)
+                self.assertEqual(receipt['integrity']['status'], 'pass')
+                self.assertEqual(receipt['freshness']['status'], 'warn' if warning else 'fail')
+                self.assertEqual(receipt['freshness']['newestRelease'], 'v0.1.2')
+                self.assertRegex(receipt['freshness']['newestRevision'], r'^[0-9a-f]{40}$')
+                self.assertFalse(receipt['countsAsReview'])
+                self.assertIn('GPUpdaterCore/Source/a.m', receipt['freshness']['unreviewedChange'])
+                self.assertNotIn('same updater/objc', output)
+                if warning:
+                    self.assertIn('WARNING - freshness only:', output)
+                    self.assertIn('not a review or deferral', output)
+
+    def test_explicit_freshness_requirement_cannot_be_downgraded_by_work_ref(self):
+        root, vendor = self.consumer_with_newer_release()
+        code, output, receipt = self.run_consumer(root, vendor, 'refs/heads/work/probe', require_fresh=True)
+        self.assertEqual(code, 1, output)
+        self.assertEqual(receipt['freshnessMode'], 'strict')
+
+    def test_source_tampering_is_fatal_on_work_push_even_with_freshness_warning(self):
+        root, vendor = self.consumer_with_newer_release()
+        (vendor / 'objc/GPUpdaterCore/Source/a.m').write_text('tampered\n')
+        code, output, receipt = self.run_consumer(root, vendor, 'refs/heads/work/probe')
+        self.assertEqual(code, 1, output)
+        self.assertEqual(receipt['integrity']['status'], 'fail')
+        self.assertEqual(receipt['freshness']['status'], 'warn')
+        self.assertIn('beyond the documented Makefile changes', output)
+
+    def test_wrong_recorded_revision_is_fatal_on_work_push(self):
+        root, vendor = self.consumer_with_newer_release()
+        newer = subprocess.check_output(['git', '-C', str(self.repo), 'rev-parse', 'v0.1.2'], text=True).strip()
+        path = vendor / 'VENDORED.md'
+        path.write_text(re.sub(r'[0-9a-f]{40}', newer, path.read_text()))
+        code, output, receipt = self.run_consumer(root, vendor, 'refs/heads/work/probe')
+        self.assertEqual(code, 1, output)
+        self.assertEqual(receipt['integrity']['status'], 'fail')
+        self.assertIn('VENDORED.md records', output)
+
+    def test_added_local_file_is_fatal_on_work_push(self):
+        root, vendor = self.consumer_with_newer_release()
+        path = vendor / 'objc/new.m'
+        path.write_text('unreleased\n')
+        subprocess.run(['git', '-C', str(root), 'add', str(path)], check=True, capture_output=True)
+        code, output, receipt = self.run_consumer(root, vendor, 'refs/heads/work/probe')
+        self.assertEqual(code, 1, output)
+        self.assertEqual(receipt['integrity']['status'], 'fail')
+        self.assertIn('file sets differ', output)
 
     def test_vendored_md_entries_parse(self):
         text = ('# Vendored\n\nSource: x\n\n## Reviewed and deferred\n\nIntro.\n\n'

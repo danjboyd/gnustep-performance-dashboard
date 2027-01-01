@@ -6,7 +6,7 @@ the release from gnustep-packager itself and requires:
 
 - every packager release after the recorded one that changes updater/objc
   is listed in VENDORED.md's "Reviewed and deferred" section, with the date,
-  the reason and exactly the files it changes; so the check fails when the
+  the reason and exactly the files it changes on strict refs; freshness fails when the
   packager publishes a release that changes the updater and nobody has
   reviewed it, not only when this copy drifts, and names the first such
   release. A newer release that leaves updater/objc alone passes, with a
@@ -16,12 +16,20 @@ the release from gnustep-packager itself and requires:
 - with the documented local Makefile changes removed, the vendored copy
   equals the release's updater/objc, file for file.
 
+Pinned tag/revision, inventory and normalized source integrity stay fatal in
+required CI on every ref. New-release freshness is a warning only for an
+unambiguous push to refs/heads/work/*. Main, feature/*, release/*, tags, all
+PRs (including integration targets), local/manual runs and unknown contexts
+remain strict. Warnings never count as review or deferral.
+
 Usage: vendored-updater-release-checks.py [--packager GIT_DIR_OR_URL]
+       [--receipt PATH] [--require-fresh]
 The default clones the public repository into a temporary directory. When
 it cannot be reached (offline), the check skips with a message and exit 0;
 set PD_REQUIRE_PACKAGER=1 to make that a failure (push CI does).
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -108,13 +116,42 @@ def files(directory):
     return {str(p.relative_to(directory)) for p in directory.rglob('*') if p.is_file()}
 
 
-def main():
+def freshness_mode(environment, require_fresh=False):
+    """Only an unambiguous ordinary work-branch push can warn. Integration
+    refs, PR targets, tags, manual/local runs and unknown contexts stay strict.
+    A caller may require strict freshness, never request a downgrade."""
+    event = environment.get('GITHUB_EVENT_NAME', '')
+    ref = environment.get('GITHUB_REF', '')
+    base = environment.get('GITHUB_BASE_REF', '')
+    work = re.fullmatch(r'refs/heads/work/[A-Za-z0-9][A-Za-z0-9._/-]*', ref)
+    valid = work and not any(part in ('', '.', '..') for part in ref.split('/'))
+    valid = valid and '..' not in ref and not ref.endswith('.')
+    return 'warn' if not require_fresh and event == 'push' and valid and not base else 'strict'
+
+
+def write_receipt(path, receipt):
+    if path:
+        destination = Path(path)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n')
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--packager', default=DEFAULT_PACKAGER)
-    args = parser.parse_args()
+    parser.add_argument('--receipt', help='write the integrity/freshness result as JSON')
+    parser.add_argument('--require-fresh', action='store_true',
+                        help='require strict freshness even on a work-branch push')
+    args = parser.parse_args(argv)
     tag, release = recorded()
     failures = []
     notes = []
+    mode = freshness_mode(os.environ, args.require_fresh)
+    receipt = {'schemaVersion': 1, 'recorded': {'tag': tag, 'revision': release},
+               'context': {key: os.environ.get(key, '') for key in
+                           ('GITHUB_EVENT_NAME', 'GITHUB_REF', 'GITHUB_BASE_REF')},
+               'freshnessMode': mode, 'integrity': {'status': 'unavailable'},
+               'freshness': {'status': 'unavailable'}, 'countsAsReview': False}
     with tempfile.TemporaryDirectory(prefix='pd-vendored-release-') as temporary:
         work = Path(temporary)
         repo = work/'packager.git'
@@ -122,19 +159,22 @@ def main():
                                capture_output=True, text=True)
         if clone.returncode:
             message = 'cannot clone %s: %s' % (args.packager, clone.stderr.strip().splitlines()[-1:])
-            if os.environ.get('PD_REQUIRE_PACKAGER') == '1':
-                print('FAIL - ' + message)
-                return 1
-            print('skip - ' + message)
-            return 0
+            required = os.environ.get('PD_REQUIRE_PACKAGER') == '1'
+            receipt['integrity'] = {'status': 'fail' if required else 'unavailable', 'failures': [message]}
+            write_receipt(args.receipt, receipt)
+            print(('FAIL - ' if required else 'skip - ') + message)
+            return 1 if required else 0
         releases = [t for t in git(repo, 'tag', '-l', 'v*').split() if re.fullmatch(r'v\d+\.\d+\.\d+', t)]
         newest = max(releases, key=version, default=None)
         newer, deferred = newer_release_check(repo, tag, releases, reviewed_releases((VENDOR/'VENDORED.md').read_text()))
-        if newer:
-            failures.append(newer)
-        elif deferred:
+        receipt['freshness'] = {
+            'status': ('warn' if mode == 'warn' else 'fail') if newer else 'pass',
+            'newestRelease': newest,
+            'newestRevision': git(repo, 'rev-parse', newest + '^{commit}').strip() if newest else None,
+            'unreviewedChange': newer, 'notes': deferred}
+        if deferred:
             notes.extend(deferred)
-        elif newest != tag:
+        elif not newer and newest != tag:
             notes.append('the packager\'s newest release %s has the same updater/objc as %s' % (newest, tag))
         tagged = git(repo, 'rev-parse', tag + '^{commit}').strip()
         if tagged != release:
@@ -169,6 +209,14 @@ def main():
                        if line.startswith('diff --git ')]
             failures.append('differs from %s beyond the documented Makefile changes: %s' % (tag, changed))
 
+    receipt['integrity'] = {'status': 'fail' if failures else 'pass', 'failures': list(failures)}
+    if newer:
+        if mode == 'strict':
+            failures.append(newer)
+        else:
+            print('WARNING - freshness only: ' + newer + '; this warning is not a review or deferral')
+    receipt['freshness']['notes'] = notes
+    write_receipt(args.receipt, receipt)
     for failure in failures:
         print('FAIL - ' + failure)
     if failures:

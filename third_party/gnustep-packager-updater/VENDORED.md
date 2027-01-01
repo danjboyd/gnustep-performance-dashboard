@@ -64,5 +64,8 @@ and leaves an empty relaunch vector while normal Dashboard startup continues.
 ## Reviewed and deferred
 
 None. This copy includes all released updater changes through v0.1.35.
-The release check still fails if a later release changes the updater without
-being adopted or explicitly reviewed and deferred.
+The release check fails on integration refs if a later release changes the
+updater without being adopted or explicitly reviewed and deferred. Ordinary
+work-branch pushes warn about freshness; tag/revision, inventory and normalized
+source integrity remain fatal in required CI on every ref. A warning is not a
+review or deferral. See [the guard policy](../../docs/release.md#vendored-updater-guard-policy).

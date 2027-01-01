@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Work-branch pushes warn when a newer packager updater needs review, while
+  integration refs, tags and PRs remain strict. Source-copy integrity stays
+  required everywhere, and CI retains a separate integrity/freshness receipt.
+
 - The packaging driver and bundled updater move to gnustep-packager v0.1.35.
   This adopts its Windows helper argument/path fixes and handles an update
   asset whose optional kind is absent without losing the update plan. Install
